@@ -1,0 +1,8 @@
+<ul>
+{% for v in facet.values %}
+  <li>
+    <a href="{{ v.toggle_url | safe }}"{% if v.active %} class="active" aria-current="true"{% endif %}>{{ v.display | safe }}{% if facet.counted %}<span class="count">{{ v.count }}</span>{% endif %}</a>
+  </li>
+{% endfor %}
+{% include "_facet_more.html" %}
+</ul>

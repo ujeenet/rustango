@@ -3,8 +3,8 @@
 {% block content %}
 <div class="pw-card">
   <h1>Two-factor sign-in</h1>
-  {% if error %}<div class="error">{{ error }}</div>{% endif %}
-  {% if success %}<div class="success">{{ success }}</div>{% endif %}
+  {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
+  {% if success %}<div class="success" role="status">{{ success }}</div>{% endif %}
   {% if enabled %}
   <p class="sub">Signing in to <strong>{{ operator_username }}</strong> asks for a code
     from your authenticator app after the password.</p>
@@ -13,8 +13,7 @@
   <form method="post" action="{{ console_prefix }}/account/totp/disable">
     {{ csrf_input | default(value='') | safe }}
     <label for="totp_code">Current code</label>
-    <input type="text" id="totp_code" name="totp_code" inputmode="numeric"
-           autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" required>
+    <input id="totp_code" {% include "_totp_attrs.html" %} required>
     <button type="submit">Turn off</button>
   </form>
   {% elif secret_base32 %}
@@ -28,8 +27,7 @@
   <form method="post" action="{{ console_prefix }}/account/totp">
     {{ csrf_input | default(value='') | safe }}
     <label for="totp_code">Code</label>
-    <input type="text" id="totp_code" name="totp_code" inputmode="numeric"
-           autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" required autofocus>
+    <input id="totp_code" {% include "_totp_attrs.html" %} required autofocus>
     <button type="submit">Turn on</button>
   </form>
   {% elif key_missing %}

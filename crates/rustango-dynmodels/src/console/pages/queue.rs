@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
-use rustango::jobs::{Dispatch, Job, JobSink as _};
+use rustango::jobs::{DatabaseJobQueue, Dispatch, Job, JobSink as _};
 use rustango::sql::{atomic, ExecError};
 
 use super::*;
 
 pub(super) enum Queue {
-    One(Arc<rustango::jobs::DatabaseJobQueue>),
+    One(Arc<DatabaseJobQueue>),
     #[cfg(feature = "tenancy")]
     Tenant(Box<rustango::jobs::TenantQueue>),
 }
@@ -37,7 +37,7 @@ impl Queue {
             queue.tenant()?;
             return Some(Self::Tenant(Box::new(queue)));
         }
-        let own = known.get::<Arc<rustango::jobs::DatabaseJobQueue>>();
+        let own = known.get::<Arc<DatabaseJobQueue>>();
         let queue = own.cloned();
         queue
             .or_else(|| page.console.workers.on(page.pool()))

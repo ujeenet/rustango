@@ -36,3 +36,6 @@ export JWT_SECRET=$(openssl rand -base64 32)  # signs /api/login tokens (Step 14
 cargo run                # serve on http://localhost:8080  (admin at /admin)
 cargo test               # run the integration tests (needs the database above)
 ```
+
+To run the app in Docker too, with `docker compose up`, add a `JWT_SECRET=` line to
+`.env` with the output of `openssl rand -base64 32`. Without it, `/api/login` answers 500.

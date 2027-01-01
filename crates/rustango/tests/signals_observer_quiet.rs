@@ -5,7 +5,7 @@
 #![cfg(feature = "signals")]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rustango::orm::signals::{
     clear_all, connect_post_save, connect_pre_save, disconnect_observer, observe, receiver_count,
@@ -14,7 +14,7 @@ use rustango::orm::signals::{
 };
 use rustango::Auto;
 use rustango::Model;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "so_post")]
@@ -30,11 +30,11 @@ pub struct Post {
 // these tests in parallel with each other (or with anything else
 // that mutates the registry) is racy.
 fn signal_lock() -> &'static Mutex<()> {
-    static M: tokio::sync::OnceCell<Mutex<()>> = tokio::sync::OnceCell::const_new();
+    static M: OnceCell<Mutex<()>> = OnceCell::const_new();
     // OnceCell::const_new + sync init via blocking_lock isn't
     // ergonomic — fall back to OnceLock with std::sync::Mutex would
     // serialize sync; use a static + once init.
-    static G: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    static G: OnceLock<Mutex<()>> = OnceLock::new();
     let _ = M; // suppress dead-code lint on the unused OnceCell
     G.get_or_init(|| Mutex::new(()))
 }

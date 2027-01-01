@@ -2,6 +2,7 @@
 //! data a program builds, so none of it reaches a database.
 
 use std::fmt::{self, Display, Formatter};
+use std::str::FromStr;
 
 use rust_decimal::Decimal;
 
@@ -408,9 +409,8 @@ impl<'f> Parser<'f> {
             return self.branches();
         }
         // `date('2026-01-31')` and the like are plain values.
-        if let (Token::Text(s), Token::Sign(")")) =
-            (self.peek().clone(), &self.tokens[self.next + 1].1)
-        {
+        let after = self.tokens.get(self.next + 1).map(|(_, t)| t);
+        if let (Token::Text(s), Some(Token::Sign(")"))) = (self.peek().clone(), after) {
             let bad = || fail(at, format!("'{s}' is no {name}"));
             let value = match name {
                 "date" => s.parse().ok().map(DynValue::Date),
@@ -632,7 +632,7 @@ impl DynCondition {
     }
 }
 
-impl std::str::FromStr for DynExpr {
+impl FromStr for DynExpr {
     type Err = DynModelError;
 
     fn from_str(text: &str) -> Result<Self, DynModelError> {
@@ -640,7 +640,7 @@ impl std::str::FromStr for DynExpr {
     }
 }
 
-impl std::str::FromStr for DynCondition {
+impl FromStr for DynCondition {
     type Err = DynModelError;
 
     fn from_str(text: &str) -> Result<Self, DynModelError> {

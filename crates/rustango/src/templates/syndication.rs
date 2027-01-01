@@ -205,30 +205,12 @@ pub fn render_atom(feed: &Feed) -> String {
 
 // ------------------------------------------------------------------ helpers
 
-fn push_text_element(out: &mut String, name: &str, text: &str, indent: usize) {
-    for _ in 0..indent {
-        out.push(' ');
-    }
-    out.push('<');
-    out.push_str(name);
-    out.push('>');
-    escape_xml_text(out, text);
-    out.push_str("</");
-    out.push_str(name);
-    out.push_str(">\n");
-}
-
-use crate::text::xml_escape_into as escape_xml_text;
+use crate::text::{format_iso8601, push_text_element, xml_escape_into as escape_xml_text};
 
 /// The RFC 2822 date RSS 2.0 wants in `<pubDate>` and
 /// `<lastBuildDate>`.
 fn format_rfc822(ts: DateTime<Utc>) -> String {
     ts.to_rfc2822()
-}
-
-/// The RFC 3339 date Atom wants in `<updated>`. UTC renders as `Z`.
-fn format_iso8601(ts: DateTime<Utc>) -> String {
-    ts.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 // ------------------------------------------------------------------ tests

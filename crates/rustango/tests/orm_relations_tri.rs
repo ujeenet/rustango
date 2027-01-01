@@ -10,13 +10,20 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::core::{BulkInsertQuery, FieldSchema, FieldType, ModelSchema, Op, SqlValue};
+use chrono::{DateTime, NaiveDate, Utc};
+use rustango::core::funcs::abs;
+use rustango::core::{
+    BulkInsertQuery, FieldSchema, FieldType, ModelSchema, Op, SqlValue, WhereExpr, F,
+};
+use rustango::orm::contenttypes;
+use rustango::orm::contenttypes::ContentType;
 use rustango::prelude::*;
+use rustango::query::QuerySet;
 use rustango::sql::{
     bulk_insert_pool, fetch_with_prefetch, fetch_with_prefetch_filtered, Auto, ExecError,
     ForeignKey, Pool,
 };
-use rustango::{tri_dialect_test, Model};
+use rustango::{sql, testkit, tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "rel2293_country", app = "rel2293")]
@@ -92,7 +99,7 @@ pub struct Dated {
     #[rustango(primary_key)]
     pub id: i64,
     #[rustango(unique)]
-    pub day: chrono::NaiveDate,
+    pub day: NaiveDate,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -100,7 +107,7 @@ pub struct Dated {
 pub struct DatedKid {
     #[rustango(primary_key)]
     pub id: i64,
-    pub dated: ForeignKey<Dated, chrono::NaiveDate, rustango::col!(Dated::day)>,
+    pub dated: ForeignKey<Dated, NaiveDate, rustango::col!(Dated::day)>,
 }
 
 /// A parent whose children point at its unique `code`, not its pk.
@@ -154,7 +161,7 @@ pub struct Thread {
     pub id: i64,
     pub forum_id: ForeignKey<Forum>,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -237,7 +244,7 @@ pub struct Gaudited {
 pub struct Crew {
     #[rustango(primary_key)]
     pub id: i64,
-    pub at: chrono::DateTime<chrono::Utc>,
+    pub at: DateTime<Utc>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -245,7 +252,7 @@ pub struct Crew {
 pub struct Shift {
     #[rustango(primary_key)]
     pub id: i64,
-    pub at: chrono::DateTime<chrono::Utc>,
+    pub at: DateTime<Utc>,
     pub crew: Option<ForeignKey<Crew>>,
 }
 
@@ -444,7 +451,7 @@ async fn setup(pool: &Pool) {
     rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
-    rustango::testkit::create_tables(pool, &[TAGGABLES])
+    testkit::create_tables(pool, &[TAGGABLES])
         .await
         .expect("taggables");
 }
@@ -545,7 +552,7 @@ async fn null_fk_order_by_relation(pool: &Pool) {
 /// A set FK whose row is missing stays an error; only a NULL FK is skipped.
 async fn dangling_fk_select_related_fails(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, LOOSE_ARTICLE.table).await;
-    rustango::testkit::create_tables(pool, &[LOOSE_ARTICLE])
+    testkit::create_tables(pool, &[LOOSE_ARTICLE])
         .await
         .expect("loose article");
     let row = vec![1_i64.into(), "a".into(), 99_i64.into()];
@@ -690,7 +697,6 @@ fn article_ids(rows: &[Article]) -> Vec<i64> {
 
 /// `id` is on both joined tables; bare `F` columns must point at the base.
 async fn bare_columns_qualified_under_joins(pool: &Pool) {
-    use rustango::core::{funcs::abs, F};
     seed_articles(pool).await;
     let rows: Vec<Article> = Article::objects()
         .select_related("editor")
@@ -701,7 +707,7 @@ async fn bare_columns_qualified_under_joins(pool: &Pool) {
         .expect("where_column_op and order_by_expr under a join");
     assert_eq!(article_ids(&rows), vec![2]);
 
-    let at = |s: &str| s.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+    let at = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
     Crew {
         id: 1,
         at: at("2025-01-01T00:00:00Z"),
@@ -793,7 +799,7 @@ async fn filter_joins_project_nothing(pool: &Pool) {
 /// `None` as a filter value means `IS NULL`.
 async fn none_filter_is_null(pool: &Pool) {
     seed_articles(pool).await;
-    let ids = |qs: rustango::query::QuerySet<Article>| async move {
+    let ids = |qs: QuerySet<Article>| async move {
         let rows: Vec<Article> = qs
             .order_by(&[("id", false)])
             .fetch(pool)
@@ -827,7 +833,7 @@ async fn none_filter_is_null(pool: &Pool) {
         vec![2]
     );
     // Built predicates take the same rule as `filter`.
-    use rustango::core::{Expr, WhereExpr, F};
+    use rustango::core::Expr;
     use rustango::query::Q;
     assert_eq!(
         ids(Article::objects().where_raw(Q::eq("editor", none).into())).await,
@@ -953,7 +959,6 @@ async fn relation_filter_on_tx_and_executor(pool: &Pool) {
 /// A bare `F` naming a joined column stays bare; the DISTINCT ON fallback's
 /// outer ORDER BY reads the derived table's bare names.
 async fn bare_f_on_joined_column_and_distinct_on(pool: &Pool) {
-    use rustango::core::{funcs::abs, F};
     seed_articles(pool).await;
     let rows: Vec<Article> = Article::objects()
         .select_related("editor")
@@ -1015,7 +1020,7 @@ async fn seed_rows(pool: &Pool, ids: impl Iterator<Item = i64>) {
 }
 
 /// `n IN (..)` over `count` values, so the queryset carries `count` binds.
-fn carrying(count: i64) -> rustango::query::QuerySet<Row> {
+fn carrying(count: i64) -> QuerySet<Row> {
     let vals: Vec<SqlValue> = (0..count).map(SqlValue::from).collect();
     Row::objects().filter_op("n", Op::In, SqlValue::List(vals))
 }
@@ -1083,11 +1088,11 @@ async fn sliced_in_bulk_past_the_bind_cap_binds_once(pool: &Pool) {
 
 const KEYS: i64 = 70_000;
 
-fn day(i: i64) -> chrono::NaiveDate {
-    chrono::NaiveDate::from_ymd_opt(1800, 1, 1).unwrap() + chrono::Duration::days(i)
+fn day(i: i64) -> NaiveDate {
+    NaiveDate::from_ymd_opt(1800, 1, 1).unwrap() + chrono::Duration::days(i)
 }
 
-fn days(ids: impl Iterator<Item = i64>) -> Vec<chrono::NaiveDate> {
+fn days(ids: impl Iterator<Item = i64>) -> Vec<NaiveDate> {
     ids.map(day).collect()
 }
 
@@ -1298,7 +1303,8 @@ async fn prefetch_past_the_bind_cap(pool: &Pool) {
 
 /// A parent the parent query returns twice gets its children on each copy.
 async fn prefetch_fills_every_copy_of_a_parent(pool: &Pool) {
-    use rustango::core::{joins::aliased, Join, WhereExpr};
+    use rustango::core::joins::aliased;
+    use rustango::core::Join;
     seed_rows(pool, 1..3).await;
     for id in [1, 2] {
         Child {
@@ -1468,11 +1474,9 @@ async fn prefetch_soft_past_the_bind_cap(pool: &Pool) {
         .expect("child");
     }
     let keys: Vec<i64> = (0..70_000).collect();
-    let grouped = rustango::orm::contenttypes::prefetch_soft::<Child, _>(pool, &keys, "row", |c| {
-        *c.row.key()
-    })
-    .await
-    .expect("prefetch_soft batches its IN list");
+    let grouped = contenttypes::prefetch_soft::<Child, _>(pool, &keys, "row", |c| *c.row.key())
+        .await
+        .expect("prefetch_soft batches its IN list");
     assert_eq!(grouped.get(&9).map(Vec::len), Some(1));
     assert_eq!(grouped.get(&69_999).map(Vec::len), Some(1));
 }
@@ -1622,10 +1626,10 @@ async fn m2m_set_ignores_repeated_ids(pool: &Pool) {
 }
 
 async fn generic_m2m_set_ignores_repeated_ids(pool: &Pool) {
-    rustango::orm::contenttypes::ensure_seeded(pool)
+    contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
-    rustango::orm::contenttypes::clear_cache();
+    contenttypes::clear_cache();
     let post = Gpost { id: 1 };
     post.tags_m2m()
         .set(&[3_i64, 3, 4], pool)
@@ -1640,10 +1644,10 @@ async fn generic_m2m_set_ignores_repeated_ids(pool: &Pool) {
 /// an unchanged set, and the other owner type's links on the pivot stay.
 async fn generic_m2m_set_writes_only_the_diff(pool: &Pool) {
     use rustango::sql::query_counter::QueryCounter;
-    rustango::orm::contenttypes::ensure_seeded(pool)
+    contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
-    rustango::orm::contenttypes::clear_cache();
+    contenttypes::clear_cache();
     let (post, video) = (Gpost { id: 1 }, Gvideo { id: 1 });
     video.tags_m2m().set(&[1_i64, 2], pool).await.unwrap();
     post.tags_m2m().set(&[1_i64, 2, 3], pool).await.unwrap();
@@ -1667,10 +1671,10 @@ async fn generic_m2m_set_writes_only_the_diff(pool: &Pool) {
 
 /// The pivot has no unique key, so `add` itself keeps a link from being stored twice.
 async fn generic_m2m_add_twice_is_one_link(pool: &Pool) {
-    rustango::orm::contenttypes::ensure_seeded(pool)
+    contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
-    rustango::orm::contenttypes::clear_cache();
+    contenttypes::clear_cache();
     let post = Gpost { id: 1 };
     post.tags_m2m().add(7_i64, pool).await.expect("first add");
     post.tags_m2m().add(7_i64, pool).await.expect("second add");
@@ -1681,10 +1685,10 @@ async fn generic_m2m_add_twice_is_one_link(pool: &Pool) {
 /// Every delete path takes the owner's generic M2M rows with it, and only its own.
 async fn generic_m2m_rows_go_with_their_owner(pool: &Pool) {
     use rustango::core::{CountQuery, SelectQuery};
-    rustango::orm::contenttypes::ensure_seeded(pool)
+    contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
-    rustango::orm::contenttypes::clear_cache();
+    contenttypes::clear_cache();
     // Posts 1-7 are deleted below; post 8 stays.
     for id in 1..=8 {
         Gpost { id }.insert(pool).await.expect("post");
@@ -1714,7 +1718,7 @@ async fn generic_m2m_rows_go_with_their_owner(pool: &Pool) {
     Gpost::delete_where("id", 2_i64, pool)
         .await
         .expect("delete_where");
-    let mut tx = rustango::sql::transaction_pool(pool).await.expect("tx");
+    let mut tx = sql::transaction_pool(pool).await.expect("tx");
     Gpost { id: 3 }.delete_tx(&mut tx).await.expect("delete_tx");
     tx.commit().await.expect("commit");
     let mut conn = pool.acquire().await.expect("conn");
@@ -1729,7 +1733,7 @@ async fn generic_m2m_rows_go_with_their_owner(pool: &Pool) {
         .delete_on(pool)
         .await
         .expect("delete_on pool");
-    let mut tx = rustango::sql::transaction_pool(pool).await.expect("tx");
+    let mut tx = sql::transaction_pool(pool).await.expect("tx");
     Gpost::objects()
         .filter_op("id", Op::Eq, 6_i64)
         .delete_on(&mut tx)
@@ -1780,20 +1784,19 @@ async fn generic_m2m_rows_go_with_their_owner(pool: &Pool) {
         );
     }
     assert_eq!(video.tags_m2m().all::<i64>(pool).await.unwrap(), vec![1]);
-    let rows =
-        rustango::sql::count_rows_pool(&CountQuery::from_select(SelectQuery::new(TAGGABLES)), pool)
-            .await
-            .unwrap();
+    let rows = sql::count_rows_pool(&CountQuery::from_select(SelectQuery::new(TAGGABLES)), pool)
+        .await
+        .unwrap();
     // Post 8's two, the video's, audited 3's, and post 7's two off Postgres.
     assert_eq!(rows, if deleted == 7 { 4 } else { 6 });
 }
 
 /// `truncate` clears the owner's generic M2M rows, so a reused id starts bare.
 async fn generic_m2m_rows_go_with_truncate(pool: &Pool) {
-    rustango::orm::contenttypes::ensure_seeded(pool)
+    contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
-    rustango::orm::contenttypes::clear_cache();
+    contenttypes::clear_cache();
     let video = Gvideo { id: 1 };
     video.insert(pool).await.expect("video");
     video
@@ -1838,7 +1841,6 @@ async fn generic_m2m_rows_go_with_truncate(pool: &Pool) {
 }
 
 async fn prefetch_generic_keeps_i32_pks(pool: &Pool) {
-    use rustango::orm::contenttypes::{self, ContentType};
     contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
@@ -1881,7 +1883,6 @@ async fn prefetch_generic_keeps_i32_pks(pool: &Pool) {
 
 /// A generic-FK prefetch filters by the PK field, not its renamed column.
 async fn prefetch_generic_on_a_renamed_pk_column(pool: &Pool) {
-    use rustango::orm::contenttypes::{self, ContentType};
     contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
@@ -1908,7 +1909,6 @@ async fn prefetch_generic_on_a_renamed_pk_column(pool: &Pool) {
 
 /// `prefetch_reverse_generic_for` splits its parent keys too.
 async fn prefetch_reverse_generic_past_the_bind_cap(pool: &Pool) {
-    use rustango::orm::contenttypes::{self, ContentType};
     contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");

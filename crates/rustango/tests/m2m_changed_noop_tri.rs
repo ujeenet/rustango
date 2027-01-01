@@ -6,11 +6,16 @@
     any(feature = "postgres", feature = "mysql", feature = "sqlite")
 ))]
 
+use rustango::orm::contenttypes;
+use rustango::orm::contenttypes::ContentType;
+use rustango::testkit::assertions::QueryCounter;
+use rustango::testkit::matrix;
 use std::sync::{Arc, Mutex};
+use tokio::sync::MutexGuard;
 
 use rustango::core::{FieldSchema, FieldType, IndexSchema, Model as _, ModelSchema, SqlValue};
 use rustango::orm::signals::m2m::{clear_all, connect_m2m_changed, M2mAction, M2mChangedContext};
-use rustango::sql::{Auto, GenericM2MManager, M2MManager, Pool};
+use rustango::sql::{Auto, ExecError, GenericM2MManager, M2MManager, Pool};
 use rustango::{tri_dialect_test, Model};
 
 /// A junction as the migration writer makes it: a unique `(src, dst)` pair, no PK.
@@ -142,21 +147,21 @@ async fn setup(pool: &Pool) {
         GENERIC_STR,
         GENERIC_UUID,
     ];
-    rustango::testkit::matrix::drop_table(pool, "m2m_lock_post_tags").await;
+    matrix::drop_table(pool, "m2m_lock_post_tags").await;
     for t in tables {
-        rustango::testkit::matrix::drop_table(pool, t.table).await;
+        matrix::drop_table(pool, t.table).await;
     }
     // Also makes the LockPost <-> LockTag junction: both ends are listed.
     rustango::testkit::create_tables(pool, &tables)
         .await
         .expect("tables");
     // Another suite may have left this table with a different shape.
-    let ct = rustango::orm::contenttypes::ContentType::SCHEMA.table;
-    rustango::testkit::matrix::drop_table(pool, ct).await;
-    rustango::orm::contenttypes::ensure_seeded(pool)
+    let ct = ContentType::SCHEMA.table;
+    matrix::drop_table(pool, ct).await;
+    contenttypes::ensure_seeded(pool)
         .await
         .expect("content types");
-    rustango::orm::contenttypes::clear_cache();
+    contenttypes::clear_cache();
 }
 
 fn tags(through: &'static ModelSchema) -> GenericM2MManager {
@@ -244,7 +249,7 @@ async fn add_refused_by_another_unique_key(pool: &Pool) {
     rustango::atomic!(pool, |_tx| {
         q.add(5_i64, &inner).await?;
         q.add(5_i64, &inner).await?;
-        Ok::<_, rustango::sql::ExecError>(())
+        Ok::<_, ExecError>(())
     })
     .await
     .expect("duplicate add in one block");
@@ -273,9 +278,9 @@ async fn add_inside_atomic_that_updated_the_source(pool: &Pool) {
         .expect("tag");
     }
     let tags = || M2MManager::__new(SqlValue::I64(1), "m2m_lock_post_tags", "post_id", "tag_id");
-    let statements = rustango::testkit::assertions::QueryCounter::scope(async {
+    let statements = QueryCounter::scope(async {
         tags().add(7_i64, pool).await.expect("add");
-        rustango::testkit::assertions::QueryCounter::current()
+        QueryCounter::current()
     })
     .await;
     assert_eq!(statements, 1, "add on a keyed junction is one insert");
@@ -295,7 +300,7 @@ async fn add_inside_atomic_that_updated_the_source(pool: &Pool) {
         tokio::time::timeout(std::time::Duration::from_secs(5), late.add(8_i64, &p))
             .await
             .expect("add waited on the caller's row")?;
-        Ok::<_, rustango::sql::ExecError>(())
+        Ok::<_, ExecError>(())
     })
     .await
     .expect("atomic");
@@ -360,13 +365,13 @@ type Fired = Arc<Mutex<Vec<(M2mAction, Vec<SqlValue>)>>>;
 
 /// Serializes the global signal registry: the SQLite arm takes no harness
 /// lock, and `cargo test` runs scenarios on threads of one process.
-async fn signals_lock() -> tokio::sync::MutexGuard<'static, ()> {
+async fn signals_lock() -> MutexGuard<'static, ()> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     LOCK.lock().await
 }
 
 /// Record every `m2m_changed`, holding [`signals_lock`] while the guard lives.
-async fn record() -> (tokio::sync::MutexGuard<'static, ()>, Fired) {
+async fn record() -> (MutexGuard<'static, ()>, Fired) {
     let guard = signals_lock().await;
     clear_all();
     let fired: Fired = Arc::default();
@@ -416,10 +421,7 @@ async fn noop_set_and_clear_fire_nothing(pool: &Pool) {
 }
 
 /// Record every full `m2m_changed` context, like [`record`].
-async fn record_contexts() -> (
-    tokio::sync::MutexGuard<'static, ()>,
-    Arc<Mutex<Vec<M2mChangedContext>>>,
-) {
+async fn record_contexts() -> (MutexGuard<'static, ()>, Arc<Mutex<Vec<M2mChangedContext>>>) {
     let guard = signals_lock().await;
     clear_all();
     let fired: Arc<Mutex<Vec<M2mChangedContext>>> = Arc::default();
@@ -469,7 +471,7 @@ async fn set_reports_added_and_removed(pool: &Pool) {
 
 /// A generic M2M carries its owner's content type, and `set` its diff.
 async fn generic_signal_carries_content_type_and_diff(pool: &Pool) {
-    let ct = rustango::orm::contenttypes::ContentType::get_for_schema(pool, Doc::SCHEMA)
+    let ct = ContentType::get_for_schema(pool, Doc::SCHEMA)
         .await
         .expect("content type")
         .and_then(|c| c.id.get().copied());

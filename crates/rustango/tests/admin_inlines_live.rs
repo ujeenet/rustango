@@ -11,10 +11,10 @@
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::admin::inlines::InlineKind;
-use rustango::register_admin_inline;
-use rustango::sql::sqlx;
 use rustango::sql::Auto;
+use rustango::sql::{sqlx, PgPool};
 use rustango::Model;
+use rustango::{admin, register_admin_inline};
 use tower::ServiceExt;
 
 use tokio::sync::Mutex;
@@ -28,10 +28,10 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
@@ -70,7 +70,7 @@ register_admin_inline!(
     fields = &["title", "body"],
 );
 
-async fn fresh(pool: &rustango::sql::PgPool) {
+async fn fresh(pool: &PgPool) {
     // Build only the tables this test cares about. The shared
     // migrate::drop_all + apply_all path is too slow to run in every
     // admin-live test.
@@ -134,7 +134,7 @@ async fn parent_detail_renders_inline_panel_with_child_rows() {
     };
     post_b.insert(&pool.clone().into()).await.unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let req = Request::builder()
         .uri(format!("/il_blog/{blog_id}"))
         .body(Body::empty())
@@ -186,7 +186,7 @@ async fn parent_detail_renders_empty_state_when_no_children() {
     blog.insert(&pool.clone().into()).await.unwrap();
     let blog_id = *blog.id.get().expect("PK assigned");
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let req = Request::builder()
         .uri(format!("/il_blog/{blog_id}"))
         .body(Body::empty())

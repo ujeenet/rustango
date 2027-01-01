@@ -10,6 +10,8 @@
     feature = "template_views"
 ))]
 
+use chrono::{DateTime, Utc};
+use rustango::testkit::matrix;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -83,7 +85,7 @@ pub struct Memo {
     #[rustango(max_length = 32)]
     pub tag: String,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -110,21 +112,21 @@ pub struct Book {
     #[rustango(fk = "scope_shelf", on = "id", on_delete = "cascade")]
     pub shelf_id: i64,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 const CSRF: &str = "scope1746-csrf-token-scope1746-csrf-token-x";
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Pet::SCHEMA.table).await;
-    rustango::testkit::matrix::drop_table(pool, Book::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Shelf>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Book>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Owner>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Pet>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Note>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Memo>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Ranked>(pool).await;
+    matrix::drop_table(pool, Pet::SCHEMA.table).await;
+    matrix::drop_table(pool, Book::SCHEMA.table).await;
+    matrix::fresh_table::<Shelf>(pool).await;
+    matrix::fresh_table::<Book>(pool).await;
+    matrix::fresh_table::<Owner>(pool).await;
+    matrix::fresh_table::<Pet>(pool).await;
+    matrix::fresh_table::<Note>(pool).await;
+    matrix::fresh_table::<Memo>(pool).await;
+    matrix::fresh_table::<Ranked>(pool).await;
 }
 
 /// A custom bulk action that writes unscoped, so only the PK narrowing

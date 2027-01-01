@@ -2,6 +2,7 @@
 //! refused form shows it again, and the query it describes.
 
 use serde::Serialize;
+use std::iter;
 
 use super::form::column_name;
 use crate::tables::ask::{fits, type_of};
@@ -323,7 +324,7 @@ impl Question {
             if link.name.is_empty() {
                 let plain = column.strip_suffix("_id").unwrap_or(&column);
                 let free = |name: &String| !before.iter().any(|b| b.name == *name);
-                let names = std::iter::once(plain.to_owned());
+                let names = iter::once(plain.to_owned());
                 let mut names = names.chain((2..).map(|n| format!("{plain}{n}")));
                 link.name = names.find(free).unwrap_or_default();
             }
@@ -481,7 +482,7 @@ pub(super) fn links_of(
     specs: &[DynModelSpec],
 ) -> Vec<(String, String, DynIdent)> {
     let named = links.iter().filter(|l| !l.name.is_empty());
-    let all = std::iter::once(None).chain(named.map(|l| Some(&*l.name)));
+    let all = iter::once(None).chain(named.map(|l| Some(&*l.name)));
     let mut out = Vec::new();
     for through in all {
         let Some(spec) = table_of(from, links, through, specs) else {
@@ -509,7 +510,7 @@ pub(super) fn columns_of<'s>(
     specs: &'s [DynModelSpec],
 ) -> Vec<(String, &'s crate::DynColumn)> {
     let named = links.iter().filter(|l| !l.name.is_empty());
-    let all = std::iter::once(None).chain(named.map(|l| Some(&*l.name)));
+    let all = iter::once(None).chain(named.map(|l| Some(&*l.name)));
     let mut out = Vec::new();
     for through in all {
         let spec = table_of(from, links, through, specs);

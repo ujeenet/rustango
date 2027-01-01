@@ -2,6 +2,7 @@
 
 use rustango::migrate::{make_migrations, MigrateError};
 use rustango::Model;
+use std::fs;
 
 #[derive(Model)]
 #[rustango(
@@ -38,10 +39,10 @@ pub struct Note {
 #[test]
 fn a_second_junction_shape_is_a_validation_error() {
     let dir = std::env::temp_dir().join(format!("rustango_jc_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     match make_migrations(&dir, None) {
         Err(MigrateError::Validation(m)) => assert!(m.contains("`jc_shared`"), "{m}"),
         other => panic!("expected Validation, got {other:?}"),
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
 }

@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use rustango::core::funcs::{coalesce, concat, length, lower, round_to, upper};
 use rustango::core::F;
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::{sqlx, Auto, PgPool};
 use rustango::Model;
 use tokio::sync::Mutex;
 
@@ -30,16 +30,16 @@ pub struct FnDemo {
     pub score: f64,
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn fresh(pool: &rustango::sql::PgPool) {
+async fn fresh(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "fn_demo" CASCADE"#)
         .execute(pool)
         .await

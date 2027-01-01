@@ -7,7 +7,8 @@
     feature = "testkit"
 ))]
 
-use std::sync::Arc;
+use serde_json::json;
+use std::sync::{atomic, Arc};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -84,8 +85,7 @@ impl Storage for GatedStorage {
         if let Some(g) = &self.delete {
             g.pass().await;
         }
-        if self.fail_delete.load(std::sync::atomic::Ordering::SeqCst)
-            || self.fail_key.is_some_and(|f| f(key))
+        if self.fail_delete.load(atomic::Ordering::SeqCst) || self.fail_key.is_some_and(|f| f(key))
         {
             return Err(StorageError::Io("bucket unreachable".into()));
         }
@@ -120,7 +120,7 @@ async fn seed_pending(mgr: &MediaManager, pool: &Pool) -> i64 {
                 .with_key_prefix("t/".into())
                 .with_uploaded_by_id(None)
                 .with_collection_id(None)
-                .with_metadata(serde_json::json!({})),
+                .with_metadata(json!({})),
         )
         .await
         .expect("seed");
@@ -222,9 +222,7 @@ async fn finalize_cannot_revive_a_claimed_row(pool: &Pool) {
 /// A failed object delete keeps the row, and the next sweep retries it.
 async fn storage_error_keeps_the_row_for_the_next_sweep(pool: &Pool) {
     let storage = Arc::new(GatedStorage::default());
-    storage
-        .fail_delete
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    storage.fail_delete.store(true, atomic::Ordering::SeqCst);
     let registry = StorageRegistry::new()
         .set("default", storage.clone())
         .with_default("default");
@@ -238,9 +236,7 @@ async fn storage_error_keeps_the_row_for_the_next_sweep(pool: &Pool) {
         "row dropped on a storage error"
     );
 
-    storage
-        .fail_delete
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+    storage.fail_delete.store(false, atomic::Ordering::SeqCst);
     assert_eq!(mgr.purge_pending(Duration::ZERO).await.expect("retry"), 1);
     assert_eq!(row_count(pool, id).await, 0);
 }
@@ -304,7 +300,7 @@ async fn seed_orphans(pool: &Pool, total: usize) {
                     SqlValue::I64(1),
                     SqlValue::String("o.txt".into()),
                     SqlValue::String("ready".into()),
-                    SqlValue::Json(serde_json::json!({})),
+                    SqlValue::Json(json!({})),
                     SqlValue::DateTime(gone),
                 ]
             })
@@ -384,7 +380,7 @@ async fn viewset_cannot_repoint(pool: &Pool) {
     let app = rustango::api::viewset::ViewSet::for_model(Media::SCHEMA, &fields)
         .allow_anonymous()
         .router("/media", pool.clone());
-    let body = serde_json::json!({
+    let body = json!({
         "disk": "other-tenant", "storage_key": "victim/secret.png",
         "original_filename": "renamed.txt",
     });

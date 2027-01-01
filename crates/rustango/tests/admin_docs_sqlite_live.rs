@@ -9,7 +9,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::sql::Pool;
-use rustango::Model;
+use rustango::{Auto, Model};
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -20,7 +20,7 @@ use tower::ServiceExt as _;
 )]
 pub struct AdocCategory {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 100)]
     name: String,
 }
@@ -29,7 +29,7 @@ pub struct AdocCategory {
 #[rustango(table = "adoc_post", app = "adoc_app", admin(list_display = "title"))]
 pub struct AdocPost {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
     #[rustango(fk = "adoc_category", on = "id")]

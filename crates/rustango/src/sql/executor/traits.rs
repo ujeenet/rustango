@@ -12,6 +12,8 @@
 //! divergence. Models derived via `#[derive(Model)]` get the real impls
 //! materialized by the macro's cfg-gated emission.
 
+use super::LoadRelated;
+
 // ====================================================================
 // `&Pool` FromRow dispatch
 // ====================================================================
@@ -205,7 +207,7 @@ pub trait DecodeModel:
     MaybePgFromRow
     + MaybeMyFromRow
     + MaybeSqliteFromRow
-    + super::LoadRelated
+    + LoadRelated
     + MaybeMyLoadRelated
     + MaybeSqliteLoadRelated
     + Send
@@ -216,7 +218,7 @@ impl<T> DecodeModel for T where
     T: MaybePgFromRow
         + MaybeMyFromRow
         + MaybeSqliteFromRow
-        + super::LoadRelated
+        + LoadRelated
         + MaybeMyLoadRelated
         + MaybeSqliteLoadRelated
         + Send

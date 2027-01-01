@@ -228,6 +228,7 @@ cargo run -- ensure-tenant-roles --discard-old              # after unsetting _P
   over. Without `RUSTANGO_SECRET_KEY` the switched URL is stored without a
   password; pods fill in the derived one.
 - `--rotate-generation` gives one tenant a new password. It needs `--tenant`.
+  It is refused while `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set.
   On MySQL 8.0.14+ the old one stays valid for two poll intervals; on
   PostgreSQL and MariaDB other pods may fail new connections for up to one
   poll interval.
@@ -239,7 +240,9 @@ cargo run -- ensure-tenant-roles --discard-old              # after unsetting _P
    `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`, on every process. Roll every pod.
    Pools log in with whichever works.
 2. Run `ensure-tenant-roles --rotate`. Every own login gets the new
-   password. On MySQL 8.0.14+ the old one is kept.
+   password. On MySQL 8.0.14+ the old one is kept. If a tenant fails, run it
+   again: the old password still works. Plain `ensure-tenant-roles` keeps it too,
+   while `_PREVIOUS` is set.
 3. Unset `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` and roll every pod again.
 4. Run `ensure-tenant-roles --discard-old`. It is refused while the previous
    secret is still set.
@@ -291,7 +294,7 @@ run page; the CLI prints the same steps. Every refusal comes first, in
 - another tenant's URL names the same database, or can't be read to rule
   it out (on MySQL and SQLite each one is checked by the live server and
   file, so an alias counts), or it is the registry's;
-- another purge or password change, or a setup, is running for the tenant;
+- another purge, password change, setup or storage move is running for the tenant;
 - the admin does not own the database (Postgres: it was made by another
   admin), or may not drop the login (see
   [PostgreSQL notes](#postgresql-notes)); on MySQL it needs global `DROP`
@@ -412,7 +415,7 @@ Only the name is needed. rustango makes the rest:
 |---|---|---|
 | Slug | the name: lowercase ASCII, accents dropped, other characters become `-`, 56 characters at most | `cafe-union` |
 | A taken slug | `-2`, `-3` … up to `-99`, then 4 random characters | `cafe-union-2` |
-| Host | `<slug>.<RUSTANGO_APEX_DOMAIN>`, when that is set | `cafe-union.example.com` |
+| Host | `<slug>.<apex>`, when `run-server --apex`, `RUSTANGO_APEX_DOMAIN` or `[tenancy] apex_domain` is set | `cafe-union.example.com` |
 | Storage | the default saved server (see below) | |
 | Database name | `[tenancy.provision] database_name`, else the slug | `app_0a1b2c3d4e5f_web` |
 
@@ -604,7 +607,8 @@ With tenant provisioning on, the registry admin's **Organizations** page has
 **New tenant**: the same name-only form, through the same provisioner. A
 tenant's page has **Tenant actions**: its status lines, the databases the app
 made, **Rerun setup** and **Purge**. They keep to the admin's row scope: a tenant
-a user cannot see in the list is "not found" on these pages too.
+a user cannot see in the list is "not found" on these pages too. Your
+permission hooks on `rustango_orgs` hold here as well, **New tenant** included.
 
 | Page | Needs |
 |---|---|

@@ -8,6 +8,8 @@
 //!
 //! SQLite on a temp file, so every pool connection sees the same DB.
 
+use rustango::core::tenant::Org;
+use rustango::testkit;
 use std::sync::Mutex;
 
 use rustango::sql::{sqlx, FetcherPool as _};
@@ -90,7 +92,7 @@ async fn the_engine_provisions_without_argv_or_a_writer() {
         &pools,
         &url,
         migrations.path(),
-        &rustango::testkit::routed(request.clone()),
+        &testkit::routed(request.clone()),
         Some(&rec.observer()),
     )
     .await
@@ -124,7 +126,7 @@ async fn the_engine_provisions_without_argv_or_a_writer() {
     );
 
     // The tenant actually resolves now.
-    let orgs = rustango::core::tenant::Org::objects()
+    let orgs = Org::objects()
         .fetch(&pools.registry_pool())
         .await
         .expect("fetch orgs");
@@ -153,7 +155,7 @@ async fn migrations_can_be_skipped() {
         &pools,
         &url,
         migrations.path(),
-        &rustango::testkit::routed(request.clone()),
+        &testkit::routed(request.clone()),
         Some(&rec.observer()),
     )
     .await
@@ -197,7 +199,7 @@ async fn a_duplicate_slug_fails_at_validate_and_says_so() {
         &pools,
         &url,
         migrations.path(),
-        &rustango::testkit::routed(request.clone()),
+        &testkit::routed(request.clone()),
         None,
     )
     .await
@@ -208,7 +210,7 @@ async fn a_duplicate_slug_fails_at_validate_and_says_so() {
         &pools,
         &url,
         migrations.path(),
-        &rustango::testkit::routed(request.clone()),
+        &testkit::routed(request.clone()),
         Some(&rec.observer()),
     )
     .await
@@ -223,7 +225,7 @@ async fn a_duplicate_slug_fails_at_validate_and_says_so() {
     );
 
     // And nothing was written: still exactly one org.
-    let orgs = rustango::core::tenant::Org::objects()
+    let orgs = Org::objects()
         .fetch(&pools.registry_pool())
         .await
         .expect("fetch orgs");
@@ -250,7 +252,7 @@ async fn another_backend_is_rejected_before_any_write() {
         &pools,
         &url,
         migrations.path(),
-        &rustango::testkit::routed(request.clone()),
+        &testkit::routed(request.clone()),
         Some(&rec.observer()),
     )
     .await
@@ -268,7 +270,7 @@ async fn another_backend_is_rejected_before_any_write() {
     );
     assert_eq!(rec.steps(), vec!["Validate:started", "Validate:failed"]);
 
-    let orgs = rustango::core::tenant::Org::objects()
+    let orgs = Org::objects()
         .fetch(&pools.registry_pool())
         .await
         .expect("fetch orgs");
@@ -294,7 +296,7 @@ async fn schema_mode_on_sqlite_is_refused_with_a_useful_message() {
         &pools,
         &url,
         migrations.path(),
-        &rustango::testkit::routed(request.clone()),
+        &testkit::routed(request.clone()),
         Some(&rec.observer()),
     )
     .await
@@ -334,7 +336,7 @@ async fn provisioning_unobserved_works_the_same() {
         &pools,
         &url,
         migrations.path(),
-        &rustango::testkit::routed(request.clone()),
+        &testkit::routed(request.clone()),
         None,
     )
     .await
@@ -376,7 +378,7 @@ async fn an_unreachable_database_is_caught_before_the_org_row_is_written() {
         &pools,
         &url,
         migrations.path(),
-        &rustango::testkit::routed(request.clone()),
+        &testkit::routed(request.clone()),
         Some(&rec.observer()),
     )
     .await
@@ -403,7 +405,7 @@ async fn an_unreachable_database_is_caught_before_the_org_row_is_written() {
     );
 
     // The whole point: nothing was registered.
-    let orgs = rustango::core::tenant::Org::objects()
+    let orgs = Org::objects()
         .fetch(&pools.registry_pool())
         .await
         .expect("fetch orgs");

@@ -43,6 +43,7 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::body::Body;
@@ -50,6 +51,7 @@ use axum::http::{Method, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use tower::{Layer, Service, ServiceExt as _};
 
+use super::logged_path::LoggedPath;
 use crate::http::api_errors::ApiError;
 use crate::sql::{AtomicOptions, ExecError, Pool};
 
@@ -217,9 +219,12 @@ where
     S: Service<Request<Body>, Response = Response, Error = Infallible> + Send + 'static,
     S::Future: Send + 'static,
 {
-    let (method, path) = (req.method().clone(), req.uri().path().to_owned());
-    let request_id = request_id(&req);
-    let at = (request_id.clone(), method.clone(), path.clone());
+    let at = Arc::new(At {
+        request_id: request_id(&req),
+        method: req.method().clone(),
+        path: LoggedPath::of(&req),
+    });
+    let inside = Arc::clone(&at);
     let out = crate::sql::atomic_request(
         pool,
         opts,
@@ -229,7 +234,7 @@ where
                 Ok(ran.map(|r| match r {
                     // A failure after a lost conflict is the conflict's: a retry can win.
                     Ok(resp) if !keeps(resp.status()) && tx.lost_a_conflict() => {
-                        conflict(&at.0, &at.1, &at.2, &"a statement lost a conflict")
+                        conflict(&inside, &"a statement lost a conflict")
                     }
                     Ok(resp) => resp,
                     Err(never) => match never {},
@@ -243,15 +248,22 @@ where
         Ok(Ok(resp)) => resp,
         // Rolled back; the outer panic guard logs it and answers 500.
         Ok(Err(panic)) => std::panic::resume_unwind(panic),
-        Err(e) => failed(&e, &request_id, &method, &path),
+        Err(e) => failed(&e, &at),
     }
 }
 
+/// What a log line names of a request the handler consumed.
+struct At {
+    request_id: String,
+    method: Method,
+    path: LoggedPath,
+}
+
 /// `503` with `Retry-After` for a request whose block lost a conflict.
-fn conflict(request_id: &str, method: &Method, path: &str, e: &dyn std::fmt::Display) -> Response {
+fn conflict(at: &At, e: &dyn std::fmt::Display) -> Response {
     tracing::warn!(
         target: "rustango::atomic_request",
-        request_id, method = %method, path, error = %e,
+        request_id = at.request_id, method = %at.method, path = %at.path, error = %e,
         "request transaction lost a conflict; answered 503"
     );
     ApiError::unavailable("conflict, try again", 1).into_response()
@@ -271,8 +283,11 @@ fn request_id(req: &Request<Body>) -> String {
 
 /// The response for a block that could not begin or commit. The handler's
 /// response describes writes that did not happen, so it is dropped.
-fn failed(e: &ExecError, request_id: &str, method: &Method, path: &str) -> Response {
-    let context = format!("request transaction failed: {request_id} {method} {path}");
+fn failed(e: &ExecError, at: &At) -> Response {
+    let context = format!(
+        "request transaction failed: {} {} {}",
+        at.request_id, at.method, at.path
+    );
     ApiError::database(&context, e, StatusCode::INTERNAL_SERVER_ERROR).into_response()
 }
 
@@ -335,6 +350,41 @@ async fn tenant_pool(req: Request<Body>) -> Choice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    use axum::Extension;
+
+    /// The line of a failed block hides the path segments the access log hides.
+    #[cfg(all(feature = "sqlite", feature = "_http_layers", feature = "runtime"))]
+    #[test]
+    fn a_failed_block_logs_the_path_without_its_token() {
+        use crate::middleware::access_log::{AccessLogLayer, AccessLogRouterExt as _};
+        use crate::testkit::CaptureWriter;
+        let buf = CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .finish();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let status = tracing::subscriber::with_default(subscriber, || {
+            rt.block_on(async {
+                let pool = Pool::connect("sqlite::memory:").await.unwrap();
+                pool.close().await;
+                let app = axum::Router::new()
+                    .route("/reset/{token}", axum::routing::post(|| async { "ran" }))
+                    .layer(AtomicRequestLayer::new(pool))
+                    .access_log(AccessLogLayer::default().redact_path("/reset/{token}"));
+                let req = Request::post("/reset/SECRET1").body(Body::empty()).unwrap();
+                app.oneshot(req).await.unwrap().status()
+            })
+        });
+        assert!(status.is_server_error(), "{status}");
+        let out = buf.contents();
+        assert!(out.contains("request transaction failed"), "{out}");
+        assert!(!out.contains("SECRET1"), "{out}");
+    }
 
     /// A mounted tenant context whose org has no stored pool (no id) is
     /// refused, never served from another pool.
@@ -362,12 +412,12 @@ mod tests {
         let reg = crate::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .unwrap();
-        let ctx = Arc::new(TenantContext {
-            pools: Arc::new(TenantPools::new(reg)),
-            resolver: ChainResolver::new().push(NoId),
-            session_secret: SessionSecret::from_bytes(vec![7u8; 32]),
-            operator_secret: SessionSecret::from_bytes(vec![7u8; 32]),
-        });
+        let ctx = Arc::new(TenantContext::new(
+            Arc::new(TenantPools::new(reg)),
+            ChainResolver::new().push(NoId),
+            SessionSecret::from_bytes(vec![7u8; 32]),
+            SessionSecret::from_bytes(vec![7u8; 32]),
+        ));
         let ran = Arc::new(AtomicBool::new(false));
         let seen = ran.clone();
         let app = axum::Router::new()
@@ -379,7 +429,7 @@ mod tests {
                 }),
             )
             .layer(AtomicRequestLayer::tenant())
-            .layer(axum::Extension(ctx.clone()));
+            .layer(Extension(ctx.clone()));
         // Resolved here, and by a layer further out: the same answer.
         let outer = app.clone().layer(axum::middleware::from_fn(
             |req: Request<Body>, next: axum::middleware::Next| async move {
@@ -388,7 +438,7 @@ mod tests {
                 next.run(Request::from_parts(parts, body)).await
             },
         ));
-        let outer = outer.layer(axum::Extension(ctx.clone()));
+        let outer = outer.layer(Extension(ctx.clone()));
         for app in [app, outer] {
             let req = Request::post("/").body(Body::empty()).unwrap();
             let resp = app.oneshot(req).await.unwrap();

@@ -30,6 +30,20 @@
 // This module owns the sync calls the lint bans elsewhere.
 #![allow(clippy::disallowed_methods)]
 
+#[cfg(feature = "admin")]
+use crate::auth::login_throttle::LoginRefused;
+use crate::auth::password_hashers::VerifyOutcome;
+use crate::boot_slot::BootSlot;
+use crate::core::{ModelSchema, SqlValue, UpdateQuery};
+use crate::sql;
+use crate::sql::{ExecError, Pool};
+use chrono::Utc;
+use std::fmt;
+use std::future::Future;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use tokio::sync::Semaphore;
+use tokio::task;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PasswordError {
@@ -86,7 +100,7 @@ pub fn verify(password: &str, stored_hash: &str) -> Result<bool, PasswordError> 
 
 /// Generate a random password of the requested length.
 ///
-/// Uses an alphabet of 58 characters (a–z, A–Z, 2–9; ambiguous
+/// Uses an alphabet of 57 characters (a–z, A–Z, 2–9; ambiguous
 /// characters `0`, `O`, `1`, `l`, `I` are excluded so the password
 /// can be read aloud or transcribed without confusion). The generator
 /// is `OsRng`-backed; output is suitable for one-shot operator-driven
@@ -101,7 +115,7 @@ pub fn verify(password: &str, stored_hash: &str) -> Result<bool, PasswordError> 
 pub fn generate(length: usize) -> String {
     assert!(length > 0, "password length must be > 0");
     use argon2::password_hash::rand_core::{OsRng, RngCore};
-    // 58 unambiguous chars (no 0/O, 1/l/I).
+    // 57 unambiguous chars (no 0/O, 1/l/I).
     const ALPHABET: &[u8] = b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let mut rng = OsRng;
     let mut out = String::with_capacity(length);
@@ -114,13 +128,18 @@ pub fn generate(length: usize) -> String {
         }
         let byte = buf[buf.len() - filled];
         filled -= 1;
-        // Reject-and-retry to avoid modulo bias.
-        let max = u8::try_from(ALPHABET.len() - 1).expect("alphabet < 256 chars");
-        if byte <= max.saturating_mul(255 / max) {
-            out.push(ALPHABET[(byte as usize) % ALPHABET.len()] as char);
+        if let Some(c) = pick(byte, ALPHABET) {
+            out.push(c as char);
         }
     }
     out
+}
+
+/// The character `byte` stands for; `None` for one past the last whole round
+/// of `alphabet`, which would favour the first characters.
+fn pick(byte: u8, alphabet: &[u8]) -> Option<u8> {
+    let whole = 256 - 256 % alphabet.len();
+    (usize::from(byte) < whole).then(|| alphabet[usize::from(byte) % alphabet.len()])
 }
 
 /// A valid argon2id hash of a random throwaway password at the current
@@ -202,7 +221,7 @@ impl Default for Argon2Params {
     }
 }
 
-static ARGON2: crate::boot_slot::BootSlot<Argon2Params> = crate::boot_slot::BootSlot::new();
+static ARGON2: BootSlot<Argon2Params> = BootSlot::new();
 
 /// Set the argon2id cost for new hashes. Call at boot. It replaces the
 /// `[auth] argon2_*` values; `false` if an earlier call won.
@@ -289,10 +308,7 @@ pub async fn verify_dummy_async(password: &str) -> Result<(), PasswordError> {
 ///
 /// # Errors
 /// [`PasswordError::Verify`] for a hash no hasher reads; [`PasswordError::Busy`].
-pub async fn verify_login(
-    password: &str,
-    stored: &str,
-) -> Result<crate::auth::password_hashers::VerifyOutcome, PasswordError> {
+pub async fn verify_login(password: &str, stored: &str) -> Result<VerifyOutcome, PasswordError> {
     verify_login_in(HashLane::Login, password, stored).await
 }
 
@@ -301,7 +317,7 @@ pub(crate) async fn verify_login_in(
     lane: HashLane,
     password: &str,
     stored: &str,
-) -> Result<crate::auth::password_hashers::VerifyOutcome, PasswordError> {
+) -> Result<VerifyOutcome, PasswordError> {
     use crate::auth::password_hashers::{password_hashers, HasherError};
     let (password, stored) = (password.to_owned(), stored.to_owned());
     let chain = password_hashers();
@@ -312,6 +328,49 @@ pub(crate) async fn verify_login_in(
             HasherError::Busy => PasswordError::Busy,
             e => PasswordError::Verify(e.to_string()),
         })
+}
+
+/// [`verify_login_in`] at a sign-in door: a hash no hasher reads is logged and
+/// matches nothing, at the cost of a verify, so the answer does not show that
+/// the account exists. `model` and `id` name the row in the log.
+///
+/// # Errors
+/// [`PasswordError::Busy`] only.
+#[cfg(feature = "admin")]
+pub(crate) async fn check_login_in(
+    lane: HashLane,
+    password: &str,
+    stored: &str,
+    model: &'static ModelSchema,
+    id: i64,
+) -> Result<VerifyOutcome, PasswordError> {
+    match verify_login_in(lane, password, stored).await {
+        Err(PasswordError::Busy) => Err(PasswordError::Busy),
+        Err(e) => {
+            tracing::error!(target: "rustango::passwords", table = model.table, id, error = %e, "cannot read the stored password hash; the sign-in is refused");
+            let password = password.to_owned();
+            off_runtime_in(lane, move || verify_dummy(&password)).await?;
+            Ok(VerifyOutcome::Mismatch)
+        }
+        ok => ok,
+    }
+}
+
+/// Whether `password` is the current one, for a change-password form.
+///
+/// # Errors
+/// [`LoginRefused::Busy`] when no hashing slot frees up in time.
+#[cfg(feature = "admin")]
+pub(crate) async fn verify_current(
+    password: &str,
+    stored: &str,
+    model: &'static ModelSchema,
+    id: i64,
+) -> Result<bool, LoginRefused> {
+    check_login_in(HashLane::Login, password, stored, model, id)
+        .await
+        .map(|outcome| outcome.is_match())
+        .map_err(|_| LoginRefused::Busy)
 }
 
 /// A fresh hash of `password` when `stored` is below today's cost. Call
@@ -326,8 +385,8 @@ pub async fn rehash_async(password: &str, stored: &str) -> Option<String> {
 /// After a successful login on `model` row `id`, store a fresh hash when
 /// `stored` is weak. Returns the hash now in force; a concurrent change wins.
 pub async fn upgrade_stored_hash(
-    pool: &crate::sql::Pool,
-    model: &'static crate::core::ModelSchema,
+    pool: &Pool,
+    model: &'static ModelSchema,
     id: i64,
     password: &str,
     stored: &str,
@@ -350,10 +409,7 @@ pub(crate) struct Upgrade {
 impl Upgrade {
     /// The upgrade [`verify_login`]'s `outcome` asks for, if any.
     #[cfg(any(feature = "admin", feature = "tenancy"))]
-    pub(crate) fn of(
-        outcome: &crate::auth::password_hashers::VerifyOutcome,
-        password: &str,
-    ) -> Option<Self> {
+    pub(crate) fn of(outcome: &VerifyOutcome, password: &str) -> Option<Self> {
         outcome.rehash().map(|hash| Self {
             hash: hash.to_owned(),
             password: Some(password.to_owned()),
@@ -377,8 +433,8 @@ impl Upgrade {
 
 /// Store a login's `upgrade` over `stored` on row `id`; the hash now in force.
 pub(crate) async fn store_upgrade(
-    pool: &crate::sql::Pool,
-    model: &'static crate::core::ModelSchema,
+    pool: &Pool,
+    model: &'static ModelSchema,
     id: i64,
     stored: &str,
     upgrade: Option<Upgrade>,
@@ -387,21 +443,21 @@ pub(crate) async fn store_upgrade(
         return stored.to_owned();
     };
     let q = rehash_update(model, id, stored, &up.hash, None);
-    let applied = crate::sql::update_pool(&q, pool).await;
+    let applied = sql::update_pool(&q, pool).await;
     rehash_applied(applied, stored_hash(pool, model, id), model, id, stored, up).await
 }
 
 /// The password hash row `id` holds now.
 pub(crate) async fn stored_hash<'c, E: crate::sql::SqlExecutor<'c>>(
     exec: E,
-    model: &'static crate::core::ModelSchema,
+    model: &'static ModelSchema,
     id: i64,
-) -> Result<Option<String>, crate::sql::ExecError> {
+) -> Result<Option<String>, ExecError> {
     let Some(field) = model.field_by_column("password_hash") else {
         return Ok(None);
     };
-    let q = crate::core::SelectQuery::by_pk(model, "id", crate::core::SqlValue::I64(id));
-    let row = crate::sql::one_row_as_json_on(exec, &q, &[field]).await?;
+    let q = crate::core::SelectQuery::by_pk(model, "id", SqlValue::I64(id));
+    let row = sql::one_row_as_json_on(exec, &q, &[field]).await?;
     Ok(row.and_then(|r| r.get(field.name)?.as_str().map(str::to_owned)))
 }
 
@@ -413,30 +469,34 @@ pub(crate) async fn stored_hash<'c, E: crate::sql::SqlExecutor<'c>>(
 /// [`crate::sql::ExecError::UnsavedRow`] for a row never saved; driver failures.
 #[cfg(feature = "tenancy")]
 pub(crate) async fn store_password_change(
-    pool: &crate::sql::Pool,
-    model: &'static crate::core::ModelSchema,
+    pool: &Pool,
+    model: &'static ModelSchema,
     id: &crate::sql::Auto<i64>,
     old: &str,
     new: &str,
-) -> Result<bool, crate::sql::ExecError> {
-    let id = id.get().copied().ok_or(crate::sql::ExecError::UnsavedRow {
+) -> Result<bool, ExecError> {
+    let id = id.get().copied().ok_or(ExecError::UnsavedRow {
         table: model.table,
         column: "",
     })?;
-    let q = rehash_update(model, id, old, new, Some(chrono::Utc::now()));
-    Ok(crate::sql::update_pool(&q, pool).await? == 1)
+    let q = rehash_update(model, id, old, new, Some(Utc::now()));
+    Ok(sql::update_pool(&q, pool).await? == 1)
 }
 
 /// `UPDATE model SET password_hash = new WHERE id = ? AND password_hash = old`,
 /// also stamping `password_changed_at` when `changed_at` is given.
 pub(crate) fn rehash_update(
-    model: &'static crate::core::ModelSchema,
+    model: &'static ModelSchema,
     id: i64,
     old: &str,
     new: &str,
-    changed_at: Option<chrono::DateTime<chrono::Utc>>,
-) -> crate::core::UpdateQuery {
-    use crate::core::{Assignment, Expr, Filter, Op, SqlValue, UpdateQuery, WhereExpr};
+    changed_at: Option<chrono::DateTime<Utc>>,
+) -> UpdateQuery {
+    use crate::core::Assignment;
+    use crate::core::Expr;
+    use crate::core::Filter;
+    use crate::core::Op;
+    use crate::core::WhereExpr;
     let eq = |column, value| {
         WhereExpr::Predicate(Filter {
             column,
@@ -474,15 +534,15 @@ pub(crate) fn rehash_unsaved(e: crate::sql::UnsavedRow) {
 /// The hash in force after running [`rehash_update`]. Where another write came
 /// first, `now` reads what it stored: the hash of a login at the same time still
 /// fits the password. A changed password keeps `stored`, which signs nobody in.
-pub(crate) async fn rehash_applied<E: std::fmt::Display>(
+pub(crate) async fn rehash_applied<E: fmt::Display>(
     applied: Result<u64, E>,
-    now: impl std::future::Future<Output = Result<Option<String>, crate::sql::ExecError>>,
-    model: &'static crate::core::ModelSchema,
+    now: impl Future<Output = Result<Option<String>, ExecError>>,
+    model: &'static ModelSchema,
     id: i64,
     stored: &str,
     up: Upgrade,
 ) -> String {
-    let warn = |e: &dyn std::fmt::Display, what: &str| {
+    let warn = |e: &dyn fmt::Display, what: &str| {
         tracing::warn!(target: "rustango::passwords", table = model.table, id, error = %e, "{what}");
     };
     match applied {
@@ -510,28 +570,27 @@ pub(crate) async fn rehash_applied<E: std::fmt::Display>(
 }
 
 /// Default for how long a hash job waits for a free slot.
-pub const DEFAULT_HASH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+pub const DEFAULT_HASH_WAIT: Duration = Duration::from_secs(5);
 
-static HASH_WAIT: crate::boot_slot::BootSlot<std::time::Duration> =
-    crate::boot_slot::BootSlot::new();
+static HASH_WAIT: BootSlot<Duration> = BootSlot::new();
 
 /// Set how long a hash job waits for a slot before [`PasswordError::Busy`].
 /// Call at boot. It replaces the `[auth] hash_wait_ms` value; `false`
 /// if an earlier call won.
-pub fn configure_hash_wait(wait: std::time::Duration) -> bool {
+pub fn configure_hash_wait(wait: Duration) -> bool {
     HASH_WAIT.set_explicit(wait)
 }
 
 /// The `[auth] hash_wait_ms` value; `false` if app code already set one.
 // Only `manage` applies settings.
 #[cfg(all(feature = "config", feature = "manage"))]
-pub(crate) fn configure_hash_wait_from_settings(wait: std::time::Duration) -> bool {
+pub(crate) fn configure_hash_wait_from_settings(wait: Duration) -> bool {
     HASH_WAIT.set_from_settings(wait)
 }
 
 /// How long a hash job currently waits for a slot.
 #[must_use]
-pub fn hash_wait() -> std::time::Duration {
+pub fn hash_wait() -> Duration {
     *HASH_WAIT.get(|| DEFAULT_HASH_WAIT)
 }
 
@@ -553,8 +612,8 @@ pub(crate) enum HashLane {
 pub(crate) struct HashQueue {
     #[cfg_attr(not(feature = "testkit"), allow(dead_code))]
     size: usize,
-    slots: std::sync::Arc<tokio::sync::Semaphore>,
-    credential: std::sync::Arc<tokio::sync::Semaphore>,
+    slots: Arc<Semaphore>,
+    credential: Arc<Semaphore>,
 }
 
 impl HashQueue {
@@ -562,8 +621,8 @@ impl HashQueue {
         let slots = slots.max(1);
         Self {
             size: slots,
-            slots: std::sync::Arc::new(tokio::sync::Semaphore::new(slots)),
-            credential: std::sync::Arc::new(tokio::sync::Semaphore::new((slots / 2).max(1))),
+            slots: Arc::new(Semaphore::new(slots)),
+            credential: Arc::new(Semaphore::new((slots / 2).max(1))),
         }
     }
 
@@ -572,7 +631,7 @@ impl HashQueue {
     pub(crate) async fn run<T, F>(
         &self,
         lane: HashLane,
-        wait: std::time::Duration,
+        wait: Duration,
         f: F,
     ) -> Result<T, PasswordError>
     where
@@ -580,9 +639,8 @@ impl HashQueue {
         F: FnOnce() -> T + Send + 'static,
     {
         let deadline = tokio::time::Instant::now() + wait;
-        let acquire = |s: &std::sync::Arc<tokio::sync::Semaphore>| {
-            tokio::time::timeout_at(deadline, std::sync::Arc::clone(s).acquire_owned())
-        };
+        let acquire =
+            |s: &Arc<Semaphore>| tokio::time::timeout_at(deadline, Arc::clone(s).acquire_owned());
         let lane_permit = match lane {
             HashLane::Login => None,
             HashLane::Credential => Some(
@@ -598,7 +656,7 @@ impl HashQueue {
             .expect("password semaphore is never closed");
         // The permits move into the job, so a dropped caller still holds
         // its slot until the hash finishes.
-        Ok(tokio::task::spawn_blocking(move || {
+        Ok(task::spawn_blocking(move || {
             let _permits = (permit, lane_permit);
             f()
         })
@@ -627,7 +685,7 @@ where
 
 /// The process-wide [`HashQueue`], one slot per CPU.
 fn queue() -> &'static HashQueue {
-    static QUEUE: std::sync::OnceLock<HashQueue> = std::sync::OnceLock::new();
+    static QUEUE: OnceLock<HashQueue> = OnceLock::new();
     QUEUE.get_or_init(|| {
         HashQueue::new(std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get))
     })
@@ -638,7 +696,7 @@ fn queue() -> &'static HashQueue {
 #[cfg(feature = "testkit")]
 pub async fn hold_all_hash_slots() -> tokio::sync::OwnedSemaphorePermit {
     let q = queue();
-    std::sync::Arc::clone(&q.slots)
+    Arc::clone(&q.slots)
         .acquire_many_owned(u32::try_from(q.size).unwrap_or(u32::MAX))
         .await
         .expect("password semaphore is never closed")
@@ -724,18 +782,17 @@ const KNOWN_WEAK: &[&str] = &[
 /// Awaits `fut` next to a 1 ms ticker and returns its output with the
 /// ticks seen meanwhile. On a current-thread runtime inline argon2 sees 0.
 #[cfg(test)]
-pub(crate) async fn ticks_while<F: std::future::Future>(fut: F) -> (F::Output, usize) {
+pub(crate) async fn ticks_while<F: Future>(fut: F) -> (F::Output, usize) {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
     let ticks = Arc::new(AtomicUsize::new(0));
     let t = Arc::clone(&ticks);
     let ticker = tokio::spawn(async move {
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
             t.fetch_add(1, Ordering::Relaxed);
         }
     });
-    tokio::task::yield_now().await;
+    task::yield_now().await;
     let before = ticks.load(Ordering::Relaxed);
     let out = fut.await;
     let n = ticks.load(Ordering::Relaxed) - before;
@@ -746,26 +803,38 @@ pub(crate) async fn ticks_while<F: std::future::Future>(fut: F) -> (F::Output, u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::secrets;
+    use std::sync::mpsc;
 
     #[test]
     fn hash_and_verify_match() {
-        let pw = crate::testkit::secrets::password("user");
+        let pw = secrets::password("user");
         let h = hash(&pw).unwrap();
         assert!(verify(&pw, &h).unwrap());
     }
 
     #[test]
     fn verify_rejects_wrong_password() {
-        let h = hash(&crate::testkit::secrets::password("user")).unwrap();
-        assert!(!verify(&crate::testkit::secrets::password("wrong"), &h).unwrap());
+        let h = hash(&secrets::password("user")).unwrap();
+        assert!(!verify(&secrets::password("wrong"), &h).unwrap());
+    }
+
+    /// Every character of a generated password is as likely as any other.
+    #[test]
+    fn every_character_is_equally_likely() {
+        for size in [57, 10, 256] {
+            let alphabet: Vec<u8> = (0..=255).take(size).collect();
+            let mut hits = vec![0; size];
+            for c in (0..=255).filter_map(|byte| pick(byte, &alphabet)) {
+                hits[usize::from(c)] += 1;
+            }
+            assert!(hits.iter().all(|n| *n == 256 / size), "{size}: {hits:?}");
+        }
     }
 
     #[test]
     fn verify_invalid_hash_errors() {
-        let r = verify(
-            &crate::testkit::secrets::password("user"),
-            "not-a-valid-hash",
-        );
+        let r = verify(&secrets::password("user"), "not-a-valid-hash");
         assert!(r.is_err());
     }
 
@@ -774,7 +843,7 @@ mod tests {
         // The dummy hash must be a valid PHC string. Otherwise
         // verify() returns Err early, skips the argon2 work, and the
         // timing gap it exists to close comes back.
-        let attacker = crate::testkit::secrets::password("wrong");
+        let attacker = secrets::password("wrong");
         assert!(!verify(&attacker, dummy_hash()).unwrap());
         // The public entry point never panics.
         verify_dummy(&attacker);
@@ -784,17 +853,14 @@ mod tests {
     /// task; off the runtime a 1 ms ticker keeps running.
     #[tokio::test(flavor = "current_thread")]
     async fn async_variants_do_not_block_the_runtime() {
-        let pw = crate::testkit::secrets::password("user");
+        let pw = secrets::password("user");
         let (h, n) = ticks_while(hash_async(&pw)).await;
         assert!(n >= 2, "hash_async stalled the runtime ({n} ticks)");
         let h = h.unwrap();
         let (ok, n) = ticks_while(verify_async(&pw, &h)).await;
         assert!(ok.unwrap());
         assert!(n >= 2, "verify_async stalled the runtime ({n} ticks)");
-        let (r, n) = ticks_while(verify_dummy_async(&crate::testkit::secrets::password(
-            "wrong",
-        )))
-        .await;
+        let (r, n) = ticks_while(verify_dummy_async(&secrets::password("wrong"))).await;
         assert!(r.is_ok());
         assert!(n >= 2, "verify_dummy_async stalled the runtime ({n} ticks)");
     }
@@ -822,20 +888,18 @@ mod tests {
     /// forever, and a freed slot is usable again.
     #[tokio::test]
     async fn a_full_queue_times_out_then_recovers() {
-        let wait = std::time::Duration::from_millis(20);
+        let wait = Duration::from_millis(20);
         let q = HashQueue::new(1);
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let (tx, rx) = mpsc::channel::<()>();
         let hold = tokio::spawn({
-            let slots = std::sync::Arc::clone(&q.slots);
+            let slots = Arc::clone(&q.slots);
             async move {
                 let _p = slots.acquire_owned().await.unwrap();
-                tokio::task::spawn_blocking(move || rx.recv())
-                    .await
-                    .unwrap()
+                task::spawn_blocking(move || rx.recv()).await.unwrap()
             }
         });
         while q.slots.available_permits() > 0 {
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         }
         let started = std::time::Instant::now();
         let r = q.run(HashLane::Login, wait, || ()).await;
@@ -850,27 +914,23 @@ mod tests {
     /// slots to logins.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn credential_jobs_cannot_take_every_slot() {
-        let wait = std::time::Duration::from_millis(50);
-        let q = std::sync::Arc::new(HashQueue::new(4));
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
-        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        let wait = Duration::from_millis(50);
+        let q = Arc::new(HashQueue::new(4));
+        let (tx, rx) = mpsc::channel::<()>();
+        let rx = Arc::new(std::sync::Mutex::new(rx));
         let hogs: Vec<_> = (0..6)
             .map(|_| {
-                let (q, rx) = (std::sync::Arc::clone(&q), std::sync::Arc::clone(&rx));
+                let (q, rx) = (Arc::clone(&q), Arc::clone(&rx));
                 tokio::spawn(async move {
-                    q.run(
-                        HashLane::Credential,
-                        std::time::Duration::from_secs(5),
-                        move || {
-                            let _ = rx.lock().unwrap().recv();
-                        },
-                    )
+                    q.run(HashLane::Credential, Duration::from_secs(5), move || {
+                        let _ = rx.lock().unwrap().recv();
+                    })
                     .await
                 })
             })
             .collect();
         while q.credential.available_permits() > 0 {
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         }
         let r = q.run(HashLane::Credential, wait, || ()).await;
         assert!(matches!(r, Err(PasswordError::Busy)), "share is capped");
@@ -885,7 +945,7 @@ mod tests {
 
     #[test]
     fn strong_password_has_no_issues() {
-        let issues = strength_score(&crate::testkit::secrets::password("user"));
+        let issues = strength_score(&secrets::password("user"));
         assert!(issues.is_empty(), "got issues: {:?}", issues);
     }
 
@@ -923,7 +983,7 @@ mod tests {
 
     #[test]
     fn long_password_with_digit_passes_length_and_variety_check() {
-        let issues = strength_score(&crate::testkit::secrets::password("user"));
+        let issues = strength_score(&secrets::password("user"));
         assert!(!issues.contains(&StrengthIssue::TooShort));
         assert!(!issues.contains(&StrengthIssue::NoDigitsOrSymbols));
     }

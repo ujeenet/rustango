@@ -4,6 +4,7 @@
 //! 8.0.1+ supports most (no `NO KEY`); SQLite has no row-lock
 //! syntax and emits no clause at all.
 
+use rustango::query::QuerySet;
 #[cfg(feature = "mysql")]
 use rustango::sql::MySql;
 #[cfg(feature = "sqlite")]
@@ -279,13 +280,13 @@ fn of_calls_accumulate() {
 }
 
 /// `qs` with its lock switched to a share lock, set flags kept.
-fn shared(qs: rustango::query::QuerySet<Job>) -> rustango::core::SelectQuery {
+fn shared(qs: QuerySet<Job>) -> rustango::core::SelectQuery {
     qs.for_share().compile().unwrap()
 }
 
 #[test]
 fn for_share_and_for_update_the_last_one_wins() {
-    let pg = |qs: rustango::query::QuerySet<Job>| {
+    let pg = |qs: QuerySet<Job>| {
         let q = qs.compile().unwrap();
         Postgres.compile_select(&q).unwrap().sql
     };
@@ -300,7 +301,7 @@ fn for_share_and_for_update_the_last_one_wins() {
 /// The lock stays where `select_for_update` puts it in the wrapped shapes.
 #[test]
 fn for_share_sits_where_for_update_does() {
-    let shapes: [fn() -> rustango::query::QuerySet<Job>; 2] = [
+    let shapes: [fn() -> QuerySet<Job>; 2] = [
         || Job::objects().union(Job::objects()),
         || {
             Job::objects()
@@ -310,9 +311,7 @@ fn for_share_sits_where_for_update_does() {
     ];
     for shape in shapes {
         for d in dialects() {
-            let sql = |qs: rustango::query::QuerySet<Job>| {
-                d.compile_select(&qs.compile().unwrap()).unwrap().sql
-            };
+            let sql = |qs: QuerySet<Job>| d.compile_select(&qs.compile().unwrap()).unwrap().sql;
             let update = sql(shape().select_for_update());
             let share = if d.kind() == DialectKind::Mysql {
                 "/*!80000 FOR SHARE */ /*M! LOCK IN SHARE MODE */"

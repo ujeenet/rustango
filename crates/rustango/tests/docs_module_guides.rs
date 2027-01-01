@@ -9,6 +9,11 @@
     feature = "tenancy"
 ))]
 
+use axum::body::Body;
+use axum::http::Request;
+use axum::Router;
+use serde_json::json;
+use std::error;
 use std::sync::Arc;
 
 use rustango::prelude::*;
@@ -28,7 +33,6 @@ async fn flash_message_and_csv() {
     use rustango::http::csv_response::CsvResponse;
     use rustango::http::messages;
     use rustango::text::csv::csv_from_json_rows;
-    use serde_json::json;
 
     let headers = axum::http::HeaderMap::new();
     let res = messages::redirect_with_success(b"a secret", &headers, "Saved.", "/items");
@@ -72,7 +76,7 @@ fn sitemap_and_feed() {
 
 #[tokio::test]
 async fn flat_pages_and_redirects() {
-    use axum::{middleware::from_fn_with_state, Router};
+    use axum::middleware::from_fn_with_state;
     use rustango::http::redirects::{redirects_middleware, RedirectMap};
     use rustango::templates::flatpages::{flatpages_middleware, FlatPage, FlatPageMap};
     use tower::ServiceExt as _;
@@ -85,9 +89,7 @@ async fn flat_pages_and_redirects() {
         .layer(from_fn_with_state(moved, redirects_middleware));
 
     let get = |path: &str| {
-        let req = axum::http::Request::get(path)
-            .body(axum::body::Body::empty())
-            .unwrap();
+        let req = Request::get(path).body(Body::empty()).unwrap();
         app.clone().oneshot(req)
     };
     assert_eq!(get("/about").await.unwrap().status(), 200);
@@ -97,7 +99,7 @@ async fn flat_pages_and_redirects() {
 }
 
 #[tokio::test]
-async fn feature_flags() -> Result<(), Box<dyn std::error::Error>> {
+async fn feature_flags() -> Result<(), Box<dyn error::Error>> {
     use rustango::cache::feature_flags::FeatureFlags;
     use rustango::cache::{BoxedCache, InMemoryCache};
 
@@ -125,8 +127,8 @@ async fn metrics_for_prometheus() {
     use tower::ServiceExt as _;
 
     let reg = MetricsRegistry::new();
-    let app: axum::Router =
-        axum::Router::new().merge(metrics_router(reg.clone(), RouteAccess::allow_anonymous()));
+    let app: Router =
+        Router::new().merge(metrics_router(reg.clone(), RouteAccess::allow_anonymous()));
     reg.counter(
         "http_requests_total",
         &[("path", "/api/posts"), ("status", "200")],
@@ -140,9 +142,7 @@ async fn metrics_for_prometheus() {
     open.inc();
     open.dec();
 
-    let req = axum::http::Request::get("/metrics")
-        .body(axum::body::Body::empty())
-        .unwrap();
+    let req = Request::get("/metrics").body(Body::empty()).unwrap();
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), 200);
     let body = axum::body::to_bytes(res.into_body(), 1 << 20)
@@ -179,7 +179,7 @@ async fn one_notification_on_several_channels() {
                         .subject("Welcome!")
                         .body("Thanks for signing up."),
                 ),
-                database: Some(serde_json::json!({ "type": "user.welcome", "name": self.name })),
+                database: Some(json!({ "type": "user.welcome", "name": self.name })),
                 log: Some(format!("welcomed {}", user.email)),
                 broadcast: None,
             }
@@ -232,12 +232,12 @@ async fn a_spawned_task_keeps_its_audit_source() {
 }
 
 #[tokio::test]
-async fn fixtures_load_parents_first() -> Result<(), Box<dyn std::error::Error>> {
+async fn fixtures_load_parents_first() -> Result<(), Box<dyn error::Error>> {
     use rustango::orm::fixtures::{load_all, Fixture};
 
     let pool = Pool::connect("sqlite::memory:").await?;
     rustango::testkit::create_tables_for::<Post>(&pool).await?;
-    let posts = Fixture::new("posts").from_value(serde_json::json!([{"title": "Hello"}]))?;
+    let posts = Fixture::new("posts").from_value(json!([{"title": "Hello"}]))?;
     let n = load_all(&[("docs_guides_post", &posts)], &pool).await?;
     assert_eq!(n, 1);
     Ok(())

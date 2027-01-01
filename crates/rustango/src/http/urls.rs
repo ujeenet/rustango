@@ -62,7 +62,13 @@
 //! [`ReverseError`]: crate::http::urls::ReverseError
 //! [`duplicates`]: crate::http::urls::duplicates
 
+use crate::http::url_codec;
+#[cfg(feature = "template_views")]
+use crate::text::tera_adapter;
+#[cfg(feature = "template_views")]
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 
 /// A route pattern with a stable name. Added by
 /// [`register_url!`](crate::register_url) at startup, read back by
@@ -152,7 +158,7 @@ pub fn all_routes() -> Vec<&'static NamedRoute> {
 /// ```
 #[must_use]
 pub fn duplicates() -> Vec<&'static str> {
-    let mut seen: std::collections::HashMap<&'static str, usize> = std::collections::HashMap::new();
+    let mut seen: HashMap<&'static str, usize> = HashMap::new();
     for r in inventory::iter::<NamedRoute> {
         *seen.entry(r.name).or_insert(0) += 1;
     }
@@ -480,8 +486,8 @@ impl<'a> HostAuthority<'a> {
     }
 }
 
-impl std::fmt::Display for HostAuthority<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for HostAuthority<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.0)
     }
 }
@@ -641,13 +647,10 @@ fn substitute(
             param: key.to_owned(),
         })?;
         if wildcard {
-            let segments: Vec<String> = value
-                .split('/')
-                .map(crate::http::url_codec::encode_segment)
-                .collect();
+            let segments: Vec<String> = value.split('/').map(url_codec::encode_segment).collect();
             out.push_str(&segments.join("/"));
         } else {
-            out.push_str(&crate::http::url_codec::encode_segment(value));
+            out.push_str(&url_codec::encode_segment(value));
         }
         used.insert(key.to_owned());
     }
@@ -858,22 +861,20 @@ mod tests {
 /// template views turn into a 500.
 #[cfg(feature = "template_views")]
 pub fn register_url_tag(tera: &mut tera::Tera) {
-    tera.register_function("url", crate::text::tera_adapter::adapt_function(url_tag_fn));
+    tera.register_function("url", tera_adapter::adapt_function(url_tag_fn));
 }
 
 #[cfg(feature = "template_views")]
-fn url_tag_fn(
-    args: &std::collections::HashMap<String, serde_json::Value>,
-) -> crate::text::tera_adapter::Result<serde_json::Value> {
+fn url_tag_fn(args: &HashMap<String, Value>) -> tera_adapter::Result<Value> {
     let name = match args.get("name") {
-        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(Value::String(s)) => s.clone(),
         Some(other) => {
-            return Err(crate::text::tera_adapter::Error::msg(format!(
+            return Err(tera_adapter::Error::msg(format!(
                 "url(): `name` must be a string, got: {other:?}"
             )));
         }
         None => {
-            return Err(crate::text::tera_adapter::Error::msg(
+            return Err(tera_adapter::Error::msg(
                 "url(): missing required `name` argument",
             ))
         }
@@ -886,18 +887,18 @@ fn url_tag_fn(
             continue;
         }
         let s = match v {
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Number(n) => n.to_string(),
-            serde_json::Value::Bool(b) => b.to_string(),
-            serde_json::Value::Null => {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            Value::Null => {
                 // Null nearly always means an undefined template
                 // variable. Emitting `/posts/` would hide the bug.
-                return Err(crate::text::tera_adapter::Error::msg(format!(
+                return Err(tera_adapter::Error::msg(format!(
                     "url(): argument `{k}` is null — likely an undefined template variable"
                 )));
             }
             other => {
-                return Err(crate::text::tera_adapter::Error::msg(format!(
+                return Err(tera_adapter::Error::msg(format!(
                     "url(): argument `{k}` must be a scalar (string / number / bool), got: {other:?}"
                 )));
             }
@@ -905,8 +906,8 @@ fn url_tag_fn(
         params.insert(k.clone(), s);
     }
     reverse_owned(&name, &params)
-        .map(serde_json::Value::String)
-        .map_err(|e| crate::text::tera_adapter::Error::msg(e.to_string()))
+        .map(Value::String)
+        .map_err(|e| tera_adapter::Error::msg(e.to_string()))
 }
 
 #[cfg(all(test, feature = "template_views"))]
@@ -1085,30 +1086,27 @@ mod tera_tests {
 pub fn register_querystring_filter(tera: &mut tera::Tera) {
     tera.register_filter(
         "querystring",
-        crate::text::tera_adapter::adapt_filter(querystring_filter),
+        tera_adapter::adapt_filter(querystring_filter),
     );
 }
 
 #[cfg(feature = "template_views")]
-fn querystring_filter(
-    value: &serde_json::Value,
-    args: &HashMap<String, serde_json::Value>,
-) -> crate::text::tera_adapter::Result<serde_json::Value> {
+fn querystring_filter(value: &Value, args: &HashMap<String, Value>) -> tera_adapter::Result<Value> {
     let current = value.as_str().unwrap_or("");
     let mut pairs = parse_query_pairs(current);
 
     for (k, v) in args {
-        if matches!(v, serde_json::Value::Null) {
+        if matches!(v, Value::Null) {
             // Null means drop every copy of this key.
             pairs.retain(|(pk, _)| pk != k);
             continue;
         }
         let s = match v {
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Number(n) => n.to_string(),
-            serde_json::Value::Bool(b) => b.to_string(),
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
             other => {
-                return Err(crate::text::tera_adapter::Error::msg(format!(
+                return Err(tera_adapter::Error::msg(format!(
                     "querystring(): argument `{k}` must be a scalar (string / number / bool / null), got: {other:?}"
                 )));
             }
@@ -1136,19 +1134,13 @@ fn querystring_filter(
     }
 
     if pairs.is_empty() {
-        return Ok(serde_json::Value::String(String::new()));
+        return Ok(Value::String(String::new()));
     }
     let encoded: Vec<String> = pairs
         .iter()
-        .map(|(k, v)| {
-            format!(
-                "{}={}",
-                crate::http::url_codec::url_encode(k),
-                crate::http::url_codec::url_encode(v)
-            )
-        })
+        .map(|(k, v)| format!("{}={}", url_codec::url_encode(k), url_codec::url_encode(v)))
         .collect();
-    Ok(serde_json::Value::String(format!("?{}", encoded.join("&"))))
+    Ok(Value::String(format!("?{}", encoded.join("&"))))
 }
 
 /// Parse a query string into `(key, value)` pairs, in order. A
@@ -1186,11 +1178,8 @@ pub fn parse_query_pairs(s: &str) -> Vec<(String, String)> {
     s.split('&')
         .filter(|chunk| !chunk.is_empty())
         .map(|chunk| match chunk.split_once('=') {
-            Some((k, v)) => (
-                crate::http::url_codec::url_decode(k),
-                crate::http::url_codec::url_decode(v),
-            ),
-            None => (crate::http::url_codec::url_decode(chunk), String::new()),
+            Some((k, v)) => (url_codec::url_decode(k), url_codec::url_decode(v)),
+            None => (url_codec::url_decode(chunk), String::new()),
         })
         .collect()
 }

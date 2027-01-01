@@ -5,11 +5,13 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::{body, Router};
 use rustango::admin::inlines::InlineKind;
-use rustango::core::{Model as _, SqlValue};
-use rustango::register_admin_inline;
+use rustango::admin::Builder;
+use rustango::core::{Model as _, SelectQuery, SqlValue};
 use rustango::sql::Pool;
 use rustango::Model;
+use rustango::{register_admin_inline, sql, Auto};
 use tower::ServiceExt;
 
 #[derive(Model, Debug)]
@@ -17,7 +19,7 @@ use tower::ServiceExt;
 #[allow(dead_code)]
 pub struct IpsParent {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 100)]
     pub name: String,
 }
@@ -27,7 +29,7 @@ pub struct IpsParent {
 #[allow(dead_code)]
 pub struct IpsChild {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(fk = "ips_parent", on = "id")]
     pub parent_id: i64,
     #[rustango(max_length = 100)]
@@ -59,7 +61,7 @@ async fn fresh_pool() -> Pool {
         r#"INSERT INTO "ips_parent" ("id", "name") VALUES (1, 'p1'), (2, 'p2')"#,
         r#"INSERT INTO "ips_child" ("id", "parent_id", "title") VALUES (1, 1, 'c1'), (2, 2, 'c2')"#,
     ] {
-        rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
+        sql::raw_execute_pool(sql, Vec::new(), &pool)
             .await
             .expect("setup");
     }
@@ -72,8 +74,8 @@ async fn fresh_pool() -> Pool {
 
 /// `(id, parent_id, title)` of every child, by id.
 async fn children(pool: &Pool) -> Vec<(i64, i64, String)> {
-    let rows = rustango::sql::select_rows_as_json(
-        &rustango::core::SelectQuery::new(IpsChild::SCHEMA),
+    let rows = sql::select_rows_as_json(
+        &SelectQuery::new(IpsChild::SCHEMA),
         &IpsChild::SCHEMA.scalar_fields().collect::<Vec<_>>(),
         pool,
     )
@@ -94,8 +96,8 @@ async fn children(pool: &Pool) -> Vec<(i64, i64, String)> {
 }
 
 async fn parent_name(pool: &Pool, id: i64) -> String {
-    let row = rustango::sql::select_one_row_as_json(
-        &rustango::core::SelectQuery::by_pk(IpsParent::SCHEMA, "id", SqlValue::I64(id)),
+    let row = sql::select_one_row_as_json(
+        &SelectQuery::by_pk(IpsParent::SCHEMA, "id", SqlValue::I64(id)),
         &IpsParent::SCHEMA.scalar_fields().collect::<Vec<_>>(),
         pool,
     )
@@ -105,7 +107,7 @@ async fn parent_name(pool: &Pool, id: i64) -> String {
     row["name"].as_str().unwrap().to_owned()
 }
 
-async fn post(app: axum::Router, uri: &str, form: &[(&str, &str)]) -> StatusCode {
+async fn post(app: Router, uri: &str, form: &[(&str, &str)]) -> StatusCode {
     let body = form
         .iter()
         .map(|(k, v)| format!("{k}={}", v.replace(' ', "+")))
@@ -124,7 +126,7 @@ async fn post(app: axum::Router, uri: &str, form: &[(&str, &str)]) -> StatusCode
     .status()
 }
 
-async fn edit_page(app: axum::Router) -> String {
+async fn edit_page(app: Router) -> String {
     let res = app
         .oneshot(
             Request::builder()
@@ -135,14 +137,12 @@ async fn edit_page(app: axum::Router) -> String {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(res.into_body(), 1_000_000)
-        .await
-        .unwrap();
+    let body = body::to_bytes(res.into_body(), 1_000_000).await.unwrap();
     String::from_utf8(body.to_vec()).unwrap()
 }
 
-fn app(pool: Pool) -> axum::Router {
-    rustango::admin::Builder::new(pool).admin_prefix("").build()
+fn app(pool: Pool) -> Router {
+    Builder::new(pool).admin_prefix("").build()
 }
 
 fn is_redirect(s: StatusCode) -> bool {
@@ -227,7 +227,7 @@ async fn own_rows_update_and_insert_pins_parent() {
 async fn read_only_child_table_refuses_inline_writes() {
     let pool = fresh_pool().await;
     let ro_app = || {
-        rustango::admin::Builder::new(pool.clone())
+        Builder::new(pool.clone())
             .admin_prefix("")
             .read_only(["ips_child"])
             .build()
@@ -263,6 +263,28 @@ async fn read_only_child_table_refuses_inline_writes() {
     assert!(!edit_page(ro_app()).await.contains(formset));
 }
 
+/// A user without `add` on the child is told so, not that it is read-only.
+#[tokio::test]
+async fn a_missing_inline_permission_is_named() {
+    let pool = fresh_pool().await;
+    let app = Builder::new(pool.clone())
+        .admin_prefix("")
+        .with_user_perms(["ips_parent.view", "ips_parent.change", "ips_child.view"].map(Into::into))
+        .build();
+    let form = "name=p1&ips_child-TOTAL_FORMS=1&ips_child-INITIAL_FORMS=0&ips_child-0-title=new";
+    let req = Request::post("/ips_parent/1")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form))
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let bytes = body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(!text.contains("read-only"), "{text}");
+    assert!(text.contains("ips_child"), "{text}");
+    assert_eq!(children(&pool).await.len(), 2);
+}
+
 /// Denies `change` on child rows titled `locked`.
 fn not_locked(_parts: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
     row.is_none_or(|r| r["title"] != "locked")
@@ -270,7 +292,7 @@ fn not_locked(_parts: &axum::http::request::Parts, row: Option<&serde_json::Valu
 rustango::register_object_permission!("ips_child", "change", not_locked);
 
 async fn raw(pool: &Pool, sql: &str) {
-    rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
+    sql::raw_execute_pool(sql, Vec::new(), pool)
         .await
         .expect("raw sql");
 }
@@ -297,13 +319,13 @@ const INSERT_ONE: [(&str, &str); 5] = [
     ("ips_child-0-title", "new"),
 ];
 
-fn app_with_perms(pool: &Pool, child_perms: &[&str]) -> axum::Router {
+fn app_with_perms(pool: &Pool, child_perms: &[&str]) -> Router {
     let mut perms: Vec<String> = ["view", "change", "add", "delete"]
         .iter()
         .map(|p| format!("ips_parent.{p}"))
         .collect();
     perms.extend(child_perms.iter().map(|p| format!("ips_child.{p}")));
-    rustango::admin::Builder::new(pool.clone())
+    Builder::new(pool.clone())
         .admin_prefix("")
         .with_user_perms(perms)
         .build()
@@ -328,8 +350,8 @@ async fn inline_rows_keep_superuser_only_fields() {
 }
 
 async fn note_of(pool: &Pool, id: i64) -> Option<String> {
-    let row = rustango::sql::select_one_row_as_json(
-        &rustango::core::SelectQuery::by_pk(IpsChild::SCHEMA, "id", SqlValue::I64(id)),
+    let row = sql::select_one_row_as_json(
+        &SelectQuery::by_pk(IpsChild::SCHEMA, "id", SqlValue::I64(id)),
         &IpsChild::SCHEMA.scalar_fields().collect::<Vec<_>>(),
         pool,
     )
@@ -474,9 +496,7 @@ async fn editing_an_already_gone_row_explains_and_writes_nothing() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(res.into_body(), 1_000_000)
-        .await
-        .unwrap();
+    let body = body::to_bytes(res.into_body(), 1_000_000).await.unwrap();
     let body = String::from_utf8(body.to_vec()).unwrap();
     assert!(
         body.contains("was deleted after this page loaded"),
@@ -527,9 +547,7 @@ async fn parent_with_over_max_forms_children_still_saves() {
         )
         .await
         .unwrap();
-    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let body = body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
     let page = String::from_utf8(body.to_vec()).unwrap();
     let marker = r#"name="ips_child-TOTAL_FORMS" value=""#;
     let at = page.find(marker).expect("management form") + marker.len();

@@ -1,5 +1,6 @@
 //! Parsed policy values: email domains, emails and plain token lists.
 
+use crate::sql::UnsavedRow;
 use std::fmt;
 use std::str::FromStr;
 
@@ -90,11 +91,12 @@ impl fmt::Display for DomainRule {
     }
 }
 
+/// What separates the entries of a stored list.
+pub(super) const SEPARATORS: [char; 3] = [',', '\n', '\r'];
+
 /// Split a stored list on commas and newlines, dropping blanks.
-fn items(s: &str) -> impl Iterator<Item = &str> {
-    s.split([',', '\n', '\r'])
-        .map(str::trim)
-        .filter(|i| !i.is_empty())
+pub(super) fn items(s: &str) -> impl Iterator<Item = &str> {
+    s.split(SEPARATORS).map(str::trim).filter(|i| !i.is_empty())
 }
 
 /// A comma or newline separated list of [`DomainRule`]s.
@@ -372,8 +374,8 @@ impl fmt::Display for EmailAddr {
     }
 }
 
-impl From<crate::sql::UnsavedRow> for PolicyError {
-    fn from(e: crate::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for PolicyError {
+    fn from(e: UnsavedRow) -> Self {
         Self(e.to_string())
     }
 }

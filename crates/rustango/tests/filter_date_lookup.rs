@@ -10,7 +10,7 @@
 //! `Expr::Function` emission.
 
 use chrono::{DateTime, NaiveDate, Utc};
-use rustango::core::SqlValue;
+use rustango::core::{QueryError, SqlValue};
 use rustango::sql::{Dialect, MySql, Postgres, Sqlite};
 use rustango::Model;
 
@@ -194,4 +194,23 @@ fn date_transform_on_unknown_field_errors() {
         .filter("nonexistent__year", 2026_i64)
         .compile();
     assert!(result.is_err());
+}
+
+/// A text year or a full time for `__date` matched nothing, or failed in the database.
+#[test]
+fn a_date_part_refuses_a_value_of_another_type() {
+    let at = DateTime::<Utc>::from_timestamp(0, 0).unwrap();
+    for wrong in [
+        Post::objects().filter("created__year", "2026"),
+        Post::objects().filter("created__date", at),
+        Post::objects().filter("created__date", 2026_i64),
+    ] {
+        let said = wrong.compile();
+        assert!(
+            matches!(said, Err(QueryError::TypeMismatch { .. })),
+            "{said:?}"
+        );
+    }
+    let narrow = Post::objects().filter("created__year", 2026_i32).compile();
+    narrow.expect("an integer of any width");
 }

@@ -33,6 +33,8 @@
 //! redirect would put it in the URL bar, the history, the referrer and
 //! every access log between here and the browser.
 
+use crate::auth::password_validators;
+use crate::core::Model;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, Response};
@@ -44,12 +46,9 @@ use super::super::auth;
 use super::super::password;
 use super::{inject_op_brand, render, ConsoleState};
 use crate::core::Column as _;
+use crate::http::Form;
 use crate::sql::{Auto, FetcherPool as _};
 use crate::tenancy::operators as ops;
-
-/// The column's limit. A longer username is truncated by some backends
-/// and rejected by others; neither is a good way to find out.
-const USERNAME_MAX: usize = 64;
 
 #[derive(Deserialize)]
 pub(super) struct OperatorsQuery {
@@ -193,7 +192,7 @@ async fn page(
     ctx.insert("totp_reset", &cfg!(feature = "totp"));
     ctx.insert(
         "password_min_length",
-        &crate::auth::password_validators::BUILTIN_FORM_MIN_LENGTH,
+        &password_validators::BUILTIN_FORM_MIN_LENGTH,
     );
     paged.inject(&mut ctx, "/operators", "");
     ctx.insert("error", &error);
@@ -203,10 +202,7 @@ async fn page(
         ctx.insert("new_password", plain);
     }
 
-    super::insert_field_text(
-        &mut ctx,
-        <crate::tenancy::Operator as crate::core::Model>::SCHEMA,
-    );
+    super::insert_field_text(&mut ctx, <crate::tenancy::Operator as Model>::SCHEMA);
     let mut resp = render(state, "op_operators.html", &ctx);
     if secret.is_some() {
         // A page body holding a plaintext password must not sit in a
@@ -224,40 +220,16 @@ async fn page(
 pub(super) async fn operator_create(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Form(form): crate::http::Form<CreateForm>,
+    Form(form): Form<CreateForm>,
 ) -> Response<Body> {
-    let username = form.username.trim().to_owned();
-    if username.is_empty() {
-        return back_err(&state, &op, "A username is required.").await;
-    }
-    if username.chars().count() > USERNAME_MAX {
-        return back_err(
-            &state,
-            &op,
-            &format!("A username may be at most {USERNAME_MAX} characters."),
-        )
-        .await;
-    }
-
-    // Up front, so a duplicate reads as a duplicate rather than as
-    // whatever the unique index says.
-    match auth::Operator::objects()
-        .where_(auth::Operator::username.eq(username.clone()))
-        .fetch(&state.registry)
-        .await
-    {
-        Ok(existing) => {
-            if !existing.is_empty() {
-                return back_err(
-                    &state,
-                    &op,
-                    &format!("An operator named `{username}` already exists."),
-                )
-                .await;
-            }
+    // Up front, so a duplicate reads as one, not as what the unique index says.
+    let username = match ops::free_username(&state.registry, &form.username).await {
+        Ok(name) => name,
+        Err(ops::OperatorError::Driver(e)) => {
+            return back_err(&state, &op, &withheld(&op, "Registry lookup failed", &e)).await
         }
-        Err(e) => return back_err(&state, &op, &withheld(&op, "Registry lookup failed", &e)).await,
-    }
+        Err(e) => return back_err(&state, &op, &format!("{e}.")).await,
+    };
 
     let generated = form.generate.is_some();
     let plain = match chosen_password(generated, &form.password, &form.confirm_password) {
@@ -285,7 +257,12 @@ pub(super) async fn operator_create(
         sessions_revoked_at: None,
     };
     if let Err(e) = row.insert(&state.registry).await {
-        let msg = withheld(&op, "Could not create the operator", &e);
+        let msg = if e.is_unique_violation() {
+            // Another request took the name since the check.
+            format!("{}.", ops::OperatorError::Taken(username))
+        } else {
+            withheld(&op, "Could not create the operator", &e)
+        };
         return back_err(&state, &op, &msg).await;
     }
 
@@ -309,7 +286,7 @@ pub(super) async fn operator_set_active(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     Path(id): Path<i64>,
-    crate::http::Form(form): crate::http::Form<ActiveForm>,
+    Form(form): Form<ActiveForm>,
 ) -> Response<Body> {
     let activate = form.active.is_some();
     let mut target = match one_operator(&state, &op, id).await {
@@ -359,7 +336,7 @@ pub(super) async fn operator_reset_password(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     Path(id): Path<i64>,
-    crate::http::Form(form): crate::http::Form<ResetForm>,
+    Form(form): Form<ResetForm>,
 ) -> Response<Body> {
     // Your own password needs the current one, and the login throttle.
     let me = match super::operator_id(&op) {
@@ -399,7 +376,7 @@ pub(super) async fn operator_reset_password(
     // of the old one.
     match crate::auth::passwords::store_password_change(
         &state.registry,
-        <auth::Operator as crate::core::Model>::SCHEMA,
+        <auth::Operator as Model>::SCHEMA,
         &target.id,
         &target.password_hash,
         &hash,
@@ -457,17 +434,18 @@ pub(super) async fn operator_reset_totp(
     if let Err(e) = operator_totp::ensure_table(&state.registry).await {
         return back_err(&state, &op, &withheld(&op, "Could not reset", &e)).await;
     }
-    match operator_totp::reset(&state.registry, &target).await {
-        Ok(0) => {
-            return back_ok(&format!(
-                "`{}` has no two-factor device; they are now signed out everywhere",
-                target.username
-            ))
-        }
-        Ok(_) => {}
+    let removed = match operator_totp::reset(&state.registry, &target).await {
+        Ok(n) => n,
         Err(e) => return back_err(&state, &op, &withheld(&op, "Could not reset", &e)).await,
-    }
+    };
+    // With no device too: it signed them out.
     audit(&state, &op, id, "operator_totp_reset", &target.username).await;
+    if removed == 0 {
+        return back_ok(&format!(
+            "`{}` has no two-factor device; they are now signed out everywhere",
+            target.username
+        ));
+    }
     back_ok(&format!(
         "removed the two-factor device of `{}` — they are now signed out everywhere",
         target.username
@@ -490,7 +468,7 @@ fn chosen_password(generate: bool, typed: &str, confirm: &str) -> Result<String,
     if typed != confirm {
         return Err("The password and its confirmation did not match.".into());
     }
-    crate::auth::password_validators::check_builtin_form_password(typed).map_err(|e| e.message)?;
+    password_validators::check_builtin_form_password(typed).map_err(|e| e.message)?;
     Ok(typed.to_owned())
 }
 
@@ -564,6 +542,7 @@ async fn audit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::secrets;
 
     #[test]
     fn a_generated_password_needs_no_typing_and_refuses_both() {
@@ -576,7 +555,7 @@ mod tests {
             "generated password should be at least 20 chars, got {}",
             p.chars().count()
         );
-        let typed = crate::testkit::secrets::password("typed");
+        let typed = secrets::password("typed");
         assert!(
             chosen_password(true, &typed, &typed).is_err(),
             "supplying both is ambiguous and should be refused"
@@ -585,10 +564,7 @@ mod tests {
 
     #[test]
     fn a_typed_password_must_be_confirmed_and_long_enough() {
-        let (good, other) = (
-            crate::testkit::secrets::password("typed"),
-            crate::testkit::secrets::password("other"),
-        );
+        let (good, other) = (secrets::password("typed"), secrets::password("other"));
         assert!(chosen_password(false, "", "").is_err(), "empty");
         assert!(
             chosen_password(false, &good, &other).is_err(),

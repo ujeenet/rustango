@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::header::{ETAG, IF_NONE_MATCH};
-use axum::http::{HeaderValue, Request, Response, StatusCode};
+use axum::http::{header, HeaderValue, Method, Request, Response, StatusCode};
 use axum::middleware::Next;
 use axum::response::IntoResponse as _;
 use axum::Router;
@@ -95,10 +95,7 @@ impl<S: Clone + Send + Sync + 'static> EtagRouterExt for Router<S> {
 
 async fn handle(cfg: Arc<EtagLayer>, req: Request<Body>, next: Next) -> Response<Body> {
     // A 304 answers only a read; a write has already run.
-    if !matches!(
-        *req.method(),
-        axum::http::Method::GET | axum::http::Method::HEAD
-    ) {
+    if !matches!(*req.method(), Method::GET | Method::HEAD) {
         return next.run(req).await;
     }
     // Read If-None-Match before the request is consumed.
@@ -169,8 +166,7 @@ pub(crate) fn if_none_match(client: &str, etag: &str) -> bool {
 /// The client already has this body, and the response sets no cookie: a 304
 /// would drop a `Set-Cookie` (CSRF seed, session) an inner layer added.
 fn is_unchanged(client_etag: Option<&str>, etag: &str, headers: &axum::http::HeaderMap) -> bool {
-    client_etag.is_some_and(|c| if_none_match(c, etag))
-        && !headers.contains_key(axum::http::header::SET_COOKIE)
+    client_etag.is_some_and(|c| if_none_match(c, etag)) && !headers.contains_key(header::SET_COOKIE)
 }
 
 /// Drop the body but keep the caching headers a 200 would have sent
@@ -182,15 +178,16 @@ fn not_modified(response: &Response<Body>) -> Response<Body> {
         .unwrap();
     let carry = [
         ETAG,
-        axum::http::header::CACHE_CONTROL,
-        axum::http::header::VARY,
-        axum::http::header::EXPIRES,
-        axum::http::header::CONTENT_LOCATION,
-        axum::http::header::DATE,
+        header::CACHE_CONTROL,
+        header::VARY,
+        header::EXPIRES,
+        header::CONTENT_LOCATION,
+        header::DATE,
     ];
     for (k, v) in response.headers() {
         if carry.contains(k) {
-            not_modified.headers_mut().insert(k.clone(), v.clone());
+            // Appended: a second `Vary` line must not replace the first.
+            not_modified.headers_mut().append(k.clone(), v.clone());
         }
     }
     not_modified
@@ -236,6 +233,8 @@ fn normalize_etag(s: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Bytes;
+    use std::task::Poll;
 
     use axum::http::header;
     use axum::routing::get;
@@ -423,7 +422,7 @@ mod tests {
             .route("/big", get(move || async move { big2 }))
             .route(
                 "/stream",
-                get(|| async { Body::new(Unsized(Some(axum::body::Bytes::from("chunk")))) }),
+                get(|| async { Body::new(Unsized(Some(Bytes::from("chunk")))) }),
             )
             .etag(EtagLayer::default().max_body_bytes(Some(16)));
         assert_eq!(
@@ -444,16 +443,16 @@ mod tests {
     }
 
     /// A one-chunk body with no size hint, like a stream or SSE.
-    struct Unsized(Option<axum::body::Bytes>);
+    struct Unsized(Option<Bytes>);
 
     impl axum::body::HttpBody for Unsized {
-        type Data = axum::body::Bytes;
+        type Data = Bytes;
         type Error = std::convert::Infallible;
         fn poll_frame(
             mut self: std::pin::Pin<&mut Self>,
             _: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-            std::task::Poll::Ready(self.0.take().map(|b| Ok(http_body::Frame::data(b))))
+        ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+            Poll::Ready(self.0.take().map(|b| Ok(http_body::Frame::data(b))))
         }
     }
 
@@ -483,5 +482,28 @@ mod tests {
         assert_eq!(normalize_etag("\"abc\""), "abc");
         assert_eq!(normalize_etag("W/\"abc\""), "abc");
         assert_eq!(normalize_etag("abc"), "abc");
+    }
+
+    /// Every line of a repeated header is on the 304.
+    #[tokio::test]
+    async fn a_304_keeps_repeated_headers() {
+        let app = Router::new()
+            .route(
+                "/page",
+                get(|| async {
+                    let vary = [(header::VARY, "Accept"), (header::VARY, "Cookie")];
+                    (axum::response::AppendHeaders(vary), "stable-body")
+                }),
+            )
+            .etag(EtagLayer::new());
+        let req = Request::builder()
+            .uri("/page")
+            .header(IF_NONE_MATCH, etag_of(&app).await)
+            .body(Body::empty())
+            .unwrap();
+        let r = app.oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
+        let vary: Vec<_> = r.headers().get_all(header::VARY).iter().collect();
+        assert_eq!(vary, ["Accept", "Cookie"]);
     }
 }

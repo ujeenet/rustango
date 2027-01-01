@@ -20,16 +20,17 @@
 //!
 //! `Json` is also a response, byte for byte what `axum::Json` sends.
 
+use serde_json::Value;
 use std::collections::HashMap;
 
-use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::extract::{FromRequest, FromRequestParts, RawForm, Request};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use super::api_errors::ApiError;
-use crate::query::list_params::{reject_nul_in, reject_nul_json};
+use crate::query::list_params::{reject_nul_in, reject_nul_json, reject_nul_urlencoded};
 
 /// A form body (or, on `GET`, the query string): `axum::Form`, with
 /// every rejection in the app's error format.
@@ -40,7 +41,7 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for Form<T> 
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         let is_get = matches!(*req.method(), Method::GET | Method::HEAD);
-        let axum::extract::RawForm(bytes) = axum::extract::RawForm::from_request(req, state)
+        let RawForm(bytes) = RawForm::from_request(req, state)
             .await
             .map_err(|r| ApiError::refused_body(r.status(), &r.body_text()))?;
         // A body of the wrong shape is a 422 (a query string a 400), as `axum::Form` answers it.
@@ -71,10 +72,8 @@ fn decode_urlencoded<T: serde::de::DeserializeOwned>(
     bytes: &[u8],
     status: StatusCode,
 ) -> Result<T, Response> {
-    // The raw pairs first: a typed form may drop or coerce a field.
-    let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(bytes)
-        .map_err(|e| ApiError::rejection(StatusCode::BAD_REQUEST, &e.to_string()))?;
-    reject_nul_in(pairs.iter().flat_map(|(k, v)| [k, v]))
+    // On the raw bytes: a typed form may drop or coerce a field.
+    reject_nul_urlencoded(bytes)
         .map_err(|e| ApiError::rejection(StatusCode::BAD_REQUEST, &e.to_string()))?;
     serde_urlencoded::from_bytes(bytes).map_err(|e| ApiError::rejection(status, &e.to_string()))
 }
@@ -106,7 +105,7 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for Json<T> 
     type Rejection = Response;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
-        let axum::Json(value) = axum::Json::<serde_json::Value>::from_request(req, state)
+        let axum::Json(value) = axum::Json::<Value>::from_request(req, state)
             .await
             .map_err(|r| ApiError::refused_body(r.status(), &r.body_text()))?;
         reject_nul_json(&value)
@@ -123,7 +122,7 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for Json<T> 
 /// a `Json` handler must use this, or the two can see different fields.
 #[cfg(all(feature = "media", feature = "admin"))]
 pub(crate) fn json_body_as<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
-    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let value: Value = serde_json::from_slice(bytes).ok()?;
     serde_json::from_value(value).ok()
 }
 
@@ -149,6 +148,7 @@ mod tests {
     use super::*;
     use crate::http::error_format::FrameworkError;
     use axum::body::Body;
+    use chrono::DateTime;
 
     fn tag(res: &Response) -> &ApiError {
         &res.extensions().get::<FrameworkError>().expect("tagged").0
@@ -228,11 +228,11 @@ mod tests {
         struct Item {
             id: i64,
             name: String,
-            at: chrono::DateTime<chrono::Utc>,
+            at: DateTime<chrono::Utc>,
             tags: Vec<Vec<String>>,
             score: Option<f64>,
         }
-        let at = chrono::DateTime::from_timestamp(1_700_000_000, 123_456_789).unwrap();
+        let at = DateTime::from_timestamp(1_700_000_000, 123_456_789).unwrap();
         let items: Vec<Item> = (0..50)
             .map(|i| Item {
                 id: i,

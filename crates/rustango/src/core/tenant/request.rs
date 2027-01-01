@@ -4,6 +4,14 @@
 //! hand-built stack resolves it on first use through the mounted tenant
 //! context, and the answer is stored for the layers further in.
 
+#[cfg(feature = "tenancy")]
+use crate::sql::schema_alias::Seed;
+use crate::sql::Pool;
+#[cfg(feature = "cache-page")]
+use axum::body::Body;
+#[cfg(feature = "cache-page")]
+use axum::http::Request;
+use axum::response::Response;
 use std::sync::Arc;
 
 use axum::http::request::Parts;
@@ -34,11 +42,11 @@ pub(crate) trait MountedLookup {
     fn no_id(org: &Org) -> Self::Error;
     /// The answer to a request that needs the tenant; `None` when the cause
     /// was not stored, as with an `Unknown` an outer layer set.
-    fn refusal(why: Option<&Self::Error>) -> axum::response::Response;
+    fn refusal(why: Option<&Self::Error>) -> Response;
 }
 
 /// The one answer to a request whose tenant is [`RequestTenant::Unknown`].
-pub(crate) fn refusal(ext: &Extensions) -> axum::response::Response {
+pub(crate) fn refusal(ext: &Extensions) -> Response {
     Mounted::refusal(ext.get::<LookupError>())
 }
 
@@ -90,12 +98,10 @@ impl RequestTenant {
 
     /// [`Self::resolve`] for a whole request.
     #[cfg(feature = "cache-page")]
-    pub(crate) async fn resolve_request(
-        req: axum::http::Request<axum::body::Body>,
-    ) -> (axum::http::Request<axum::body::Body>, Self) {
+    pub(crate) async fn resolve_request(req: Request<Body>) -> (Request<Body>, Self) {
         let (mut parts, body) = req.into_parts();
         let tenant = Self::resolve(&mut parts).await;
-        (axum::http::Request::from_parts(parts, body), tenant)
+        (Request::from_parts(parts, body), tenant)
     }
 
     /// Store the answer for a resolver's result, and why it is `Unknown`. An
@@ -160,7 +166,7 @@ impl TenantPathPrefix {
 /// plant one; the tenant extractors read it instead of resolving again.
 /// Shared with the resolver cache: layers clone the `Arc`, not the org.
 #[derive(Clone)]
-pub(crate) struct DispatchedOrg(pub(crate) std::sync::Arc<super::Org>);
+pub(crate) struct DispatchedOrg(pub(crate) Arc<Org>);
 
 /// The dispatched org's data pool, looked up once on first use, so every
 /// extractor and the request's `atomic` block get the same pool even when
@@ -168,16 +174,16 @@ pub(crate) struct DispatchedOrg(pub(crate) std::sync::Arc<super::Org>);
 #[derive(Clone)]
 pub(crate) struct RequestPool {
     tenant: TenantSlug,
-    pool: std::sync::Arc<tokio::sync::OnceCell<crate::sql::Pool>>,
+    pool: Arc<tokio::sync::OnceCell<Pool>>,
 }
 
 impl RequestPool {
     /// `org`'s pool: the stored one when `org` is the dispatched org, else `lookup`'s.
     pub(crate) async fn get_or_lookup<E>(
         ext: &Extensions,
-        org: &super::Org,
-        lookup: impl std::future::Future<Output = Result<crate::sql::Pool, E>>,
-    ) -> Result<crate::sql::Pool, E> {
+        org: &Org,
+        lookup: impl std::future::Future<Output = Result<Pool, E>>,
+    ) -> Result<Pool, E> {
         match ext.get::<Self>() {
             Some(s) if TenantSlug::of(org).as_ref() == Some(&s.tenant) => {
                 s.pool.get_or_try_init(|| lookup).await.cloned()
@@ -189,10 +195,10 @@ impl RequestPool {
     /// The schema-alias seed for a request: the dispatched tenant through
     /// its stored pool, else no tenant.
     #[cfg(feature = "tenancy")]
-    pub(crate) fn schema_seed(ext: &Extensions) -> crate::sql::schema_alias::Seed {
+    pub(crate) fn schema_seed(ext: &Extensions) -> Seed {
         match ext.get::<Self>() {
-            Some(s) => crate::sql::schema_alias::Seed::Tenant(std::sync::Arc::clone(&s.pool)),
-            None => crate::sql::schema_alias::Seed::NoTenant,
+            Some(s) => Seed::Tenant(Arc::clone(&s.pool)),
+            None => Seed::NoTenant,
         }
     }
 
@@ -204,13 +210,13 @@ impl RequestPool {
 }
 
 /// Store `org` as the request's resolved org, with an empty [`RequestPool`].
-pub(crate) fn store_org(ext: &mut Extensions, org: std::sync::Arc<super::Org>) {
+pub(crate) fn store_org(ext: &mut Extensions, org: Arc<Org>) {
     let tenant = TenantSlug::of(&org);
     ext.insert(DispatchedOrg(org));
     match tenant {
         Some(tenant) => ext.insert(RequestPool {
             tenant,
-            pool: std::sync::Arc::default(),
+            pool: Arc::default(),
         }),
         None => ext.remove::<RequestPool>(),
     };

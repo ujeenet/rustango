@@ -4,16 +4,16 @@
 
 use rustango::auth::permissions::{
     assign_role, create_role, grant_role_perm, has_all_perms, has_any_perm, set_user_perm,
-    user_permissions, UserId,
+    user_permissions, Grantor, UserId,
 };
 use rustango::auth::User;
 use rustango::core::Column as _;
 use rustango::sql::{FetcherPool as _, Pool};
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
 }
@@ -28,37 +28,21 @@ fn unique(prefix: &str) -> String {
 
 /// An inactive user with a role grant and a direct grant.
 async fn inactive_user_with_grants(pool: &Pool) -> UserId {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = unique("inact");
     u.active = false;
     u.insert(pool).await.expect("user");
     let uid = u.user_id().expect("pk");
     let role = create_role(&unique("r"), "", pool).await.expect("role");
-    grant_role_perm(
-        rustango::auth::permissions::Grantor::System,
-        role,
-        "pit_post.view",
-        pool,
-    )
-    .await
-    .expect("role grant");
-    assign_role(
-        rustango::auth::permissions::Grantor::System,
-        uid,
-        role,
-        pool,
-    )
-    .await
-    .expect("assign");
-    set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        uid,
-        "pit_post.export",
-        true,
-        pool,
-    )
-    .await
-    .expect("direct grant");
+    grant_role_perm(Grantor::System, role, "pit_post.view", pool)
+        .await
+        .expect("role grant");
+    assign_role(Grantor::System, uid, role, pool)
+        .await
+        .expect("assign");
+    set_user_perm(Grantor::System, uid, "pit_post.export", true, pool)
+        .await
+        .expect("direct grant");
     uid
 }
 
@@ -76,7 +60,6 @@ async fn inactive_user_holds_no_grants(pool: &Pool) {
     // The PostgreSQL-only forms agree.
     #[cfg(feature = "postgres")]
     if let Some(pg) = pool.as_postgres() {
-        use rustango::auth::permissions::{has_all_perms, has_any_perm, user_permissions};
         assert!(!has_any_perm(uid, &["pit_post.view"], &pg.clone().into())
             .await
             .unwrap());
@@ -107,7 +90,6 @@ async fn active_user_holds_its_grants(pool: &Pool) {
     assert_eq!(perms, ["pit_post.export", "pit_post.view"]);
     #[cfg(feature = "postgres")]
     if let Some(pg) = pool.as_postgres() {
-        use rustango::auth::permissions::{has_all_perms, has_any_perm};
         assert!(has_any_perm(uid, &["pit_post.view"], &pg.clone().into())
             .await
             .unwrap());

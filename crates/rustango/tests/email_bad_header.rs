@@ -122,3 +122,15 @@ fn newline_in_body_remains_allowed() {
         .body("line one\nline two\nline three");
     assert!(e.validate().is_ok());
 }
+
+/// The test and dev mailers refuse a header the SMTP mailer refuses.
+#[tokio::test]
+async fn a_reserved_header_is_refused_by_every_mailer() {
+    use rustango::email::{ConsoleMailer, InMemoryMailer, Mailer};
+    let mail = base_valid().header("Subject", "another");
+    let mailers: [&dyn Mailer; 2] = [&InMemoryMailer::new(), &ConsoleMailer];
+    for m in mailers {
+        let got = m.send(&mail).await;
+        assert!(matches!(got, Err(MailError::BadHeader(_))), "{got:?}");
+    }
+}

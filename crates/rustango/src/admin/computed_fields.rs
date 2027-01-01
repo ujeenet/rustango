@@ -33,15 +33,17 @@
 //! The list view then shows a "Words" column filled by the closure. A
 //! declared field wins any name clash: the computed field is ignored.
 
+use serde_json::Value;
+
 /// Renderer for a computed field. Takes the row as a
 /// `serde_json::Value` map and returns the cell's HTML, already
 /// escaped.
-pub type ComputedFieldRenderFn = fn(&serde_json::Value) -> String;
+pub type ComputedFieldRenderFn = fn(&Value) -> String;
 
 /// Optional link callable for a computed field. Takes the same row
 /// JSON as the renderer and returns the cell's link target, or `None`
 /// to render the cell without a link.
-pub type ComputedFieldLinkFn = fn(&serde_json::Value) -> Option<String>;
+pub type ComputedFieldLinkFn = fn(&Value) -> Option<String>;
 
 /// One computed-field registration, collected by inventory. Each
 /// `register_admin_computed!` submits one.

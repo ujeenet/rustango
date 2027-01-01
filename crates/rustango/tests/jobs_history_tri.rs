@@ -8,6 +8,8 @@
     feature = "testkit"
 ))]
 
+use rustango::testkit::matrix;
+use std::env;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -18,15 +20,15 @@ use rustango::jobs::{
     DatabaseJobQueue, Dispatch, HistoryMode, Job, JobError, JobId, JobQueue, JobRegistry, JobSink,
     JobState, PayloadCodec, RunFilter, RunHistory, RunOutcome,
 };
-use rustango::sql::{DialectKind, Pool};
-use rustango::tri_dialect_test;
+use rustango::sql::{DialectKind, Pool, PoolConn};
+use rustango::{sql, tri_dialect_test};
 use serde::{Deserialize, Serialize};
 
 const DAY: Duration = Duration::from_secs(86_400);
 
 async fn setup(pool: &Pool) {
     for table in ["rustango_jobs", "rustango_jobs_failed", "rustango_job_runs"] {
-        rustango::testkit::matrix::drop_table(pool, table).await;
+        matrix::drop_table(pool, table).await;
     }
     DatabaseJobQueue::ensure_table(pool)
         .await
@@ -178,7 +180,7 @@ async fn rows(pool: &Pool) -> Vec<Row> {
     );
     let sql = "SELECT job_id, attempt, name, outcome, due_at, started_at, finished_at, \
                duration_us, error, worker FROM rustango_job_runs ORDER BY id";
-    let got: Vec<Cells> = rustango::sql::raw_query_pool(sql, vec![], pool)
+    let got: Vec<Cells> = sql::raw_query_pool(sql, vec![], pool)
         .await
         .expect("history rows");
     let row =
@@ -202,14 +204,14 @@ fn outcomes(rows: &[Row]) -> Vec<&str> {
 }
 
 async fn exec(pool: &Pool, sql: &str) {
-    rustango::sql::raw_execute_pool(sql, vec![], pool)
+    sql::raw_execute_pool(sql, vec![], pool)
         .await
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
 async fn count(pool: &Pool, from: &str) -> i64 {
     let sql = format!("SELECT COUNT(*) FROM {from}");
-    let got: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, vec![], pool)
+    let got: Vec<(i64,)> = sql::raw_query_pool(&sql, vec![], pool)
         .await
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
     got[0].0
@@ -238,7 +240,7 @@ async fn drain(q: &DatabaseJobQueue, pool: &Pool) {
 }
 
 async fn drop_runs(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, "rustango_job_runs").await;
+    matrix::drop_table(pool, "rustango_job_runs").await;
 }
 
 // ------------------------------------------------------------ endings
@@ -454,7 +456,7 @@ impl DispatchWarm for DatabaseJobQueue {
         );
         let payload = serde_json::to_value(Plain(Do::Fatal)).unwrap();
         let binds = vec![SqlValue::Json(payload), SqlValue::DateTime(Utc::now())];
-        rustango::sql::raw_execute_pool(&sql, binds, pool)
+        sql::raw_execute_pool(&sql, binds, pool)
             .await
             .expect("insert a job");
     }
@@ -546,7 +548,7 @@ async fn lock_runs(pool: &Pool) -> Lock {
 }
 
 /// Run `sql` as text: MySQL cannot prepare a table lock or a trigger.
-async fn run_text(conn: &mut rustango::sql::PoolConn, sql: &'static str) {
+async fn run_text(conn: &mut PoolConn, sql: &'static str) {
     use rustango::sql::{sqlx, PooledConn};
     let done = match conn.conn() {
         #[cfg(feature = "postgres")]
@@ -560,7 +562,7 @@ async fn run_text(conn: &mut rustango::sql::PoolConn, sql: &'static str) {
     done.unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
-async fn lock_with(pool: &Pool, mut conn: rustango::sql::PoolConn) -> Lock {
+async fn lock_with(pool: &Pool, mut conn: PoolConn) -> Lock {
     let (take, give) = match pool.dialect().kind() {
         DialectKind::Postgres => (
             "BEGIN; LOCK TABLE rustango_job_runs IN ACCESS EXCLUSIVE MODE",
@@ -891,7 +893,7 @@ async fn the_stricter_mode_wins(pool: &Pool) {
 
 /// A sealed job's own error text stays out of the history unless it asks.
 async fn a_sealed_jobs_error_is_withheld(pool: &Pool) {
-    std::env::set_var(
+    env::set_var(
         "RUSTANGO_SECRET_KEY",
         "history-sealed-key-0123456789abcdef0123456789",
     );
@@ -917,7 +919,7 @@ async fn a_sealed_jobs_error_is_withheld(pool: &Pool) {
         }
     }
     // The dead row, which the Jobs page shows, withholds it too.
-    let dead: Vec<(String, String)> = rustango::sql::raw_query_pool(
+    let dead: Vec<(String, String)> = sql::raw_query_pool(
         "SELECT name, error FROM rustango_jobs_failed ORDER BY name",
         Vec::new(),
         pool,
@@ -937,7 +939,7 @@ async fn a_sealed_jobs_error_is_withheld(pool: &Pool) {
 /// Without a dead-letter callback the worker logs a dead job's error: a
 /// sealed job's only as its length and hash, unless it asks.
 async fn a_sealed_jobs_error_stays_out_of_the_log(pool: &Pool) {
-    std::env::set_var(
+    env::set_var(
         "RUSTANGO_SECRET_KEY",
         "history-sealed-key-0123456789abcdef0123456789",
     );
@@ -967,7 +969,7 @@ static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
 static HISTORY_STATEMENTS: AtomicUsize = AtomicUsize::new(0);
 
 /// The worker's log lines, for what they quote.
-static WORKER_LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static WORKER_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Counts what the driver sends and keeps the worker's lines.
 struct Statements;
@@ -1089,7 +1091,7 @@ async fn old_runs(pool: &Pool, queue: Option<&str>, outcome: &str, age: Duration
              started_at, finished_at, duration_us, worker) VALUES {}",
             values.join(", ")
         );
-        rustango::sql::raw_execute_pool(&sql, binds, pool)
+        sql::raw_execute_pool(&sql, binds, pool)
             .await
             .expect("old runs");
     }
@@ -1140,7 +1142,7 @@ async fn a_queue_deletes_only_its_own_old_rows(pool: &Pool) {
             SqlValue::DateTime(at),
         ];
         async move {
-            rustango::sql::raw_execute_pool(&sql, binds, pool)
+            sql::raw_execute_pool(&sql, binds, pool)
                 .await
                 .expect("a dead job")
         }

@@ -7,6 +7,7 @@
 
 #![cfg(all(feature = "email", feature = "config"))]
 
+use std::fs;
 use std::sync::Arc;
 
 use rustango::config::MailSettings;
@@ -33,14 +34,14 @@ async fn file_mailer_writes_eml_with_headers_and_body() {
         .body("Hello, Alice.");
     mailer.send(&email).await.expect("send ok");
 
-    let mut entries: Vec<_> = std::fs::read_dir(&dir)
+    let mut entries: Vec<_> = fs::read_dir(&dir)
         .expect("dir exists")
         .filter_map(Result::ok)
         .collect();
     assert_eq!(entries.len(), 1, "exactly one .eml written");
     let path = entries.pop().unwrap().path();
     assert_eq!(path.extension().and_then(|s| s.to_str()), Some("eml"));
-    let body = std::fs::read_to_string(&path).expect("read .eml");
+    let body = fs::read_to_string(&path).expect("read .eml");
 
     assert!(body.contains("From: noreply@example.com"));
     assert!(body.contains("To: alice@example.com"));
@@ -48,7 +49,7 @@ async fn file_mailer_writes_eml_with_headers_and_body() {
     assert!(body.contains("Subject: Welcome"));
     assert!(body.contains("Hello, Alice."));
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -66,7 +67,7 @@ async fn file_mailer_gives_each_send_unique_filename() {
     mailer.send(&make(2)).await.expect("send 2 ok");
     mailer.send(&make(3)).await.expect("send 3 ok");
 
-    let entries: Vec<_> = std::fs::read_dir(&dir)
+    let entries: Vec<_> = fs::read_dir(&dir)
         .expect("dir exists")
         .filter_map(Result::ok)
         .map(|e| e.file_name())
@@ -81,7 +82,7 @@ async fn file_mailer_gives_each_send_unique_filename() {
         "names should differ even within one second"
     );
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -96,13 +97,13 @@ async fn file_mailer_rejects_invalid_email_without_writing() {
     // The directory may have been created (auto-create runs after
     // validation in this impl), so check that no .eml landed.
     if dir.exists() {
-        let entries: Vec<_> = std::fs::read_dir(&dir)
+        let entries: Vec<_> = fs::read_dir(&dir)
             .expect("dir readable")
             .filter_map(Result::ok)
             .collect();
         assert!(entries.is_empty(), "no .eml on invalid send");
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -120,13 +121,13 @@ async fn from_settings_file_backend_writes_to_configured_dir() {
         .body("body");
     mailer.send(&email).await.expect("send ok");
 
-    let entries: Vec<_> = std::fs::read_dir(&dir)
+    let entries: Vec<_> = fs::read_dir(&dir)
         .expect("dir exists")
         .filter_map(Result::ok)
         .collect();
     assert_eq!(entries.len(), 1);
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// No directory is a config error, not a console that logs the mail.

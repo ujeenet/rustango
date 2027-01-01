@@ -2,8 +2,12 @@
 //! only the text. Each run gets its own database and login.
 
 use super::*;
+use crate::sql;
 use crate::sql::server::{LoginName, ServerHost, SiblingName};
 use crate::sql::{raw_execute_pool, raw_query_pool, DialectKind, Pool};
+use crate::testkit::secrets;
+use std::slice;
+use std::sync::atomic::AtomicU32;
 
 type Row3 = (String, String, String);
 
@@ -70,7 +74,7 @@ impl Server {
 }
 
 fn unique(prefix: &str) -> String {
-    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static SEQ: AtomicU32 = AtomicU32::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!("{prefix}-{}-{n}", std::process::id())
 }
@@ -112,14 +116,14 @@ async fn exercise(var: &str, backend: &str) {
 
     // ---- lifecycle ----
     assert_eq!(s.count(&e.login_exists_sql(&login)).await, 0);
-    let pw = LoginPassword::new(crate::testkit::secrets::password("first")).unwrap();
+    let pw = LoginPassword::new(secrets::password("first")).unwrap();
     s.exec(&s.admin, &e.ensure_login_sql(&login, &pw)).await;
     assert_eq!(s.count(&e.login_exists_sql(&login)).await, 1);
     if !pg {
         // `IF NOT EXISTS`: a second ensure is a no-op.
         s.exec(&s.admin, &e.ensure_login_sql(&login, &pw)).await;
     }
-    let pw2 = LoginPassword::new(crate::testkit::secrets::password("second")).unwrap();
+    let pw2 = LoginPassword::new(secrets::password("second")).unwrap();
     s.exec(
         &s.admin,
         &e.alter_login_password_sql(&s.caps, &login, &pw2, true),
@@ -144,7 +148,7 @@ async fn exercise(var: &str, backend: &str) {
         pinned.close_on_drop();
         let lock = e.login_lock_sql(&login);
         let taken: Vec<(Option<String>,)> =
-            crate::sql::raw_query_on(&lock.sql, lock.params().to_vec(), &mut pinned)
+            sql::raw_query_on(&lock.sql, lock.params().to_vec(), &mut pinned)
                 .await
                 .unwrap();
         let taken = taken[0].0.as_deref();
@@ -154,7 +158,7 @@ async fn exercise(var: &str, backend: &str) {
         );
         let unlock = e.login_unlock_sql(&login);
         let freed: Vec<(Option<String>,)> =
-            crate::sql::raw_query_on(&unlock.sql, unlock.params().to_vec(), &mut pinned)
+            sql::raw_query_on(&unlock.sql, unlock.params().to_vec(), &mut pinned)
                 .await
                 .unwrap();
         let freed = freed[0].0.as_deref();
@@ -261,14 +265,14 @@ async fn exercise(var: &str, backend: &str) {
     };
     let all = s.rows(pool, &foreign_to_none.stmt).await;
     assert!(!all.is_empty(), "a definer the test made");
-    let others = s.rows(pool, &of(std::slice::from_ref(&login)).stmt).await;
+    let others = s.rows(pool, &of(slice::from_ref(&login)).stmt).await;
     assert!(others.len() < all.len() || pg, "{others:?} vs {all:?}");
     let defines = s.rows(&s.admin, &e.definers_of_sql(&login)).await;
     assert!(
         !defines.is_empty(),
         "the login holds grants or defines a view"
     );
-    if let Some(owners) = e.foreign_owners_sql(std::slice::from_ref(&login)) {
+    if let Some(owners) = e.foreign_owners_sql(slice::from_ref(&login)) {
         let rows = s.rows(&inside, &owners).await;
         assert!(rows.iter().any(|(_, o, _)| o == "public.t"), "{rows:?}");
     }

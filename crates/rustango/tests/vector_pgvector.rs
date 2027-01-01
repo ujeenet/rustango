@@ -7,8 +7,8 @@
 //! `OpNotSupportedInDialect` at emit time. These tests pin both.
 
 use rustango::core::{FieldType, Model as _, VectorMetric};
-use rustango::sql::Vector;
 use rustango::sql::{Dialect, MySql, Postgres, Sqlite};
+use rustango::sql::{SqlError, Vector};
 use rustango::Model;
 
 #[derive(Model)]
@@ -45,10 +45,7 @@ fn ddl_column_type_is_vector_n_on_pg_text_elsewhere() {
     assert_eq!(Sqlite.column_type(FieldType::Vector(3), None), "TEXT");
 }
 
-fn distance_sql<D: Dialect>(
-    d: &D,
-    metric: VectorMetric,
-) -> Result<String, rustango::sql::SqlError> {
+fn distance_sql<D: Dialect>(d: &D, metric: VectorMetric) -> Result<String, SqlError> {
     let q = Doc::objects()
         .order_by_distance("embedding", vec![1.0, 2.0, 3.0], metric)
         .compile()
@@ -109,7 +106,6 @@ fn distance_operators_error_cleanly_on_mysql_and_sqlite() {
 #[test]
 fn pg_only_values_are_refused_at_compile_on_mysql_and_sqlite() {
     use rustango::core::{Assignment, DeleteQuery, Filter, Op, SqlValue, UpdateQuery, WhereExpr};
-    use rustango::sql::SqlError;
     let values = [
         ("vector", SqlValue::Vector(vec![1.0, 2.0, 3.0])),
         ("array", SqlValue::Array(vec![SqlValue::I32(1)])),

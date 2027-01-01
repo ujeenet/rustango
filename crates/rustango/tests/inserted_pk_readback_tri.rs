@@ -6,14 +6,17 @@
     feature = "admin"
 ))]
 
+use axum::Router;
+use rustango::admin::Builder;
+use rustango::testkit::matrix;
 use std::collections::HashMap;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request};
 use rustango::core::{Model as _, SqlValue};
 use rustango::forms::{ModelForm, ModelFormFor};
-use rustango::sql::{CounterPool as _, Pool};
-use rustango::{tri_dialect_test, Model};
+use rustango::sql::{Auto, CounterPool as _, DialectKind, FetcherPool, Pool};
+use rustango::{sql, tri_dialect_test, Model};
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -42,7 +45,7 @@ pub struct Coupon {
         auto_uuid,
         default = "'7c9e6679-7425-40de-944b-e07fc1f90ae7'"
     )]
-    pub id: rustango::sql::Auto<uuid::Uuid>,
+    pub id: Auto<uuid::Uuid>,
     #[rustango(max_length = 32)]
     pub name: String,
 }
@@ -62,7 +65,7 @@ pub struct Ticket {
 #[rustango(table = "pk1978_line", app = "pk1894")]
 pub struct Line {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     pub price: f64,
     #[rustango(generated_as = "price * 2")]
     pub doubled: f64,
@@ -73,7 +76,7 @@ pub struct Line {
 #[rustango(table = "pk1725_doc", app = "pk1894")]
 pub struct V7Doc {
     #[rustango(primary_key, default_uuid_v7)]
-    pub id: rustango::sql::Auto<uuid::Uuid>,
+    pub id: Auto<uuid::Uuid>,
     #[rustango(max_length = 32)]
     pub name: String,
 }
@@ -82,7 +85,7 @@ pub struct V7Doc {
 #[rustango(table = "pk1725_line", app = "pk1894")]
 pub struct V7Line {
     #[rustango(primary_key, default_uuid_v7)]
-    pub id: rustango::sql::Auto<uuid::Uuid>,
+    pub id: Auto<uuid::Uuid>,
     #[rustango(fk = "pk1725_doc", on = "id")]
     pub doc_id: uuid::Uuid,
     #[rustango(max_length = 32)]
@@ -101,7 +104,7 @@ rustango::register_admin_inline!(
 #[rustango(table = "pk2416_flag", app = "pk1894")]
 pub struct Flag {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 10, default = "'draft'")]
     pub status: String,
     #[rustango(default = "true")]
@@ -112,15 +115,15 @@ const UUID_A: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const UUID_DEFAULT: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Tag>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Token>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Coupon>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Line>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Ticket>(pool).await;
-    rustango::testkit::matrix::drop_table(pool, V7Line::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<V7Doc>(pool).await;
-    rustango::testkit::matrix::fresh_table::<V7Line>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Flag>(pool).await;
+    matrix::fresh_table::<Tag>(pool).await;
+    matrix::fresh_table::<Token>(pool).await;
+    matrix::fresh_table::<Coupon>(pool).await;
+    matrix::fresh_table::<Line>(pool).await;
+    matrix::fresh_table::<Ticket>(pool).await;
+    matrix::drop_table(pool, V7Line::SCHEMA.table).await;
+    matrix::fresh_table::<V7Doc>(pool).await;
+    matrix::fresh_table::<V7Line>(pool).await;
+    matrix::fresh_table::<Flag>(pool).await;
 }
 
 fn v7(pk: &str) -> uuid::Uuid {
@@ -150,7 +153,7 @@ async fn model_form_returns_the_written_pk(pool: &Pool) {
     assert_eq!(pk, SqlValue::Uuid(uuid));
 }
 
-async fn location(app: axum::Router, uri: &str, body: String) -> String {
+async fn location(app: Router, uri: &str, body: String) -> String {
     let resp = app
         .oneshot(
             Request::builder()
@@ -171,11 +174,7 @@ async fn location(app: axum::Router, uri: &str, body: String) -> String {
 }
 
 async fn admin_create_redirects_to_the_new_pk(pool: &Pool) {
-    let admin = || {
-        rustango::admin::Builder::new(pool.clone())
-            .admin_prefix("")
-            .build()
-    };
+    let admin = || Builder::new(pool.clone()).admin_prefix("").build();
     let got = location(
         admin(),
         "/pk1894_tag",
@@ -192,7 +191,7 @@ async fn admin_create_redirects_to_the_new_pk(pool: &Pool) {
     assert_eq!(got, format!("/pk1894_token/{UUID_A}/edit?_notice=created"));
 }
 
-async fn post(app: axum::Router, uri: &str, body: &str) -> axum::response::Response {
+async fn post(app: Router, uri: &str, body: &str) -> axum::response::Response {
     app.oneshot(
         Request::builder()
             .method(Method::POST)
@@ -208,9 +207,7 @@ async fn post(app: axum::Router, uri: &str, body: &str) -> axum::response::Respo
 /// A DB-default UUID PK: read back where RETURNING exists; on MySQL
 /// refused before the INSERT, so a re-submit can't duplicate the row.
 async fn db_default_pk_is_read_or_refused_before_the_insert(pool: &Pool) {
-    let admin = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("")
-        .build();
+    let admin = Builder::new(pool.clone()).admin_prefix("").build();
     let resp = post(admin, "/pk1978_coupon", "name=C&_continue=1").await;
     let loc = resp
         .headers()
@@ -221,7 +218,7 @@ async fn db_default_pk_is_read_or_refused_before_the_insert(pool: &Pool) {
         .expect("valid");
     let committed = form.commit(pool).await;
     let rows = Coupon::objects().count(pool).await.expect("count");
-    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+    if pool.dialect().kind() == DialectKind::Mysql {
         assert_eq!(loc, None, "MySQL cannot know the new PK");
         assert!(committed.is_err(), "{committed:?}");
         assert_eq!(rows, 0, "refused before the INSERT");
@@ -242,14 +239,14 @@ async fn db_default_pk_is_read_or_refused_before_the_insert(pool: &Pool) {
 async fn db_default_integer_pk_is_read_or_refused(pool: &Pool) {
     let q = rustango::core::InsertQuery::new(Ticket::SCHEMA, vec!["name"], vec!["T".into()])
         .returning(vec!["id"]);
-    let inserted = rustango::sql::insert_returning_pool(&q, pool).await;
+    let inserted = sql::insert_returning_pool(&q, pool).await;
     let rows = Ticket::objects().count(pool).await.expect("count");
-    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+    if pool.dialect().kind() == DialectKind::Mysql {
         assert!(inserted.is_err(), "{inserted:?}");
         assert_eq!(rows, 0, "refused before the INSERT");
     } else {
         inserted.expect("insert");
-        let ids: Vec<i64> = rustango::sql::FetcherPool::fetch(Ticket::objects(), pool)
+        let ids: Vec<i64> = FetcherPool::fetch(Ticket::objects(), pool)
             .await
             .expect("fetch")
             .iter()
@@ -263,19 +260,15 @@ async fn db_default_integer_pk_is_read_or_refused(pool: &Pool) {
 /// Only the PK decides the refusal: non-PK RETURNING columns still insert.
 async fn integer_pk_inserts_beside_non_integer_returning_columns(pool: &Pool) {
     let mut line = Line {
-        id: rustango::sql::Auto::Unset,
+        id: Auto::Unset,
         price: 1.5,
         doubled: 0.0,
     };
     line.insert(pool).await.expect("insert");
-    assert!(
-        matches!(line.id, rustango::sql::Auto::Set(_)),
-        "{:?}",
-        line.id
-    );
+    assert!(matches!(line.id, Auto::Set(_)), "{:?}", line.id);
     assert_eq!(Line::objects().count(pool).await.expect("count"), 1);
     // MySQL has no RETURNING, so the placeholder stays until a re-read.
-    let want = if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+    let want = if pool.dialect().kind() == DialectKind::Mysql {
         0.0
     } else {
         3.0
@@ -283,10 +276,8 @@ async fn integer_pk_inserts_beside_non_integer_returning_columns(pool: &Pool) {
     assert_eq!(line.doubled, want);
 }
 
-fn v7_admin(pool: &Pool) -> axum::Router {
-    rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("")
-        .build()
+fn v7_admin(pool: &Pool) -> Router {
+    Builder::new(pool.clone()).admin_prefix("").build()
 }
 
 async fn admin_create_fills_a_v7_pk(pool: &Pool) {
@@ -310,16 +301,16 @@ async fn model_form_fills_a_v7_pk(pool: &Pool) {
 async fn model_form_for_fills_a_v7_pk_and_skips_generated(pool: &Pool) {
     let mf =
         ModelFormFor::<V7Doc>::parse(&HashMap::from([("name".into(), "C".into())])).expect("valid");
-    rustango::sql::insert_pool(&mf.into_insert_query(), pool)
+    sql::insert_pool(&mf.into_insert_query(), pool)
         .await
         .expect("v7 insert");
-    let docs: Vec<V7Doc> = rustango::sql::FetcherPool::fetch(V7Doc::objects(), pool)
+    let docs: Vec<V7Doc> = FetcherPool::fetch(V7Doc::objects(), pool)
         .await
         .expect("docs");
     v7(&docs[0].id.get().expect("pk").to_string());
     let mf = ModelFormFor::<Line>::parse(&HashMap::from([("price".into(), "1.5".into())]))
         .expect("a generated column is not input");
-    rustango::sql::insert_pool(&mf.into_insert_query(), pool)
+    sql::insert_pool(&mf.into_insert_query(), pool)
         .await
         .expect("generated insert");
     assert_eq!(Line::objects().count(pool).await.expect("count"), 1);
@@ -327,7 +318,7 @@ async fn model_form_for_fills_a_v7_pk_and_skips_generated(pool: &Pool) {
 
 async fn inline_row_fills_a_v7_pk(pool: &Pool) {
     let mut doc = V7Doc {
-        id: rustango::sql::Auto::Unset,
+        id: Auto::Unset,
         name: "A".into(),
     };
     doc.insert(pool).await.expect("parent");
@@ -338,7 +329,7 @@ async fn inline_row_fills_a_v7_pk(pool: &Pool) {
     );
     let resp = post(v7_admin(pool), &format!("/pk1725_doc/{doc}"), &body).await;
     assert!(resp.status().is_redirection(), "inline: {}", resp.status());
-    let lines: Vec<V7Line> = rustango::sql::FetcherPool::fetch(V7Line::objects(), pool)
+    let lines: Vec<V7Line> = FetcherPool::fetch(V7Line::objects(), pool)
         .await
         .expect("lines");
     assert_eq!(lines.len(), 1, "inline row written");
@@ -376,12 +367,10 @@ async fn an_insert_of_only_defaults_writes_them(pool: &Pool) {
     );
 
     // Bulk reads the ids back, which MySQL has no RETURNING for.
-    if pool.dialect().kind() != rustango::sql::DialectKind::Mysql {
+    if pool.dialect().kind() != DialectKind::Mysql {
         let q = rustango::core::BulkInsertQuery::new(Flag::SCHEMA, vec![], vec![vec![], vec![]])
             .returning(vec!["id"]);
-        rustango::sql::bulk_insert_pool(&q, pool)
-            .await
-            .expect("bulk");
+        sql::bulk_insert_pool(&q, pool).await.expect("bulk");
         assert_eq!(Flag::objects().count(pool).await.expect("count"), 3);
     }
 }

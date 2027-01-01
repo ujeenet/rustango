@@ -9,12 +9,14 @@
     feature = "testkit"
 ))]
 
+use rustango::auth::permissions::UserId;
 use rustango::cache::{Cache as _, DatabaseCache};
 use rustango::core::Column as _;
 use rustango::orm::fixtures::{load_all, Fixture};
 use rustango::sql::{ExecError, FetcherPool as _, Pool, SqlError};
 use rustango::tenancy::Operator;
-use rustango::{tri_dialect_test, Model};
+use rustango::{sql, tri_dialect_test, Model};
+use std::time::Duration;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "asite_item")]
@@ -170,22 +172,14 @@ async fn permission_reads_join_the_block(pool: &Pool) {
         .await
         .expect("grant");
         let uid = i64::MAX;
-        assert!(!has_perm(
-            rustango::auth::permissions::UserId::new(uid),
-            "asite.view",
-            &q
-        )
-        .await
-        .unwrap());
-        assert!(
-            user_roles_qs(rustango::auth::permissions::UserId::new(uid), &q)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(!has_perm(UserId::new(uid), "asite.view", &q).await.unwrap());
+        assert!(user_roles_qs(UserId::new(uid), &q)
+            .await
+            .unwrap()
+            .is_empty());
         Err::<(), _>(bail())
     });
-    let res = tokio::time::timeout(std::time::Duration::from_secs(10), block)
+    let res = tokio::time::timeout(Duration::from_secs(10), block)
         .await
         .expect("a permission read waited for a second connection");
     assert!(res.is_err());
@@ -225,12 +219,12 @@ async fn one_conn(pool: &Pool) -> Pool {
 /// `transaction_pool` / `write_transaction` inside a block on their pool are
 /// refused at once, never a hang on the connection the block holds.
 async fn a_second_transaction_in_the_block_is_refused(pool: &Pool) {
-    let within = std::time::Duration::from_secs(1);
+    let within = Duration::from_secs(1);
     // A one-connection pool hangs; SQLite's `BEGIN IMMEDIATE` waits on the lock.
     for p in [one_conn(pool).await, pool.clone()] {
         let q = p.clone();
         rustango::atomic!(&p, |_tx| {
-            let plain = tokio::time::timeout(within, rustango::sql::transaction_pool(&q))
+            let plain = tokio::time::timeout(within, sql::transaction_pool(&q))
                 .await
                 .expect("transaction_pool waited on the block's connection");
             assert!(
@@ -244,7 +238,7 @@ async fn a_second_transaction_in_the_block_is_refused(pool: &Pool) {
                 "got {:?}",
                 plain.map(drop)
             );
-            let write = tokio::time::timeout(within, rustango::sql::write_transaction(&q))
+            let write = tokio::time::timeout(within, sql::write_transaction(&q))
                 .await
                 .expect("write_transaction waited on the block's connection");
             assert!(
@@ -264,19 +258,19 @@ async fn a_second_transaction_in_the_block_is_refused(pool: &Pool) {
         .unwrap();
     }
     // Outside a block both open as before; `own_transaction` too.
-    rustango::sql::transaction_pool(pool)
+    sql::transaction_pool(pool)
         .await
         .unwrap()
         .rollback()
         .await
         .unwrap();
-    rustango::sql::write_transaction(pool)
+    sql::write_transaction(pool)
         .await
         .unwrap()
         .rollback()
         .await
         .unwrap();
-    rustango::sql::own_transaction(pool)
+    sql::own_transaction(pool)
         .await
         .unwrap()
         .rollback()
@@ -291,7 +285,7 @@ async fn own_transaction_commits_outside_the_block(pool: &Pool) {
         // The block holds SQLite's one write lock: refused at once, not after busy_timeout.
         let q = pool.clone();
         let res: Result<(), ExecError> = rustango::atomic!(pool, |_tx| {
-            rustango::sql::own_transaction(&q).await?;
+            sql::own_transaction(&q).await?;
             Ok(())
         })
         .await;
@@ -310,8 +304,8 @@ async fn own_transaction_commits_outside_the_block(pool: &Pool) {
     let q = pool.clone();
     let res: Result<(), ExecError> = rustango::atomic!(pool, |_tx| {
         drop(q.acquire().await?);
-        let mut tx = rustango::sql::own_transaction(&q).await?;
-        rustango::sql::raw_execute_tx(
+        let mut tx = sql::own_transaction(&q).await?;
+        sql::raw_execute_tx(
             "INSERT INTO asite_item (id, label) VALUES (7, 'own')",
             vec![],
             &mut tx,

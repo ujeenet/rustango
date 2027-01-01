@@ -4,13 +4,15 @@
 //! It never changes a job's fate: when the history part of a write fails,
 //! the job's part runs again alone, at once.
 
+use crate::migrate::SchemaSnapshot;
+use std::sync::{atomic, Arc};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
 use super::pg::{local_now, Columns, QueueFilter, TableShape};
 use super::tables::{filter, is, matching, null_of, order, FAILED};
-use super::{HistoryMode, JobError};
+use super::{pg, HistoryMode, JobError};
 use crate::core::funcs::now;
 use crate::core::{
     case, Assignment, Column as _, DeleteQuery, FieldType, InsertQuery, Model as _, ModelSchema,
@@ -19,7 +21,7 @@ use crate::core::{
 use crate::sql::{
     AtomicOptions, Auto, Cancel, CounterPool as _, DialectKind, ExecError, Isolation, Pool,
 };
-use crate::Model;
+use crate::{sql, Model};
 
 /// The history's table.
 pub(crate) const RUNS: &str = RunRow::SCHEMA.table;
@@ -225,8 +227,8 @@ pub struct RunRow {
 
 /// The table as [`ensure_runs_table`] creates it. Names compare by case on
 /// MySQL too, as handlers are looked up.
-fn bootstrap_snapshot() -> crate::migrate::SchemaSnapshot {
-    crate::migrate::SchemaSnapshot::from_models_forced(&[RunRow::SCHEMA])
+fn bootstrap_snapshot() -> SchemaSnapshot {
+    SchemaSnapshot::from_models_forced(&[RunRow::SCHEMA])
         .case_sensitive(RUNS, &["name", "queue_name", "source", "outcome"])
 }
 
@@ -247,7 +249,7 @@ inventory::submit! {
 
 /// Whether the connection's own schema has the table, never another one's.
 pub(super) async fn runs_here(pool: &Pool) -> Result<bool, ExecError> {
-    Ok(!crate::sql::column_types(pool, RUNS).await?.is_empty())
+    Ok(!sql::column_types(pool, RUNS).await?.is_empty())
 }
 
 // ------------------------------------------------------------------ the ending
@@ -396,7 +398,7 @@ enum Failed {
 /// The change without a history row.
 async fn change_only(pool: &Pool, change: &[RowChange]) -> Result<bool, ExecError> {
     if let [one] = change {
-        return Ok(crate::sql::change_on(one, pool).await? > 0);
+        return Ok(sql::change_on(one, pool).await? > 0);
     }
     in_one_transaction(pool, change, None)
         .await
@@ -409,13 +411,13 @@ async fn with_history(pool: &Pool, change: &[RowChange], row: &EndedRun) -> Resu
     match change {
         // One round trip: the row comes only from a change that met the job.
         // An open block needs the savepoint of the other branch.
-        [one] if d.supports_dml_in_cte() && !crate::sql::in_atomic(pool) => {
+        [one] if d.supports_dml_in_cte() && !sql::in_atomic(pool) => {
             // The server may run it after this client gave up: the attempt
             // keeps it off a later run of the same job on the same worker.
             let gate = one.clone().only(is("attempt", row.run.attempt));
             // Not on the history's time. Dropped part way, it is discarded.
             let mut conn = pool.acquire().await.map_err(Failed::Job)?;
-            let write = crate::sql::insert_if_changed_on(&gate, row.insert(), &mut conn);
+            let write = sql::insert_if_changed_on(&gate, row.insert(), &mut conn);
             match tokio::time::timeout(HISTORY_LIMIT, write).await {
                 Ok(Ok(changed)) => Ok(changed > 0),
                 Ok(Err(e)) => Err(Failed::History {
@@ -462,27 +464,27 @@ async fn in_one_transaction(
     });
     /// Another worker took the job between two statements.
     struct Lost;
-    let in_history = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let at = std::sync::Arc::clone(&in_history);
+    let in_history = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let at = Arc::clone(&in_history);
     let mut opts = AtomicOptions::new();
     // At MySQL's default level the copy of a dead job locks the job's row
     // shared: a heartbeat waits behind it, and could deadlock the delete.
     // A caller's open block keeps its own level.
-    if pool.dialect().kind() == DialectKind::Mysql && !crate::sql::in_block(pool) {
+    if pool.dialect().kind() == DialectKind::Mysql && !sql::in_block(pool) {
         opts = opts.isolation(Isolation::ReadCommitted);
     }
-    let done = crate::sql::atomic_with(pool, opts, move |tx| {
+    let done = sql::atomic_with(pool, opts, move |tx| {
         Box::pin(async move {
-            let history = |on| at.store(on, std::sync::atomic::Ordering::Relaxed);
+            let history = |on| at.store(on, atomic::Ordering::Relaxed);
             let mut tx = tx.lock().await?;
             // Before the change locks the job's row; the insert then never waits.
             if insert.is_some() && on_postgres {
                 history(true);
-                crate::sql::lock_for_insert_tx(RunRow::SCHEMA, &mut tx).await?;
+                sql::lock_for_insert_tx(RunRow::SCHEMA, &mut tx).await?;
                 history(false);
             }
             for (n, one) in change.into_iter().enumerate() {
-                if crate::sql::change_on(&one, &mut *tx).await? == 0 {
+                if sql::change_on(&one, &mut *tx).await? == 0 {
                     // Lost between two statements: roll the first back.
                     return if n == 0 {
                         Ok(false)
@@ -493,7 +495,7 @@ async fn in_one_transaction(
             }
             if let Some(insert) = insert {
                 history(true);
-                crate::sql::insert_tx(&insert, &mut tx).await?;
+                sql::insert_tx(&insert, &mut tx).await?;
                 history(false);
             }
             Ok(true)
@@ -503,7 +505,7 @@ async fn in_one_transaction(
     match done {
         Ok(changed) => Ok(changed),
         Err(Cancel::With(Lost)) => Ok(false),
-        Err(Cancel::Db(e)) => Err((e, in_history.load(std::sync::atomic::Ordering::Relaxed))),
+        Err(Cancel::Db(e)) => Err((e, in_history.load(atomic::Ordering::Relaxed))),
     }
 }
 
@@ -709,7 +711,7 @@ pub async fn delete_older(
     cutoff: DateTime<Utc>,
     limit: Duration,
 ) -> Result<bool, JobError> {
-    super::pg::own_table(pool, model.table).await?;
+    pg::own_table(pool, model.table).await?;
     let old = Old {
         model,
         at,
@@ -737,7 +739,7 @@ async fn purge(
     let mut from: Option<DateTime<Utc>> = None;
     loop {
         let next = old.next(cutoff, from);
-        let rows: Vec<(i64, DateTime<Utc>)> = crate::sql::select_rows_pool(&next, pool).await?;
+        let rows: Vec<(i64, DateTime<Utc>)> = sql::select_rows_pool(&next, pool).await?;
         let Some(last) = rows.last() else {
             return Ok(done);
         };
@@ -747,7 +749,7 @@ async fn purge(
         ids.sort_unstable();
         let ids = ids.into_iter().map(SqlValue::I64).collect();
         let delete = DeleteQuery::by_pk_in(old.model, "id", ids);
-        done.deleted += crate::sql::delete_pool(&delete, pool).await?;
+        done.deleted += sql::delete_pool(&delete, pool).await?;
         if rows.len() < BATCH {
             return Ok(done);
         }
@@ -868,7 +870,7 @@ impl Retention {
                         return Ok(Swept::default());
                     }
                     // Migrated while this process runs: record from now on.
-                    if super::pg::has_start(pool).await? {
+                    if pg::has_start(pool).await? {
                         shape.forget();
                     }
                 }
@@ -899,12 +901,12 @@ pub(super) async fn clean_loop(
     pool: Pool,
     retention: Retention,
     shape: TableShape,
-    queue: Option<std::sync::Arc<str>>,
+    queue: Option<Arc<str>>,
     mut stop: super::StopSignal,
 ) {
     let pace = retention.pace;
     let mut turns = Turns::default();
-    let mut wait = super::pg::jitter(pace.first);
+    let mut wait = pg::jitter(pace.first);
     loop {
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
@@ -913,13 +915,15 @@ pub(super) async fn clean_loop(
         let clean = retention
             .sweep(&pool, &shape, &[queue.as_deref()], pace.limit)
             .await;
-        wait = super::pg::jitter(turns.after(clean, &pace));
+        wait = pg::jitter(turns.after(clean, &pace));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "mysql")]
+    use crate::sql::MySql;
 
     fn ended() -> EndedRun {
         let at = DateTime::from_timestamp(1_700_000_000, 0).expect("a time");
@@ -951,7 +955,7 @@ mod tests {
     #[cfg(feature = "mysql")]
     #[test]
     fn mysql_names_compare_by_case_and_can_be_indexed() {
-        let ddl = table(&crate::sql::MySql);
+        let ddl = table(&MySql);
         for (column, size) in [
             ("name", 255),
             ("queue_name", 255),
@@ -960,7 +964,7 @@ mod tests {
         ] {
             let typed = format!(
                 "`{column}` {}",
-                crate::sql::Dialect::cs_text_type(&crate::sql::MySql, size)
+                crate::sql::Dialect::cs_text_type(&MySql, size)
             );
             assert!(ddl[0].contains(&typed), "{typed}: {}", ddl[0]);
         }
@@ -980,7 +984,7 @@ mod tests {
             .expect("pool");
         let pool = Pool::Sqlite(sqlite);
         let p = pool.clone();
-        let block: Result<(), ExecError> = crate::sql::atomic(&pool, move |tx| {
+        let block: Result<(), ExecError> = sql::atomic(&pool, move |tx| {
             Box::pin(async move {
                 let mut guard = tx.lock().await?;
                 #[allow(irrefutable_let_patterns)] // SQLite-only builds
@@ -1019,8 +1023,8 @@ mod tests {
         let gate = RowChange::Delete(DeleteQuery::new(job.model, job.where_clause));
         let insert = ended().insert();
         let columns = insert.columns.len();
-        let stmt = crate::sql::compile_insert_if_changed(&crate::sql::Postgres, &gate, insert)
-            .expect("compiles");
+        let stmt =
+            sql::compile_insert_if_changed(&crate::sql::Postgres, &gate, insert).expect("compiles");
         assert_eq!(stmt.params().len(), columns + 1);
         let sql = &stmt.sql;
         assert!(

@@ -2,6 +2,7 @@
 //! Built by [`bucket`](crate::core::funcs::bucket).
 
 use super::expr::{Expr, ScalarFn};
+use chrono::FixedOffset;
 
 /// The size of a date bucket, for [`bucket`](crate::core::funcs::bucket)
 /// and [`QuerySet::dates`](crate::query::QuerySet::dates).
@@ -31,7 +32,7 @@ pub enum WeekStart {
 #[non_exhaustive]
 pub enum Zone {
     Utc,
-    Fixed(chrono::FixedOffset),
+    Fixed(FixedOffset),
 }
 
 impl Zone {
@@ -44,8 +45,8 @@ impl Zone {
     }
 }
 
-impl From<chrono::FixedOffset> for Zone {
-    fn from(offset: chrono::FixedOffset) -> Self {
+impl From<FixedOffset> for Zone {
+    fn from(offset: FixedOffset) -> Self {
         Self::Fixed(offset)
     }
 }

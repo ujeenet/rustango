@@ -2,6 +2,7 @@
 //! Clippy ignores a path that resolves to nothing, so a moved module
 //! would silently switch the lint off.
 
+use std::fs;
 use std::path::Path;
 
 /// `rustango::a::b::f` → the source of module `a::b` and `f`.
@@ -17,16 +18,14 @@ fn module_source(src: &Path, path: &str) -> Option<(String, String)> {
     } else {
         vec![src.join(format!("{rel}.rs")), src.join(&rel).join("mod.rs")]
     };
-    let text = candidates
-        .iter()
-        .find_map(|p| std::fs::read_to_string(p).ok())?;
+    let text = candidates.iter().find_map(|p| fs::read_to_string(p).ok())?;
     Some((text, name))
 }
 
 #[test]
 fn every_disallowed_method_path_exists() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let toml = std::fs::read_to_string(root.join("clippy.toml")).expect("read clippy.toml");
+    let toml = fs::read_to_string(root.join("clippy.toml")).expect("read clippy.toml");
     let paths: Vec<&str> = toml
         .split("path = \"")
         .skip(1)

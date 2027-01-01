@@ -7,12 +7,14 @@
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
+use std::iter;
 
 use super::state::{
     Backend, CheckBody, CheckDef, ColumnDef, ExternColumn, ExternOwner, FkDef, IndexDef, OnDelete,
     StateDoc, Target,
 };
-use super::{Code, LoadError};
+use super::{render, Code, LoadError};
 
 /// The highest file `format` this release reads. A new top-level key or op
 /// kind bumps it; older readers then say "upgrade". Writers stamp the lowest
@@ -592,11 +594,11 @@ pub(crate) enum Op {
     /// A multi-column FK (3.3), as state holds it.
     AddCompositeFk {
         table: String,
-        fk: super::state::FkDef,
+        fk: FkDef,
     },
     DropCompositeFk {
         table: String,
-        was: super::state::FkDef,
+        was: FkDef,
     },
     /// Flat in the file (`table`, `concurrently` and the index keys);
     /// decoded by hand in `decode_op`.
@@ -861,6 +863,13 @@ impl Op {
             .collect()
     }
 
+    /// The op and its nested state ops, in order: what a walk over a file's
+    /// tables, columns and expressions reads.
+    pub(crate) fn flat(&self, at: &str) -> Result<Vec<Cow<'_, Op>>, LoadError> {
+        let nested = self.nested(at)?.into_iter().map(Cow::Owned);
+        Ok(iter::once(Cow::Borrowed(self)).chain(nested).collect())
+    }
+
     /// Whether a squash checkpoint keeps this op for a fresh install: what
     /// its state cannot hold. A `raw_sql` that declares state is in it.
     pub(crate) fn kept_by_squash(&self) -> bool {
@@ -936,7 +945,7 @@ impl File {
 pub(crate) fn extension_skips() -> Vec<Backend> {
     Backend::ALL
         .into_iter()
-        .filter(|b| super::render::dialect(*b).ci_text_extension().is_none())
+        .filter(|b| render::dialect(*b).ci_text_extension().is_none())
         .collect()
 }
 
@@ -1176,7 +1185,7 @@ fn decode_op(v: &Value, at: &str) -> Result<OpEnvelope, LoadError> {
         LoadError::new(Code::File, at, msg)
     };
     let stamped = obj.get("v").and_then(Value::as_u64).unwrap_or(0);
-    let op = if kind == "add_index" {
+    let mut op = if kind == "add_index" {
         payload.remove("op");
         let table = payload.remove("table");
         let concurrently = payload.remove("concurrently");
@@ -1196,6 +1205,12 @@ fn decode_op(v: &Value, at: &str) -> Result<OpEnvelope, LoadError> {
     } else {
         serde_json::from_value(Value::Object(payload)).map_err(bad)?
     };
+    // Rolled back, a generated column computes its values: nothing to archive.
+    if let Op::DropColumn { was, restore, .. } = &mut op {
+        if was.column.generated_as.is_some() {
+            *restore = Restore::ShapeOnly;
+        }
+    }
     if stamped < op.min_version() {
         return Err(LoadError::new(
             Code::File,
@@ -1426,7 +1441,7 @@ fn tenant_sql_stays_home(file: &File, at: &str) -> Result<(), LoadError> {
         plain.push_str(rest);
         // Comments are not SQL: `-- see public.org` names nothing, and an
         // apostrophe in one must not hide the statement after it.
-        let (plain, _) = super::render::strip_comments(&plain, false);
+        let (plain, _) = render::strip_comments(&plain, false);
         let Ok(toks) = super::norm::tokenize(crate::sql::DialectKind::Postgres, &plain) else {
             continue;
         };

@@ -11,6 +11,7 @@
 #[path = "support/made_views.rs"]
 mod made_views;
 
+use rustango::tenancy::TenantDb;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -22,15 +23,15 @@ use rustango::admin::{AdminUser, Builder};
 use rustango::auth::decorators::login_required;
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::auth::AuthenticatedUser;
-use rustango::core::Model as _;
+use rustango::core::{Column as _, Model as _};
 use rustango::i18n::middleware::LocaleMiddleware;
 use rustango::i18n::{tera_tags, Locale, Translator};
-use rustango::sql::{Auto, FetcherPool as _, Pool};
+use rustango::sql::{Auto, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::testkit::secrets;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 use tower::ServiceExt as _;
 
 const CSRF: &str = "make-views-csrf-token-make-views-csrf-token-x";
@@ -142,10 +143,10 @@ fn refs(names: &[String]) -> Vec<&str> {
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
-    rustango::testkit::add_missing_columns::<AdminUser>(pool)
+    testkit::add_missing_columns::<AdminUser>(pool)
         .await
         .expect("admin user columns");
     #[cfg(feature = "totp")]
@@ -332,6 +333,33 @@ async fn the_five_pages_work(pool: &Pool) {
     assert!(!page.body.contains("<b>Desk"), "{}", page.body);
     assert!(page.body.contains(">No</span>"), "{}", page.body);
 
+    // The form selects a stored `false` of a nullable bool, and a choice no
+    // longer listed. Only plain SQL can still write that choice.
+    Gadget::objects()
+        .where_(Gadget::id.eq(id))
+        .update()
+        .set("checked", false)
+        .execute(pool)
+        .await
+        .expect("a stored false");
+    let old = "UPDATE gadget SET status = 'retired'";
+    rustango::sql::raw_execute_pool(old, Vec::new(), pool)
+        .await
+        .expect("an old row");
+    let page = b.get(&edit).await;
+    for part in [
+        "<option value=\"false\" selected>No</option>",
+        "<option value=\"retired\" selected>retired</option>",
+    ] {
+        assert!(page.body.contains(part), "no {part}: {}", page.body);
+    }
+    // A checkbox page made by an older `make:views` sends nothing for it.
+    let form = "name=%3Cb%3EDesk%3C%2Fb%3E&status=draft&size=4";
+    let page = b.post(&edit, form).await;
+    assert_eq!(page.location, format!("/gadget/{id}"), "{}", page.body);
+    let row = Gadget::objects().fetch(pool).await.unwrap().remove(0);
+    assert_eq!(row.checked, Some(false), "a stored `false` became NULL");
+
     let delete = format!("/gadget/{id}/delete");
     let page = b.get(&delete).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
@@ -384,6 +412,17 @@ async fn the_pages_turn_and_translate(pool: &Pool) {
     }
     let page = b.get(&edit).await;
     assert!(page.body.contains(">حفظ</button>"), "{}", page.body);
+
+    // A one-line input would drop the line break on the next save.
+    let mut g = gadget("two\nlines");
+    g.insert(pool).await.expect("gadget");
+    let edit = format!("/gadget/{}/edit", g.id.get().expect("pk"));
+    let page = b.get(&edit).await;
+    assert!(
+        page.body.contains("<textarea id=\"id_name\""),
+        "{}",
+        page.body
+    );
 }
 
 fn gadget(name: &str) -> Gadget {
@@ -397,6 +436,7 @@ fn gadget(name: &str) -> Gadget {
         made_on: None,
         notes: None,
         extra: None,
+        checked: None,
         owner_id: None,
         api_key: Some("very-secret".into()),
         score: 0,
@@ -485,7 +525,7 @@ tri_dialect_test! {
 }
 
 /// The tenant module.
-fn tenant_app<DB: rustango::tenancy::TenantDb>(tt: &TwoTenants<DB>) -> Router {
+fn tenant_app<DB: TenantDb>(tt: &TwoTenants<DB>) -> Router {
     use rustango::tenancy::{session, ChainResolver, HeaderResolver};
     let m = made(&["Gadget", "--tenant"]);
     let (schema, t) = (Gadget::SCHEMA, &m.tera);
@@ -534,7 +574,7 @@ fn tenant_app<DB: rustango::tenancy::TenantDb>(tt: &TwoTenants<DB>) -> Router {
 }
 
 /// Each page asks for a login, then its codename, and stays in its tenant.
-async fn tenant_pages_stay_home<DB: rustango::tenancy::TenantDb>(tt: &TwoTenants<DB>) {
+async fn tenant_pages_stay_home<DB: TenantDb>(tt: &TwoTenants<DB>) {
     use rustango::auth::permissions::{set_user_perm, Grantor, UserId};
     tt.create_tables(&schemas()).await.expect("tables");
     let app = tenant_app(tt);

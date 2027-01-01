@@ -33,9 +33,14 @@
 //! [`compose_with_active`]: crate::orm::soft_delete::compose_with_active
 
 use crate::core::{
-    Assignment, DeleteQuery, Filter, ModelSchema, Op, SqlValue, UpdateQuery, WhereExpr,
+    Assignment, DeleteQuery, Filter, ModelEntry, ModelSchema, Op, SqlValue, UpdateQuery, WhereExpr,
 };
+use crate::orm::audit;
+#[cfg(feature = "_dynmodels")]
+use crate::orm::audit::runtime;
+use crate::orm::audit::AuditOp;
 use crate::sql::{ExecError, Pool};
+use chrono::Utc;
 
 /// `Some(<col> IS NULL)` for a soft-delete model, else `None`. It
 /// matches the rows that are still live.
@@ -96,7 +101,7 @@ pub fn __mark_query(
     column: &'static str,
     pk_column: &'static str,
     pk_value: SqlValue,
-    deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    deleted_at: Option<chrono::DateTime<Utc>>,
 ) -> UpdateQuery {
     let currently_live = deleted_at.is_some();
     let value = deleted_at.map_or(SqlValue::Null, SqlValue::from);
@@ -138,10 +143,10 @@ pub async fn soft_delete(
     let col = model
         .soft_delete_column
         .ok_or(SoftDeleteError::NotSoftDeleteEnabled(model.name))?;
-    let n = crate::orm::audit::update_as(
+    let n = audit::update_as(
         pool,
-        &__mark_query(model, col, pk_column, pk_value, Some(chrono::Utc::now())),
-        crate::orm::audit::AuditOp::SoftDelete,
+        &__mark_query(model, col, pk_column, pk_value, Some(Utc::now())),
+        AuditOp::SoftDelete,
     )
     .await?;
     Ok(n)
@@ -161,8 +166,8 @@ pub async fn soft_delete_tx(
     let col = model
         .soft_delete_column
         .ok_or(SoftDeleteError::NotSoftDeleteEnabled(model.name))?;
-    if crate::core::ModelEntry::for_schema(model)
-        .and_then(crate::core::ModelEntry::audited_update)
+    if ModelEntry::for_schema(model)
+        .and_then(ModelEntry::audited_update)
         .is_some()
     {
         return Err(ExecError::AuditUnsupported {
@@ -171,7 +176,12 @@ pub async fn soft_delete_tx(
         }
         .into());
     }
-    let query = __mark_query(model, col, pk_column, pk_value, Some(chrono::Utc::now()));
+    let query = __mark_query(model, col, pk_column, pk_value, Some(Utc::now()));
+    #[cfg(feature = "_dynmodels")]
+    if runtime::audits(model) {
+        let op = AuditOp::SoftDelete;
+        return Ok(runtime::update(tx, &query, op).await?);
+    }
     Ok(crate::sql::update_tx(&query, tx).await?)
 }
 
@@ -191,10 +201,10 @@ pub async fn restore(
     let col = model
         .soft_delete_column
         .ok_or(SoftDeleteError::NotSoftDeleteEnabled(model.name))?;
-    let n = crate::orm::audit::update_as(
+    let n = audit::update_as(
         pool,
         &__mark_query(model, col, pk_column, pk_value, None),
-        crate::orm::audit::AuditOp::Restore,
+        AuditOp::Restore,
     )
     .await?;
     Ok(n)
@@ -211,7 +221,7 @@ pub async fn purge(
     pk_column: &'static str,
     pk_value: SqlValue,
 ) -> Result<u64, ExecError> {
-    crate::orm::audit::delete(
+    audit::delete(
         pool,
         &DeleteQuery {
             model,
@@ -228,7 +238,9 @@ pub async fn purge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{FieldSchema, FieldType};
+    use crate::core::{FieldSchema, FieldType, ModelScope};
+    #[cfg(feature = "postgres")]
+    use crate::sql::PgPoolOptions;
 
     static FIELDS_WITH_SD: &[FieldSchema] = &[
         FieldSchema {
@@ -336,7 +348,7 @@ mod tests {
         m2m: &[],
         composite_relations: &[],
         generic_relations: &[],
-        scope: crate::core::ModelScope::Tenant,
+        scope: ModelScope::Tenant,
         default_order: &[],
         is_view: false,
         verbose_name: None,
@@ -375,7 +387,7 @@ mod tests {
         m2m: &[],
         composite_relations: &[],
         generic_relations: &[],
-        scope: crate::core::ModelScope::Tenant,
+        scope: ModelScope::Tenant,
         default_order: &[],
         is_view: false,
         verbose_name: None,
@@ -483,11 +495,11 @@ mod tests {
     async fn soft_delete_on_unsupported_model_returns_clear_error() {
         // A lazy pool: nothing connects, because the function errors
         // before any SQL runs.
-        let pg = crate::sql::PgPoolOptions::new()
+        let pg = PgPoolOptions::new()
             .max_connections(1)
             .connect_lazy("postgres://localhost:1/none")
             .unwrap();
-        let pool: crate::sql::Pool = pg.into();
+        let pool: Pool = pg.into();
         let err = soft_delete(&pool, &MODEL_WITHOUT_SD, "id", SqlValue::I64(1))
             .await
             .unwrap_err();
@@ -497,11 +509,11 @@ mod tests {
     #[tokio::test]
     #[cfg(feature = "postgres")]
     async fn restore_on_unsupported_model_returns_clear_error() {
-        let pg = crate::sql::PgPoolOptions::new()
+        let pg = PgPoolOptions::new()
             .max_connections(1)
             .connect_lazy("postgres://localhost:1/none")
             .unwrap();
-        let pool: crate::sql::Pool = pg.into();
+        let pool: Pool = pg.into();
         let err = restore(&pool, &MODEL_WITHOUT_SD, "id", SqlValue::I64(1))
             .await
             .unwrap_err();

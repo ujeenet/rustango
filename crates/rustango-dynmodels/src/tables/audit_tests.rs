@@ -1,6 +1,7 @@
 //! The audit log of rows that code writes, in every place.
 
 use rustango::orm::audit::{self, AuditFilter};
+use rustango::sql;
 use rustango::sql::Pool;
 use rustango::testkit::matrix::{drop_table, live_lock};
 use serde_json::{json, Map, Value};
@@ -202,7 +203,7 @@ async fn an_upsert_of_a_row_just_added_elsewhere_is_an_update() {
         make(&p, "ud_parts", columns).await;
         let plain = model(&p, "ud_parts", ReflectOptions::default()).await;
         let parts = model(&p, "ud_parts", ReflectOptions::default().audit_all()).await;
-        let mut other = rustango::sql::transaction_pool(pool).await.unwrap();
+        let mut other = sql::transaction_pool(pool).await.unwrap();
         let first = rows(&[json!({"sku": "a", "qty": 1})]);
         plain.insert_many_on(&first, &mut other).await.unwrap();
         let many = rows(&[json!({"sku": "a", "qty": 2}), json!({"sku": "b", "qty": 3})]);
@@ -427,5 +428,44 @@ async fn the_audit_needs_a_key() {
         let read = DynModel::reflect_with(&id("ud_no_key"), opts, p.editor.pool()).await;
         let refused = matches!(read, Err(DynModelError::UnknownField { .. }));
         assert!(refused, "{}: {read:?}", p.label);
+    }
+}
+
+/// The writes by schema that apps and the admin use leave entries too, a soft
+/// delete under its own name.
+#[tokio::test]
+async fn a_write_by_schema_is_in_the_log() {
+    use rustango::core::{DeleteQuery, SqlValue, WhereExpr};
+    use rustango::orm::soft_delete;
+    let _g = live_lock().lock().await;
+    for p in ready("a_write_by_schema_is_in_the_log").await {
+        let (pool, at) = (p.editor.pool(), p.label);
+        let parts = vec![
+            text("sku", 20),
+            col("gone_at", DynType::DateTime).nullable(),
+        ];
+        make(&p, "ud_marked", parts).await;
+        let opts = ReflectOptions::default()
+            .audit(&["sku"])
+            .soft_delete("gone_at");
+        let m = model(&p, "ud_marked", opts).await;
+        let new = m.insert(&row(json!({"sku": "a"})), pool).await.unwrap();
+        let key = new.get("id").unwrap().as_i64().unwrap();
+        let (schema, pk) = (m.schema(), || SqlValue::I64(key));
+        let n = soft_delete::soft_delete(pool, schema, "id", pk()).await;
+        assert_eq!(n.unwrap(), 1, "{at}");
+        let n = soft_delete::restore(pool, schema, "id", pk()).await;
+        assert_eq!(n.unwrap(), 1, "{at}");
+        let mut tx = sql::transaction_pool(pool).await.unwrap();
+        let n = soft_delete::soft_delete_tx(&mut tx, schema, "id", pk()).await;
+        tx.commit().await.unwrap();
+        assert_eq!(n.unwrap(), 1, "{at}");
+        let all = DeleteQuery::new(schema, WhereExpr::And(vec![]));
+        assert_eq!(audit::delete(pool, &all).await.unwrap(), 1, "{at}");
+        let ops: Vec<_> = log(pool, "ud_marked").await;
+        let ops: Vec<_> = ops.iter().map(|(op, ..)| op.as_str()).collect();
+        let want = ["create", "soft_delete", "restore", "soft_delete", "delete"];
+        assert_eq!(ops, want, "{at}");
+        drop_table(&p.ddl, "ud_marked").await;
     }
 }

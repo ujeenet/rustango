@@ -123,6 +123,9 @@ breadcrumb, the detail-page title.
 
 ### Every `admin(...)` option
 
+A misspelled field name does not compile. Only `list_display` is not checked,
+because it may name a computed column.
+
 | Key | Example | What it does |
 |---|---|---|
 | `list_display` | `"id, title, status"` | Columns shown in the list, in order. FK columns render the target's `display` value. Computed columns (see below) can be named here. Empty = every scalar field. |
@@ -252,11 +255,10 @@ Override per field with `formfield_overrides = "field:widget"`:
 | `password` | String | `<input type="password">` |
 | `email` | String | `<input type="email">` |
 | `url` | String | `<input type="url">` |
+| `tel` | String | `<input type="tel">` |
+| `search` | String | `<input type="search">` |
 | `color` | String | `<input type="color">` |
 | `range` | integers | `<input type="range">`, a slider from `min` to `max` |
-| `slug` | String | text input with a slug pattern |
-| `ipaddress` | String | text input with an IP pattern |
-| `json` | Json | monospace `<textarea>` |
 | `hidden` | any | `<input type="hidden">` |
 
 **A colour or slider with no value.** A browser cannot show an empty colour or slider: it
@@ -314,7 +316,7 @@ code with the relation's accessor, for example `product.tags_m2m().set(...)`.
 
 `prepopulated_fields = "slug:title"` emits client-side JS that slugifies the
 source field into the target as you type (combine multiple sources with
-`+`, e.g. `"slug:section+title"`). `readonly_fields` renders the named fields as
+`+`, e.g. `"slug:section+title"`). It follows the rule of `rustango::text::slugify`. `readonly_fields` renders the named fields as
 escaped text on the form instead of inputs.
 
 ---
@@ -451,7 +453,8 @@ fingerprint. Two places surface it:
 Both show one line per field: `price: 10 → 12` for a change, `price: 10` for a
 create or a delete. `none` in italics is a null and `empty` is an empty text. A
 value is cut after 80 characters and an entry lists 20 fields; **Full JSON**
-opens the whole entry. A secret shows as `[set]` or `[changed]`, never as its value.
+opens the whole entry. JSON and array fields are logged as JSON. A secret, or a
+field shown with the `password` widget, reads `[set]` or `[changed]`, never its value.
 
 [![The Activity feed: every audited change across models with JSON diffs, facet cards by table/operation/source, and a cleanup form](img/admin-audit.png)](img/admin-audit.png)
 
@@ -635,7 +638,7 @@ one of two ways:
   (`username`, argon2 `password_hash`, `is_superuser`, `active`, `created_at`);
   changing a password revokes that user's other sessions. Optional TOTP
   two-factor is available behind the `totp` feature, with enrollment under
-  `/account/totp`.
+  `/account/totp`; enrolling also ends the user's other sessions.
 
   ```rust
   let admin = admin::Builder::new(pool)

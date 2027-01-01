@@ -56,10 +56,13 @@ pub use provider::{list_enabled, resolve_by_slug, ResolvedProvider, SsoProvider}
 #[cfg(doctest)]
 pub struct SsoRowsStayNonExhaustive;
 
+#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+use crate::auth::login_throttle::{LoginAttempt, LoginDoor};
 use crate::auth::oauth2::{providers, OAuth2Provider, OAuthError};
 use crate::http::outbound::TargetPolicy;
 use crate::http::reqwest::{ClientConfig, WithClientConfig};
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -72,103 +75,70 @@ pub use crate::auth::oauth2::{
 /// `oauth2::router`'s `rustango_oauth_flow` so the two can coexist.
 pub const SSO_FLOW_COOKIE: &str = "rustango_admin_sso_flow";
 
-/// One surface's flow cookie at one cookie `Path`. A host-only cookie with
-/// `Path=/` over HTTPS takes the `__Host-` prefix, so a sibling subdomain
-/// cannot plant or shadow it; a prefix tenant (`Path=/acme`) cannot.
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct FlowCookie<'a> {
-    name: &'a str,
-    path: &'a str,
-    secure: bool,
+pub(crate) use crate::auth::oauth2::flow_cookie::{claim_flow, FlowCookie};
+
+/// The query of a provider's callback: `?code=…&state=…`, or `?error=…`.
+#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct CallbackParams {
+    code: Option<String>,
+    pub(crate) state: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+/// Why a callback query holds no code to trade.
+#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoCode {
+    /// The provider answered with an error.
+    Denied,
+    /// `code` or `state` is missing.
+    Incomplete,
 }
 
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
-impl<'a> FlowCookie<'a> {
-    pub(crate) fn new(name: &'a str, path: &'a str, secure: bool) -> Self {
-        Self { name, path, secure }
-    }
-
-    fn host_only(self) -> bool {
-        self.secure && self.path == "/"
-    }
-
-    /// The name this cookie is set under.
-    pub(crate) fn name(self) -> String {
-        if self.host_only() {
-            format!("__Host-{}", self.name)
-        } else {
-            self.name.to_owned()
+impl CallbackParams {
+    /// The `(code, state)` to trade. A provider's error is logged here, for
+    /// `invalid_scope` and the like are the operator's to fix.
+    pub(crate) fn code_and_state(self, slug: &str) -> Result<(String, String), NoCode> {
+        if let Some(error) = self.error {
+            // `?`: the text comes from the URL, so line breaks stay escaped.
+            tracing::warn!(
+                target: "rustango::sso",
+                slug,
+                ?error,
+                description = ?self.error_description.unwrap_or_default(),
+                "the identity provider returned an error"
+            );
+            return Err(NoCode::Denied);
         }
-    }
-
-    fn attrs(self, max_age: i64) -> String {
-        let secure = if self.secure { "; Secure" } else { "" };
-        format!(
-            "; Path={}; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}",
-            self.path
-        )
-    }
-
-    /// The `Set-Cookie` value holding `sealed`.
-    pub(crate) fn set(self, sealed: &str, max_age: i64) -> String {
-        format!("{}={sealed}{}", self.name(), self.attrs(max_age))
-    }
-
-    /// `Set-Cookie` values that expire it, under both names.
-    pub(crate) fn clear(self) -> Vec<String> {
-        let mut out = vec![format!("{}={}", self.name(), self.attrs(0))];
-        if self.host_only() {
-            out.push(format!("{}={}", self.name, self.attrs(0)));
-        }
-        out
-    }
-
-    /// The sealed flow from the request, under [`Self::name`] only: a plain
-    /// name beside `__Host-` could be planted from a sibling subdomain.
-    pub(crate) fn read(self, headers: &axum::http::HeaderMap) -> Option<&str> {
-        crate::http::cookies::cookie_from_headers(headers, &self.name())
+        self.code.zip(self.state).ok_or(NoCode::Incomplete)
     }
 }
 
+/// Trade the callback's code for the user's identity. A failure settles
+/// `attempt` and is reported on `door`.
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
-/// Flows already completed in this process, oldest first, kept as long as
-/// a flow can live.
-struct UsedFlows {
-    order: std::collections::VecDeque<(Instant, String)>,
-    seen: std::collections::HashSet<String>,
-}
-
-#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
-static USED_FLOWS: LazyLock<Mutex<UsedFlows>> = LazyLock::new(|| {
-    Mutex::new(UsedFlows {
-        order: std::collections::VecDeque::new(),
-        seen: std::collections::HashSet::new(),
-    })
-});
-
-#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
-/// Most completed flows remembered; past it the oldest is forgotten.
-const USED_FLOWS_MAX: usize = 100_000;
-
-#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
-/// Claim `flow` for its one callback: `false` when this process already
-/// took it. Per process; across replicas the IdP's one-time code still holds.
-pub(crate) fn claim_flow(flow: &OAuth2Flow) -> bool {
-    let keep = Duration::from_secs(crate::auth::oauth2::MAX_FLOW_AGE_SECS + 60);
-    let mut used = USED_FLOWS.lock().unwrap_or_else(PoisonError::into_inner);
-    while let Some((at, state)) = used.order.front().cloned() {
-        if at.elapsed() < keep && used.order.len() < USED_FLOWS_MAX {
-            break;
+pub(crate) async fn finish_handshake(
+    provider: &OAuth2Provider,
+    flow: &OAuth2Flow,
+    code: &str,
+    state: &str,
+    attempt: LoginAttempt,
+    door: &LoginDoor,
+) -> Result<(policy::Identity, LoginAttempt), OAuthError> {
+    match provider.complete(flow, code, state).await {
+        Ok((user, tokens)) => {
+            let who = policy::Identity::from_handshake(provider, user, &tokens, flow).await;
+            Ok((who, attempt))
         }
-        used.order.pop_front();
-        used.seen.remove(&state);
+        Err(e) => {
+            door.handshake_failed(attempt, &e).await;
+            Err(e)
+        }
     }
-    if !used.seen.insert(flow.state.clone()) {
-        return false;
-    }
-    used.order.push_back((Instant::now(), flow.state.clone()));
-    true
 }
 
 /// A fully-resolved SSO provider config — the client secret is the
@@ -191,8 +161,8 @@ pub struct ResolvedSso {
 }
 
 /// Redacted: `{:?}` must not print the client secret.
-impl std::fmt::Debug for ResolvedSso {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ResolvedSso {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ResolvedSso")
             .field("provider", &self.provider)
             .field("issuer_url", &self.issuer_url)
@@ -235,8 +205,8 @@ impl From<OAuthError> for SsoError {
     }
 }
 
-impl std::fmt::Display for SsoError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for SsoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SsoError::UnknownProvider(p) => write!(f, "unknown SSO provider: {p}"),
             SsoError::MissingIssuer => write!(f, "provider=oidc requires an issuer_url"),
@@ -251,7 +221,14 @@ impl std::fmt::Display for SsoError {
     }
 }
 
-impl std::error::Error for SsoError {}
+impl std::error::Error for SsoError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            SsoError::Oauth(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 /// Check a provider key and issuer before a config is saved, as
 /// [`build_provider`] would at login.
@@ -420,7 +397,7 @@ type Discovered = Result<Endpoints, String>;
 /// hook ran: an outcome under one says nothing about another.
 type DiscoveryKey = (String, TargetPolicy, bool);
 
-type Gate = std::sync::Arc<tokio::sync::Mutex<()>>;
+type Gate = Arc<tokio::sync::Mutex<()>>;
 
 static DISCOVERED: LazyLock<Mutex<HashMap<DiscoveryKey, (Instant, Discovered)>>> =
     LazyLock::new(Mutex::default);
@@ -434,10 +411,7 @@ struct InFlight<'a>(&'a DiscoveryKey, &'a Gate);
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
         let mut map = IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner);
-        if map
-            .get(self.0)
-            .is_some_and(|g| std::sync::Arc::ptr_eq(g, self.1))
-        {
+        if map.get(self.0).is_some_and(|g| Arc::ptr_eq(g, self.1)) {
             map.remove(self.0);
         }
     }
@@ -618,6 +592,18 @@ pub fn verified_email(user: &NormalizedUser) -> Result<&str, SsoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::outbound;
+    use crate::http::outbound::Allowlist;
+    use serde_json::json;
+
+    #[test]
+    fn a_failed_handshake_gives_its_cause() {
+        use std::error::Error as _;
+        let failed = SsoError::from(OAuthError::StateMismatch);
+        let cause = failed.source().expect("a cause").to_string();
+        assert_eq!(cause, OAuthError::StateMismatch.to_string());
+        assert!(SsoError::Inactive.source().is_none());
+    }
 
     /// The admin's `kind` dropdown offers exactly what the code builds.
     #[test]
@@ -649,45 +635,6 @@ mod tests {
             redirect_uri: "https://app.example.com/login/sso/x/callback".into(),
             scopes: None,
         }
-    }
-
-    #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
-    /// `__Host-` only for a host-only HTTPS cookie at `/`; the old name still reads.
-    #[test]
-    fn flow_cookies_take_the_host_prefix_only_at_the_root() {
-        let root = FlowCookie::new("f", "/", true);
-        assert_eq!(root.name(), "__Host-f");
-        assert!(root.set("v", 600).starts_with("__Host-f=v; Path=/;"));
-        assert!(root.set("v", 600).ends_with("; Secure"));
-        assert_eq!(root.clear().len(), 2);
-        assert_eq!(FlowCookie::new("f", "/acme", true).name(), "f");
-        assert_eq!(FlowCookie::new("f", "/", false).name(), "f");
-        // A plain-name cookie (tossed from a sibling subdomain) is ignored.
-        let mut h = axum::http::HeaderMap::new();
-        h.insert(axum::http::header::COOKIE, "f=planted".parse().unwrap());
-        assert_eq!(root.read(&h), None);
-        assert_eq!(
-            FlowCookie::new("f", "/acme", true).read(&h),
-            Some("planted")
-        );
-        h.insert(
-            axum::http::header::COOKIE,
-            "f=old; __Host-f=new".parse().unwrap(),
-        );
-        assert_eq!(root.read(&h), Some("new"));
-    }
-
-    #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
-    /// A flow completes once.
-    #[test]
-    fn a_flow_is_claimed_once() {
-        let (_, flow) =
-            crate::auth::oauth2::OAuth2Provider::new("t", "c", "s", "r", "a", "t").begin();
-        assert!(claim_flow(&flow));
-        assert!(!claim_flow(&flow));
-        let (_, other) =
-            crate::auth::oauth2::OAuth2Provider::new("t", "c", "s", "r", "a", "t").begin();
-        assert!(claim_flow(&other));
     }
 
     #[test]
@@ -756,7 +703,7 @@ mod tests {
                 if h.fetch_add(1, Ordering::SeqCst) < fail_first {
                     return Err(axum::http::StatusCode::BAD_GATEWAY);
                 }
-                Ok(axum::Json(serde_json::json!({
+                Ok(axum::Json(json!({
                     "issuer": iss,
                     "authorization_endpoint": "https://idp.test/auth",
                     "token_endpoint": "https://idp.test/token",
@@ -775,7 +722,7 @@ mod tests {
     }
 
     fn loopback() -> TargetPolicy {
-        TargetPolicy::Public(crate::http::outbound::Allowlist::parse("127.0.0.1"))
+        TargetPolicy::Public(Allowlist::parse("127.0.0.1"))
     }
 
     /// Discovery runs once per issuer, not once per login.
@@ -849,7 +796,7 @@ mod tests {
     #[tokio::test]
     async fn the_policy_is_part_of_the_cache_key() {
         let (base, hits) = issuer(1).await;
-        let strict = TargetPolicy::Public(crate::http::outbound::Allowlist::default());
+        let strict = TargetPolicy::Public(Allowlist::default());
         assert!(
             build_provider_with(&oidc(&base, "a"), LinkSource::Admin, &strict)
                 .await
@@ -898,7 +845,7 @@ mod tests {
     async fn tenant_rows_ignore_the_operator_allowlist() {
         let mut g = crate::error::test_env::lock();
         let (base, hits) = issuer(0).await;
-        g.set(crate::http::outbound::ALLOW_ENV, "127.0.0.1");
+        g.set(outbound::ALLOW_ENV, "127.0.0.1");
         let tenant = build_provider_for(&oidc(&base, "t"), LinkSource::Tenant).await;
         let shared = build_provider_for(&oidc(&base, "s"), LinkSource::Shared).await;
         let mut preset = build_provider_for(&cfg("google"), LinkSource::Tenant)
@@ -908,11 +855,11 @@ mod tests {
         let (_, flow) = preset.begin();
         let state = flow.state.clone();
         let done = preset.complete(&flow, "code", &state).await;
-        g.remove(crate::http::outbound::ALLOW_ENV);
+        g.remove(outbound::ALLOW_ENV);
         // Only the tenant allowlist opens a private host to a tenant row.
-        g.set(crate::http::outbound::TENANT_ALLOW_ENV, "127.0.0.1");
+        g.set(outbound::TENANT_ALLOW_ENV, "127.0.0.1");
         let opted = build_provider_for(&oidc(&base, "o"), LinkSource::Tenant).await;
-        g.remove(crate::http::outbound::TENANT_ALLOW_ENV);
+        g.remove(outbound::TENANT_ALLOW_ENV);
         assert!(tenant.is_err(), "tenant row reached an allowlisted host");
         assert!(shared.is_ok(), "{:?}", shared.err());
         assert!(opted.is_ok(), "{:?}", opted.err());
@@ -986,7 +933,7 @@ mod tests {
             email_verified: false,
             name: None,
             avatar_url: None,
-            raw: serde_json::json!({}),
+            raw: json!({}),
         };
         assert!(verified_email(&u).is_err());
         u.email_verified = true;

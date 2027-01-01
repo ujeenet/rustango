@@ -13,18 +13,20 @@
 
 #![cfg(all(feature = "mysql", feature = "tenancy"))]
 
+use rustango::testkit::sql;
+use serde_json::{json, Value};
 use std::path::Path;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use rustango::core::tenant::Org;
 use rustango::core::{Column as _, Model as _};
-use rustango::migrate::{DataOp, Operation, SchemaSnapshot};
+use rustango::migrate::{DataOp, Migration, Operation, SchemaSnapshot};
 use rustango::sql::sqlx;
 use rustango::sql::MySqlPool;
 use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool, UpdaterPool as _};
 use rustango::tenancy::TenantPools;
-use rustango::Model;
+use rustango::{testkit, Model};
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -95,7 +97,7 @@ fn install(template: &str) {
     )
     .expect("rule");
     // Set once per process; the test swaps rules to play a rule change.
-    rustango::testkit::reset_schema_aliases();
+    testkit::reset_schema_aliases();
     rustango::tenancy::install_schema_aliases(rule).expect("install");
 }
 
@@ -163,7 +165,7 @@ impl Env {
     }
 
     async fn count(&self, db: &str, table: &str) -> i64 {
-        rustango::testkit::sql::query_scalar(format!("SELECT COUNT(*) FROM `{db}`.`{table}`"))
+        sql::query_scalar(format!("SELECT COUNT(*) FROM `{db}`.`{table}`"))
             .fetch_one(&self.root)
             .await
             .unwrap()
@@ -194,10 +196,7 @@ impl Env {
     }
 
     async fn root_exec(&self, sql: &str) {
-        rustango::testkit::sql::query(sql)
-            .execute(&self.root)
-            .await
-            .unwrap();
+        sql::query(sql).execute(&self.root).await.unwrap();
     }
 
     /// Drop `name`'s unfinished record in `db`, so it runs from the top.
@@ -218,7 +217,7 @@ async fn reset(env: &Env) {
         .unwrap();
     for db in env.databases().await {
         if db.starts_with("app_") {
-            rustango::testkit::sql::query(format!("DROP DATABASE `{db}`"))
+            sql::query(format!("DROP DATABASE `{db}`"))
                 .execute(&mut *conn)
                 .await
                 .unwrap();
@@ -231,11 +230,11 @@ async fn reset(env: &Env) {
 }
 
 /// The models' snapshot as JSON, to drop or add columns per migration.
-fn snapshot(models: &[&'static rustango::core::ModelSchema]) -> serde_json::Value {
+fn snapshot(models: &[&'static rustango::core::ModelSchema]) -> Value {
     serde_json::to_value(SchemaSnapshot::from_models(models)).unwrap()
 }
 
-fn table_mut<'a>(snap: &'a mut serde_json::Value, name: &str) -> &'a mut serde_json::Value {
+fn table_mut<'a>(snap: &'a mut Value, name: &str) -> &'a mut Value {
     snap["tables"]
         .as_array_mut()
         .unwrap()
@@ -244,24 +243,22 @@ fn table_mut<'a>(snap: &'a mut serde_json::Value, name: &str) -> &'a mut serde_j
         .unwrap()
 }
 
-fn drop_field(snap: &mut serde_json::Value, table: &str, column: &str) {
+fn drop_field(snap: &mut Value, table: &str, column: &str) {
     table_mut(snap, table)["fields"]
         .as_array_mut()
         .unwrap()
         .retain(|f| f["column"] != column);
 }
 
-fn add_field(snap: &mut serde_json::Value, table: &str, column: &str) {
+fn add_field(snap: &mut Value, table: &str, column: &str) {
     table_mut(snap, table)["fields"]
         .as_array_mut()
         .unwrap()
-        .push(
-            serde_json::json!({ "name": column, "column": column, "ty": "i64",
-            "nullable": true, "primary_key": false }),
-        );
+        .push(json!({ "name": column, "column": column, "ty": "i64",
+            "nullable": true, "primary_key": false }));
 }
 
-fn make(dir: &Path, snap: &serde_json::Value, name: &str) -> rustango::migrate::Migration {
+fn make(dir: &Path, snap: &Value, name: &str) -> Migration {
     let s: SchemaSnapshot = serde_json::from_value(snap.clone()).unwrap();
     rustango::migrate::make_migrations_from(dir, &s, Some(name))
         .unwrap()
@@ -269,7 +266,7 @@ fn make(dir: &Path, snap: &serde_json::Value, name: &str) -> rustango::migrate::
 }
 
 /// Put a data op between the two `AddColumn`s of `mig`, and save it.
-fn gate(dir: &Path, mig: &rustango::migrate::Migration, sql: &str) {
+fn gate(dir: &Path, mig: &Migration, sql: &str) {
     let mut m = mig.clone();
     assert_eq!(m.forward.len(), 2, "{:?}", m.forward);
     // The sibling's column first, so the failure lands after it committed.
@@ -278,7 +275,7 @@ fn gate(dir: &Path, mig: &rustango::migrate::Migration, sql: &str) {
     m.forward.insert(
         1,
         Operation::Data(
-            serde_json::from_value::<DataOp>(serde_json::json!({
+            serde_json::from_value::<DataOp>(json!({
                 "sql": sql, "reverse_sql": "SELECT 1"
             }))
             .unwrap(),
@@ -295,7 +292,7 @@ async fn run(
     args: &[&str],
 ) -> Result<String, String> {
     let mut buf: Vec<u8> = Vec::new();
-    let args = rustango::testkit::routed_args(args);
+    let args = testkit::routed_args(args);
     rustango::tenancy::manage::run_with_writer(pools, &env.registry, dir, args, &mut buf)
         .await
         .map(|()| String::from_utf8_lossy(&buf).into_owned())
@@ -380,13 +377,13 @@ async fn flow() {
             .unwrap(),
     };
     for db in [T1, T2] {
-        rustango::testkit::sql::query(format!("CREATE DATABASE IF NOT EXISTS `{db}`"))
+        sql::query(format!("CREATE DATABASE IF NOT EXISTS `{db}`"))
             .execute(&admin)
             .await
             .unwrap();
     }
     // Tenant 1 has the gate, tenant 2 not yet.
-    rustango::testkit::sql::query(format!("CREATE TABLE `{T1}`.sal_gate (n INT)"))
+    sql::query(format!("CREATE TABLE `{T1}`.sal_gate (n INT)"))
         .execute(&admin)
         .await
         .unwrap();
@@ -462,7 +459,7 @@ async fn flow() {
     env.root_exec(&format!("ALTER TABLE `{D2}`.sal_facts DROP COLUMN late"))
         .await;
     env.clear_unfinished(T2, "0003_gated").await;
-    rustango::testkit::sql::query(format!("CREATE TABLE `{T2}`.sal_gate (n INT)"))
+    sql::query(format!("CREATE TABLE `{T2}`.sal_gate (n INT)"))
         .execute(&admin)
         .await
         .unwrap();
@@ -558,16 +555,14 @@ async fn flow() {
     // Each tenant's rows are in its own databases only.
     assert_eq!(env.count(D1, "sal_facts").await, 1);
     assert_eq!(env.count(D2, "sal_facts").await, 1);
-    let l1: String =
-        rustango::testkit::sql::query_scalar(format!("SELECT label FROM `{D1}`.sal_facts"))
-            .fetch_one(&env.root)
-            .await
-            .unwrap();
-    let l2: String =
-        rustango::testkit::sql::query_scalar(format!("SELECT label FROM `{D2}`.sal_facts"))
-            .fetch_one(&env.root)
-            .await
-            .unwrap();
+    let l1: String = sql::query_scalar(format!("SELECT label FROM `{D1}`.sal_facts"))
+        .fetch_one(&env.root)
+        .await
+        .unwrap();
+    let l2: String = sql::query_scalar(format!("SELECT label FROM `{D2}`.sal_facts"))
+        .fetch_one(&env.root)
+        .await
+        .unwrap();
     assert_eq!((l1.as_str(), l2.as_str()), ("one-fact", "two-fact"));
     assert_eq!(env.count(D1, "sal_tags").await, 1);
     assert_eq!(env.count(D2, "sal_tags").await, 1);
@@ -701,7 +696,7 @@ async fn flow() {
     add_field(&mut s4, "sal_notes", "later");
     let m4 = make(dir, &s4, "gated_again");
     gate(dir, &m4, "INSERT INTO sal_gate2 (n) VALUES (1)");
-    rustango::testkit::sql::query(format!("CREATE TABLE `{T2}`.sal_gate2 (n INT)"))
+    sql::query(format!("CREATE TABLE `{T2}`.sal_gate2 (n INT)"))
         .execute(&admin)
         .await
         .unwrap();
@@ -733,7 +728,7 @@ async fn flow() {
     env.root_exec(&format!("ALTER TABLE `{D1}`.sal_facts DROP COLUMN later"))
         .await;
     env.clear_unfinished(T1, "0004_gated_again").await;
-    rustango::testkit::sql::query(format!("CREATE TABLE `{T1}`.sal_gate2 (n INT)"))
+    sql::query(format!("CREATE TABLE `{T1}`.sal_gate2 (n INT)"))
         .execute(&admin)
         .await
         .unwrap();

@@ -6,8 +6,10 @@
 //! one with composite columns) and asserts that the emitted Rust
 //! source contains the expected `#[derive(Model)]` shape.
 
+use rustango::manage::migrate;
 use rustango::sql::{Auto, Pool};
 use rustango::Model;
+use std::path::Path;
 
 async fn make_pool() -> Pool {
     let tmp = tempfile::NamedTempFile::new().expect("tempfile");
@@ -48,9 +50,9 @@ async fn make_pool() -> Pool {
 async fn inspectdb_emits_model_with_auto_pk_max_length_and_fk_on_sqlite() {
     let pool = make_pool().await;
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec!["inspectdb".to_owned()],
         &mut buf,
     )
@@ -99,9 +101,9 @@ async fn inspectdb_emits_model_with_auto_pk_max_length_and_fk_on_sqlite() {
 async fn inspectdb_filters_by_table_flag_on_sqlite() {
     let pool = make_pool().await;
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec![
             "inspectdb".to_owned(),
             "--table".to_owned(),
@@ -169,9 +171,9 @@ async fn inspectdb_emits_compiling_models_for_awkward_names_on_sqlite() {
     .await
     .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec!["inspectdb".into(), "--table".into(), "Order_Items".into()],
         &mut buf,
     )
@@ -205,9 +207,9 @@ async fn inspectdb_renames_a_model_table_on_sqlite() {
         .await
         .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec!["inspectdb".into(), "--table".into(), "model".into()],
         &mut buf,
     )
@@ -218,4 +220,64 @@ async fn inspectdb_renames_a_model_table_on_sqlite() {
     let end = start + out[start..].find("\n}").expect("struct end") + 2;
     let squash = |s: &str| s.split_whitespace().collect::<String>();
     assert_eq!(squash(&out[start..end]), squash(MODEL_TABLE), "got:\n{out}");
+}
+
+/// `inspectdb --table <table>`'s output.
+async fn inspected(pool: &Pool, table: &str) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    let args = vec!["inspectdb".into(), "--table".into(), table.to_owned()];
+    migrate::run_with_writer(pool, Path::new("./migrations"), args, &mut buf)
+        .await
+        .expect("inspectdb_cmd --table");
+    String::from_utf8(buf).expect("utf8 output")
+}
+
+/// A foreign key names its column when that is not `id`, also when the table
+/// leaves the column out.
+#[tokio::test]
+async fn inspectdb_names_the_target_column_on_sqlite() {
+    let pool = make_pool().await;
+    for sql in [
+        "CREATE TABLE plans (code VARCHAR(20) PRIMARY KEY, slug VARCHAR(20) UNIQUE)",
+        "CREATE TABLE seats (id INTEGER PRIMARY KEY, plan VARCHAR(20) REFERENCES plans, \
+         slug VARCHAR(20) REFERENCES plans(slug), price DECIMAL(12, 3) NOT NULL)",
+    ] {
+        sqlx::query(sql)
+            .execute(pool.as_sqlite().expect("sqlite"))
+            .await
+            .unwrap();
+    }
+    let out = inspected(&pool, "seats").await;
+    for want in [
+        r#"fk = "plans", on = "code""#,
+        r#"fk = "plans", on = "slug""#,
+        "max_digits = 12, decimal_places = 3",
+    ] {
+        assert!(out.contains(want), "missing `{want}` in:\n{out}");
+    }
+}
+
+/// Only a lone `INTEGER` key takes its number from SQLite.
+#[tokio::test]
+async fn inspectdb_marks_only_a_rowid_key_as_auto_on_sqlite() {
+    let pool = make_pool().await;
+    for (table, columns, auto) in [
+        ("rowid_key", "id INTEGER PRIMARY KEY", true),
+        ("int_key", "id INT PRIMARY KEY NOT NULL", false),
+        (
+            "pair_key",
+            "id INTEGER, b INTEGER, PRIMARY KEY (id, b)",
+            false,
+        ),
+        // Not one of SQLite's own `sqlite_` tables.
+        ("sqliteish", "id INTEGER PRIMARY KEY", true),
+    ] {
+        rustango::testkit::sql::query(&format!("CREATE TABLE {table} ({columns})"))
+            .execute(pool.as_sqlite().expect("sqlite"))
+            .await
+            .unwrap();
+        let out = inspected(&pool, table).await;
+        assert!(out.contains("pub id: "), "{table}:\n{out}");
+        assert_eq!(out.contains("pub id: Auto<"), auto, "{table}:\n{out}");
+    }
 }

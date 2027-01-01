@@ -93,6 +93,7 @@ macro_rules! setup_test_data_async {
 
 #[cfg(test)]
 mod tests {
+    use std::ptr;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     setup_test_data!(
@@ -108,7 +109,7 @@ mod tests {
         // The second call returns the same reference.
         let n2 = shared_numbers();
         assert!(
-            std::ptr::eq(n, n2),
+            ptr::eq(n, n2),
             "two calls should return the same &'static Vec",
         );
     }
@@ -146,7 +147,7 @@ mod tests {
         let v = shared_async_fixture().await;
         assert_eq!(v, &vec!["alpha".to_owned(), "beta".to_owned()]);
         let v2 = shared_async_fixture().await;
-        assert!(std::ptr::eq(v, v2));
+        assert!(ptr::eq(v, v2));
     }
 
     static ASYNC_INIT_RUNS: AtomicUsize = AtomicUsize::new(0);

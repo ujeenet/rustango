@@ -5,6 +5,7 @@
 
 use axum::body::Body;
 use axum::http::{header, Request};
+use axum::Extension;
 use rustango::api::serializer::SerializerContext;
 use rustango::api::viewset::ViewSet;
 use rustango::auth::{AuthenticatedUser, UserId};
@@ -14,6 +15,9 @@ use rustango::testkit::assertions::QueryCounter;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::{tri_dialect_test, Model, Serializer};
 use serde_json::{json, Value};
+#[cfg(feature = "sqlite")]
+use std::panic;
+use std::sync::Arc;
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -388,7 +392,7 @@ async fn a_context_method_reads_the_request(pool: &Pool) {
         .read_only()
         .serializer::<RoomSeen>()
         .router("/rooms", pool.clone())
-        .layer(axum::Extension(Region("eu")));
+        .layer(Extension(Region("eu")));
     let headers = || {
         vec![
             ("accept-language", "fr"),
@@ -522,8 +526,8 @@ async fn tenants_render_their_own_rows<DB: rustango::tenancy::TenantDb>(tt: &Two
     for (side, tag) in [(Side::A, "a-"), (Side::B, "b-")] {
         seed(&tt.pool(side).await.expect("pool"), tag).await;
     }
-    let ctx = std::sync::Arc::new(rustango::tenancy::extractors::TenantContext::new(
-        std::sync::Arc::clone(tt.pools()),
+    let ctx = Arc::new(rustango::tenancy::extractors::TenantContext::new(
+        Arc::clone(tt.pools()),
         ChainResolver::new().push(HeaderResolver::default()),
         SessionSecret::from_bytes(vec![3; 32]),
         SessionSecret::from_bytes(vec![4; 32]),
@@ -531,7 +535,7 @@ async fn tenants_render_their_own_rows<DB: rustango::tenancy::TenantDb>(tt: &Two
     let app = shelves()
         .unpaged(10)
         .tenant_router("/shelves")
-        .layer(axum::Extension(ctx));
+        .layer(Extension(ctx));
     for (side, tag) in [(Side::B, "b-"), (Side::A, "a-")] {
         let on = |line| Call {
             headers: vec![("x-org", tt.slug(side))],
@@ -575,7 +579,7 @@ fn refused(vs: impl FnOnce() -> ViewSet) -> String {
     let _in = rt.enter();
     let pool = rt.block_on(Pool::connect("sqlite::memory:")).unwrap();
     let mount = std::panic::AssertUnwindSafe(|| vs().router("/x", pool));
-    let panic = std::panic::catch_unwind(mount).expect_err("it mounted");
+    let panic = panic::catch_unwind(mount).expect_err("it mounted");
     panic
         .downcast_ref::<String>()
         .cloned()
@@ -686,7 +690,7 @@ fn an_unpaged_list_takes_no_other_paging() {
     let msg = refused(|| books().limit_offset_pagination().unpaged(5));
     assert!(msg.contains("unpaged"), "{msg}");
     for max in [0, 10_001] {
-        assert!(std::panic::catch_unwind(|| books().unpaged(max)).is_err());
+        assert!(panic::catch_unwind(|| books().unpaged(max)).is_err());
     }
     let _ = books().unpaged(10_000);
 }
@@ -747,6 +751,15 @@ fn the_document_names_each_shape_and_lists_the_enum() {
     assert_eq!(
         props(&paths["/shelves"]["post"]),
         ["called", "cost", "id", "room"]
+    );
+    // Each body states the limits its own serializer enforces.
+    let body = |op: &Value| {
+        op["requestBody"]["content"]["application/json"]["schema"]["properties"].clone()
+    };
+    assert_eq!(body(&paths["/shelves"]["post"])["called"]["minLength"], 3);
+    assert_eq!(
+        body(&paths["/shelves/{pk}"]["put"])["title"]["minLength"],
+        5
     );
     assert_eq!(props(&paths["/shelves/{pk}"]["put"]), ["title"]);
 

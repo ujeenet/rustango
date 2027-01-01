@@ -32,10 +32,12 @@
 //! }
 //! ```
 
+use axum::extract::multipart::MultipartError;
 use std::collections::HashSet;
 
 use axum::extract::Multipart;
 
+pub use crate::storage::ACTIVE_EXTENSIONS;
 use crate::storage::{BoxedStorage, StorageError};
 
 #[derive(Debug, thiserror::Error)]
@@ -58,8 +60,8 @@ pub enum UploadError {
     Storage(#[from] StorageError),
 }
 
-impl From<axum::extract::multipart::MultipartError> for UploadError {
-    fn from(e: axum::extract::multipart::MultipartError) -> Self {
+impl From<MultipartError> for UploadError {
+    fn from(e: MultipartError) -> Self {
         if e.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE {
             Self::BodyTooLarge(e.body_text())
         } else {
@@ -67,12 +69,6 @@ impl From<axum::extract::multipart::MultipartError> for UploadError {
         }
     }
 }
-
-/// Extensions refused when `allowed_extensions` is empty: served from
-/// the app origin, they run script with the viewer's session.
-pub const ACTIVE_EXTENSIONS: &[&str] = &[
-    "html", "htm", "xhtml", "xht", "shtml", "svg", "svgz", "xml", "xsl", "xslt", "js", "mjs",
-];
 
 /// Per-upload configuration. Cheap to clone.
 #[derive(Clone, Debug)]
@@ -283,6 +279,12 @@ fn randomize(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::InMemoryStorage;
+    use axum::body::Body;
+    use axum::http::{header, Request, StatusCode};
+    use axum::routing::post;
+    use axum::{body, Router};
+    use std::sync::Arc;
 
     // -------- sanitize_filename
 
@@ -381,12 +383,6 @@ mod tests {
 
     #[tokio::test]
     async fn save_uploads_writes_file_to_storage() {
-        use crate::storage::InMemoryStorage;
-        use axum::body::Body;
-        use axum::http::header;
-        use axum::http::Request;
-        use axum::routing::post;
-        use axum::Router;
         use std::sync::Arc as StdArc;
         use tower::ServiceExt;
 
@@ -430,9 +426,7 @@ mod tests {
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), 200);
-        let body_bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let body_bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         let body_str = std::str::from_utf8(&body_bytes).unwrap();
         assert_eq!(body_str, "uploads/hello.txt");
 
@@ -443,12 +437,6 @@ mod tests {
 
     #[tokio::test]
     async fn save_uploads_rejects_oversize_file() {
-        use crate::storage::InMemoryStorage;
-        use axum::body::Body;
-        use axum::http::header;
-        use axum::http::Request;
-        use axum::routing::post;
-        use axum::Router;
         use std::sync::Arc as StdArc;
         use tower::ServiceExt;
 
@@ -461,8 +449,8 @@ mod tests {
                 async move {
                     let cfg = UploadConfig::new("u/").max_bytes(5);
                     match save_uploads(mp, &cfg, &storage).await {
-                        Ok(_) => (axum::http::StatusCode::OK, "ok".to_owned()),
-                        Err(e) => (axum::http::StatusCode::BAD_REQUEST, e.to_string()),
+                        Ok(_) => (StatusCode::OK, "ok".to_owned()),
+                        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()),
                     }
                 }
             }),
@@ -491,24 +479,16 @@ mod tests {
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), 400);
-        let body_str = std::str::from_utf8(
-            &axum::body::to_bytes(resp.into_body(), 1 << 16)
-                .await
-                .unwrap(),
-        )
-        .unwrap()
-        .to_owned();
+        let body_str =
+            std::str::from_utf8(&body::to_bytes(resp.into_body(), 1 << 16).await.unwrap())
+                .unwrap()
+                .to_owned();
         assert!(body_str.contains("file too large"), "got: {body_str}");
     }
 
     /// With fixed names, a refused request restores the file it replaced.
     #[tokio::test]
     async fn a_refused_request_restores_a_replaced_fixed_name_file() {
-        use crate::storage::InMemoryStorage;
-        use axum::body::Body;
-        use axum::http::{header, Request};
-        use axum::routing::post;
-        use axum::Router;
         use std::sync::Arc as StdArc;
         use tower::ServiceExt;
 
@@ -524,8 +504,8 @@ mod tests {
                         .randomize_filename(false)
                         .max_bytes(8);
                     match save_uploads(mp, &cfg, &storage).await {
-                        Ok(_) => axum::http::StatusCode::OK,
-                        Err(_) => axum::http::StatusCode::BAD_REQUEST,
+                        Ok(_) => StatusCode::OK,
+                        Err(_) => StatusCode::BAD_REQUEST,
                     }
                 }
             }),
@@ -557,12 +537,6 @@ mod tests {
     /// and storage stays empty.
     #[tokio::test]
     async fn save_uploads_aborts_streaming_on_oversize() {
-        use crate::storage::InMemoryStorage;
-        use axum::body::Body;
-        use axum::http::header;
-        use axum::http::Request;
-        use axum::routing::post;
-        use axum::Router;
         use std::sync::Arc as StdArc;
         use tower::ServiceExt;
 
@@ -575,8 +549,8 @@ mod tests {
                 async move {
                     let cfg = UploadConfig::new("u/").max_bytes(1024); // 1 KiB cap
                     match save_uploads(mp, &cfg, &storage).await {
-                        Ok(_) => (axum::http::StatusCode::OK, "ok".to_owned()),
-                        Err(e) => (axum::http::StatusCode::BAD_REQUEST, e.to_string()),
+                        Ok(_) => (StatusCode::OK, "ok".to_owned()),
+                        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()),
                     }
                 }
             }),
@@ -605,13 +579,10 @@ mod tests {
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), 400);
-        let body_str = std::str::from_utf8(
-            &axum::body::to_bytes(resp.into_body(), 1 << 16)
-                .await
-                .unwrap(),
-        )
-        .unwrap()
-        .to_owned();
+        let body_str =
+            std::str::from_utf8(&body::to_bytes(resp.into_body(), 1 << 16).await.unwrap())
+                .unwrap()
+                .to_owned();
         assert!(body_str.contains("file too large"), "got: {body_str}");
         // Nothing was written.
         assert!(
@@ -623,14 +594,9 @@ mod tests {
     /// A body past the request limit is its own error, so a handler can answer 413.
     #[tokio::test]
     async fn a_body_past_the_limit_is_body_too_large() {
-        use crate::storage::InMemoryStorage;
-        use axum::body::Body;
-        use axum::http::{header, Request, StatusCode};
-        use axum::routing::post;
-        use axum::Router;
         use tower::ServiceExt;
 
-        let storage: BoxedStorage = std::sync::Arc::new(InMemoryStorage::new());
+        let storage: BoxedStorage = Arc::new(InMemoryStorage::new());
         let app = Router::new()
             .route(
                 "/upload",
@@ -660,21 +626,16 @@ mod tests {
 
     /// POST one multipart body with `names` as file fields through `cfg`.
     async fn upload(cfg: UploadConfig, names: &[&str]) -> (u16, String, BoxedStorage) {
-        use crate::storage::InMemoryStorage;
-        use axum::body::Body;
-        use axum::http::{header, Request};
-        use axum::routing::post;
-        use axum::Router;
         use tower::ServiceExt;
 
-        let storage: BoxedStorage = std::sync::Arc::new(InMemoryStorage::new());
+        let storage: BoxedStorage = Arc::new(InMemoryStorage::new());
         let st = storage.clone();
         let app = Router::new().route(
             "/upload",
             post(move |mp: Multipart| async move {
                 match save_uploads(mp, &cfg, &st).await {
-                    Ok(v) => (axum::http::StatusCode::OK, v.len().to_string()),
-                    Err(e) => (axum::http::StatusCode::BAD_REQUEST, e.to_string()),
+                    Ok(v) => (StatusCode::OK, v.len().to_string()),
+                    Err(e) => (StatusCode::BAD_REQUEST, e.to_string()),
                 }
             }),
         );
@@ -693,9 +654,7 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
         let status = resp.status().as_u16();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         (
             status,
             String::from_utf8_lossy(&bytes).into_owned(),
@@ -754,12 +713,6 @@ mod tests {
 
     #[tokio::test]
     async fn save_uploads_rejects_disallowed_extension() {
-        use crate::storage::InMemoryStorage;
-        use axum::body::Body;
-        use axum::http::header;
-        use axum::http::Request;
-        use axum::routing::post;
-        use axum::Router;
         use std::sync::Arc as StdArc;
         use tower::ServiceExt;
 
@@ -772,8 +725,8 @@ mod tests {
                 async move {
                     let cfg = UploadConfig::new("u/").allowed_extensions(&["png", "jpg"]);
                     match save_uploads(mp, &cfg, &storage).await {
-                        Ok(_) => (axum::http::StatusCode::OK, "ok".to_owned()),
-                        Err(e) => (axum::http::StatusCode::BAD_REQUEST, e.to_string()),
+                        Ok(_) => (StatusCode::OK, "ok".to_owned()),
+                        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()),
                     }
                 }
             }),
@@ -799,13 +752,10 @@ mod tests {
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), 400);
-        let body_str = std::str::from_utf8(
-            &axum::body::to_bytes(resp.into_body(), 1 << 16)
-                .await
-                .unwrap(),
-        )
-        .unwrap()
-        .to_owned();
+        let body_str =
+            std::str::from_utf8(&body::to_bytes(resp.into_body(), 1 << 16).await.unwrap())
+                .unwrap()
+                .to_owned();
         assert!(body_str.contains("not allowed"), "got: {body_str}");
     }
 }

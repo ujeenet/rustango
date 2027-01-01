@@ -9,10 +9,11 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use rustango::sql;
 use std::time::Duration;
 
 use rustango::sql::connect_diagnosis::ConnectFault;
-use rustango::sql::{DatabaseName, Login, LoginName, LoginPassword, Pool};
+use rustango::sql::{DatabaseName, DialectKind, Login, LoginName, LoginPassword, Pool};
 use rustango::tenancy::server_admin::{ServerAdmin, TenantDbError};
 
 const T: Duration = Duration::from_secs(10);
@@ -101,16 +102,16 @@ async fn lifecycle(admin: &ServerAdmin, admin_url: Option<&str>) {
     let tenant = Pool::connect_diagnosed(ca.url(), T)
         .await
         .expect("tenant connects");
-    rustango::sql::raw_execute_pool("CREATE TABLE notes (id INTEGER)", vec![], &tenant)
+    sql::raw_execute_pool("CREATE TABLE notes (id INTEGER)", vec![], &tenant)
         .await
         .expect("tenant creates a table");
-    rustango::sql::raw_execute_pool("INSERT INTO notes (id) VALUES (1)", vec![], &tenant)
+    sql::raw_execute_pool("INSERT INTO notes (id) VALUES (1)", vec![], &tenant)
         .await
         .expect("tenant writes");
-    if tenant.dialect().kind() == rustango::sql::DialectKind::Mysql {
+    if tenant.dialect().kind() == DialectKind::Mysql {
         // Not the server default, which is latin1 on older MariaDB.
         let cs: Vec<(String,)> =
-            rustango::sql::raw_query_pool("SELECT @@character_set_database", vec![], &tenant)
+            sql::raw_query_pool("SELECT @@character_set_database", vec![], &tenant)
                 .await
                 .expect("read charset");
         assert_eq!(cs[0].0, "utf8mb4");
@@ -264,7 +265,7 @@ async fn probe_reports_rights(admin: &ServerAdmin, admin_url: Option<&str>) {
         .server_version
         .as_deref()
         .is_some_and(|v| !v.is_empty()));
-    if report.backend == rustango::sql::DialectKind::Postgres {
+    if report.backend == DialectKind::Postgres {
         assert!(report.pg_major.is_some_and(|m| m >= 15), "{report:?}");
     } else {
         assert_eq!(report.pg_major, None);
@@ -285,10 +286,15 @@ async fn probe_reports_rights(admin: &ServerAdmin, admin_url: Option<&str>) {
     assert!(!plain.can_create_user, "{plain:?}");
     assert!(!plain.can_provision());
 
-    let wrong = ServerAdmin::probe_url(&as_user(url, a.as_str(), &secrets::password("wrong")), T)
+    let wrong = as_user(url, a.as_str(), &secrets::password("wrong"));
+    // The scheme is read in any case.
+    let (scheme, rest) = wrong.split_once("://").unwrap();
+    let wrong = format!("{}://{rest}", scheme.to_uppercase());
+    let wrong = ServerAdmin::probe_url(&wrong, T)
         .await
         .expect("a refused login is a report");
     assert!(!wrong.can_login, "{wrong:?}");
+    assert_eq!(wrong.backend, plain.backend);
     clean(admin, &[&a]).await;
 }
 
@@ -306,7 +312,7 @@ async fn failed_grant_rolls_back(
         .await
         .expect("admin pool");
     // The emitters are crate-private: the limited admin is plain DDL here.
-    let sql = if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+    let sql = if pool.dialect().kind() == DialectKind::Postgres {
         format!(
             "CREATE ROLE \"{lim}\" LOGIN PASSWORD '{}'",
             secrets::password("rb-pass")
@@ -317,12 +323,12 @@ async fn failed_grant_rolls_back(
             secrets::password("rb-pass")
         )
     };
-    rustango::sql::raw_execute_pool(&sql, vec![], &pool)
+    sql::raw_execute_pool(&sql, vec![], &pool)
         .await
         .expect("limited admin");
     for stmt in limit {
         let stmt = stmt.replace("{u}", lim.as_str());
-        rustango::sql::raw_execute_pool(&stmt, vec![], &pool)
+        sql::raw_execute_pool(&stmt, vec![], &pool)
             .await
             .expect("limit the admin");
     }
@@ -358,9 +364,10 @@ async fn failed_grant_rolls_back(
 #[cfg(feature = "postgres")]
 mod postgres {
     use super::*;
+    use std::env;
 
     async fn admin() -> Option<(ServerAdmin, String)> {
-        let url = std::env::var("DATABASE_URL").ok()?;
+        let url = env::var("DATABASE_URL").ok()?;
         let admin = ServerAdmin::connect(&url, T).await.expect("admin connects");
         Some((admin, url))
     }
@@ -384,7 +391,7 @@ mod postgres {
     /// `standard_conforming_strings = off` makes `\` an escape in `'…'`.
     #[tokio::test]
     async fn password_with_quotes_and_backslashes() {
-        let Ok(url) = std::env::var("DATABASE_URL") else {
+        let Ok(url) = env::var("DATABASE_URL") else {
             return;
         };
         let url = with_query(&url, "options=-c%20standard_conforming_strings%3Doff");
@@ -425,9 +432,10 @@ mod postgres {
 #[cfg(feature = "mysql")]
 mod mysql {
     use super::*;
+    use std::env;
 
     async fn admin() -> Option<(ServerAdmin, String)> {
-        let url = std::env::var("MYSQL_TEST_URL").ok()?;
+        let url = env::var("MYSQL_TEST_URL").ok()?;
         let admin = ServerAdmin::connect(&url, T).await.expect("admin connects");
         Some((admin, url))
     }
@@ -459,10 +467,10 @@ mod mysql {
         async fn set(url: &str) -> Self {
             let pool = Pool::connect(url).await.expect("connect");
             let saved: Vec<(String,)> =
-                rustango::sql::raw_query_pool("SELECT @@GLOBAL.sql_mode", vec![], &pool)
+                sql::raw_query_pool("SELECT @@GLOBAL.sql_mode", vec![], &pool)
                     .await
                     .expect("read sql_mode");
-            rustango::sql::raw_execute_pool(
+            sql::raw_execute_pool(
                 "SET GLOBAL sql_mode = CONCAT(@@GLOBAL.sql_mode, ',NO_BACKSLASH_ESCAPES')",
                 vec![],
                 &pool,
@@ -488,13 +496,9 @@ mod mysql {
                     .unwrap();
                 rt.block_on(async {
                     let pool = Pool::connect(&url).await.unwrap();
-                    rustango::sql::raw_execute_pool(
-                        "SET GLOBAL sql_mode = ?",
-                        vec![saved.into()],
-                        &pool,
-                    )
-                    .await
-                    .unwrap();
+                    sql::raw_execute_pool("SET GLOBAL sql_mode = ?", vec![saved.into()], &pool)
+                        .await
+                        .unwrap();
                     pool.close().await;
                 });
             })
@@ -507,7 +511,7 @@ mod mysql {
 
     #[tokio::test]
     async fn password_with_quotes_and_backslashes() {
-        let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
+        let Ok(url) = env::var("MYSQL_TEST_URL") else {
             return;
         };
         let _mode = NoBackslashEscapes::set(&url).await;
@@ -556,6 +560,7 @@ mod mysql {
 #[cfg(feature = "sqlite")]
 mod sqlite {
     use super::*;
+    use std::fs;
 
     fn admin() -> (ServerAdmin, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -594,7 +599,7 @@ mod sqlite {
     async fn odd_directory_name() {
         let dir = tempfile::tempdir().expect("temp dir");
         let odd = dir.path().join("a?b#c%20d");
-        std::fs::create_dir(&odd).unwrap();
+        fs::create_dir(&odd).unwrap();
         let a = ServerAdmin::sqlite_dir(&odd);
         let db = name("odd");
         let created = a
@@ -602,11 +607,11 @@ mod sqlite {
             .await
             .expect("create");
         let pool = Pool::connect(created.url()).await.expect("open");
-        rustango::sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", vec![], &pool)
+        sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", vec![], &pool)
             .await
             .unwrap();
         pool.close().await;
-        let files: Vec<_> = std::fs::read_dir(&odd)
+        let files: Vec<_> = fs::read_dir(&odd)
             .unwrap()
             .flatten()
             .map(|e| e.file_name())
@@ -619,7 +624,7 @@ mod sqlite {
             .await
             .expect("drop");
         assert!(
-            std::fs::read_dir(dir.path()).unwrap().count() == 1,
+            fs::read_dir(dir.path()).unwrap().count() == 1,
             "stray file next to the dir"
         );
     }
@@ -635,13 +640,13 @@ mod sqlite {
             .expect("create");
         // Held open, so the `-wal` and `-shm` files exist at drop time.
         let pool = Pool::connect(created.url()).await.expect("open");
-        rustango::sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", vec![], &pool)
+        sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", vec![], &pool)
             .await
             .unwrap();
         a.drop_tenant_database(&db, &login_for(&db))
             .await
             .expect("drop");
-        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
+        let left: Vec<_> = fs::read_dir(dir.path()).unwrap().flatten().collect();
         pool.close().await;
         assert!(left.is_empty(), "{left:?}");
     }

@@ -4,6 +4,7 @@
 //! (text, i18n, urls) can register filters without naming `templates`.
 
 use std::collections::HashMap;
+use std::{fmt, io};
 
 use serde_json::Value;
 use tera::value::Key;
@@ -15,13 +16,13 @@ pub struct Error(String);
 
 impl Error {
     /// An error with this message (Tera 1's `tera::Error::msg`).
-    pub fn msg(m: impl std::fmt::Display) -> Self {
+    pub fn msg(m: impl fmt::Display) -> Self {
         Self(m.to_string())
     }
 }
 
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
@@ -114,7 +115,7 @@ pub(crate) fn context_of(map: &serde_json::Map<String, Value>) -> tera::Context 
 
 /// [`tera::escape_html`], byte for byte, but the text between two marks is
 /// written at once and not one byte at a time.
-pub(crate) fn escape_html(text: &str, out: &mut dyn std::io::Write) -> std::io::Result<()> {
+pub(crate) fn escape_html(text: &str, out: &mut dyn io::Write) -> io::Result<()> {
     let bytes = text.as_bytes();
     let mut done = 0;
     for (at, b) in bytes.iter().enumerate() {

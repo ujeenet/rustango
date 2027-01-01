@@ -1,6 +1,14 @@
 //! `check --deploy` and `check --settings`.
 
 use super::*;
+#[cfg(feature = "cache")]
+use crate::auth::account_lockout;
+#[cfg(feature = "config")]
+use crate::config::{ConfigError, Settings};
+use crate::env;
+use crate::env::DbDriver;
+#[cfg(feature = "manage")]
+use crate::server::shutdown::ServeOptions;
 
 /// Snapshot of the env vars `manage check --deploy` cares about.
 /// Lifted out so the audit logic is pure (testable without
@@ -16,6 +24,9 @@ pub(crate) struct DeployAuditEnv {
     pub database_style_conflict: Option<String>,
     pub apex_domain: ApexDomain,
     pub bind: Option<String>,
+    /// What is wrong with the secret of the tenants' database logins; only in
+    /// a tenancy project.
+    pub role_secret_problem: Option<String>,
     /// An admin was built without session auth.
     pub ungated_admin: bool,
     /// `RUSTANGO_DISCLOSE_ERRORS` is on: 5xx bodies carry driver errors and SQL.
@@ -35,7 +46,7 @@ pub(crate) enum ApexDomain {
 }
 
 pub(super) fn deploy_audit_env(tenancy: bool) -> DeployAuditEnv {
-    let (database_url, database_style_conflict) = match crate::env::resolve_database() {
+    let (database_url, database_style_conflict) = match env::resolve_database() {
         Ok(r) => (Ok(r.url), r.warning),
         Err(e) => (Err(e.to_string()), None),
     };
@@ -55,10 +66,17 @@ pub(super) fn deploy_audit_env(tenancy: bool) -> DeployAuditEnv {
             let _ = tenancy;
             ApexDomain::SingleTenant
         },
-        bind: std::env::var("RUSTANGO_BIND").ok(),
+        bind: env::bind_from_env(),
+        #[cfg(feature = "tenancy")]
+        role_secret_problem: tenancy
+            .then(crate::tenancy::logins::LoginDeriver::prod_problem)
+            .flatten()
+            .map(|e| e.to_string()),
+        #[cfg(not(feature = "tenancy"))]
+        role_secret_problem: None,
         disclose_errors: crate::error::body::disclose_server_errors(),
         template_debug: std::env::var("RUSTANGO_TEMPLATE_DEBUG")
-            .is_ok_and(|raw| crate::env::parse_flag(&raw) == Some(true)),
+            .is_ok_and(|raw| env::parse_flag(&raw) == Some(true)),
         #[cfg(feature = "admin")]
         ungated_admin: crate::admin::ungated_admin_built(),
         #[cfg(not(feature = "admin"))]
@@ -127,7 +145,7 @@ pub(crate) fn run_deploy_audit(env: &DeployAuditEnv, out: &mut DeployAuditFindin
     }
     // RUSTANGO_ENV — production should be explicitly tagged.
     match env.rustango_env.as_deref() {
-        Some(tier) if crate::env::is_prod_tier(tier) => {
+        Some(tier) if env::is_prod_tier(tier) => {
             out.info
                 .push("RUSTANGO_ENV is set to a production value".into());
         }
@@ -218,10 +236,31 @@ pub(crate) fn run_deploy_audit(env: &DeployAuditEnv, out: &mut DeployAuditFindin
             .push("RUSTANGO_APEX_DOMAIN set to a non-localhost value".into()),
     }
 
+    // The address the server resolved, whichever place it came from.
+    if let (ApexDomain::Tenancy(_), Ok(url)) = (&env.apex_domain, &env.database_url) {
+        let scheme = url.split(':').next().unwrap_or_default();
+        let driver = DbDriver::parse(scheme).ok();
+        let prod = env::is_prod_tier(env.rustango_env.as_deref().unwrap_or_default());
+        if let Some(d) = driver.filter(|d| prod && *d != DbDriver::Postgres) {
+            out.warnings.push(format!(
+                "the registry database is `{}` in a tenancy project: a schema per tenant needs \
+                 Postgres (it relies on `SET search_path`), so every tenant here needs a \
+                 database of its own",
+                d.scheme()
+            ));
+        }
+        // Off by `TenantPoolsConfig::schema_tenant_roles`, which is code: a warning.
+        if let Some(problem) = &env.role_secret_problem {
+            if prod && driver == Some(DbDriver::Postgres) {
+                out.warnings.push(problem.clone());
+            }
+        }
+    }
+
     // RUSTANGO_BIND — warn if loopback-only. Common typo in dev
     // configs that get promoted to prod without rebinding.
     match env.bind.as_deref() {
-        Some(b) if b.starts_with("127.0.0.1") => {
+        Some(b) if is_loopback(b) => {
             out.warnings.push(format!(
                 "RUSTANGO_BIND={b} only listens on loopback — production usually wants \
                  `0.0.0.0:<port>` to accept external traffic"
@@ -229,6 +268,16 @@ pub(crate) fn run_deploy_audit(env: &DeployAuditEnv, out: &mut DeployAuditFindin
         }
         Some(_) | None => {} // either explicit non-loopback or framework default (0.0.0.0)
     }
+}
+
+/// Whether a listen address takes connections from this machine only.
+fn is_loopback(bind: &str) -> bool {
+    let bind = bind.trim();
+    if let Ok(at) = bind.parse::<std::net::SocketAddr>() {
+        return at.ip().is_loopback();
+    }
+    let host = bind.rsplit_once(':').map_or(bind, |(h, _)| h);
+    host.eq_ignore_ascii_case("localhost")
 }
 
 /// Login security state that each replica keeps to itself.
@@ -239,10 +288,12 @@ pub(crate) fn login_store_audit(
 ) {
     if lockout.stores_nothing() {
         out.warnings
-            .push(crate::auth::account_lockout::NULL_STORE_WARNING.into());
+            .push(account_lockout::NULL_STORE_WARNING.into());
+    } else if lockout.lock_duration().is_zero() {
+        out.warnings
+            .push(account_lockout::ZERO_DURATION_WARNING.into());
     } else if lockout.is_process_local() {
-        out.info
-            .push(crate::auth::account_lockout::CHECK_DEPLOY_NOTE.into());
+        out.info.push(account_lockout::CHECK_DEPLOY_NOTE.into());
     }
     #[cfg(feature = "admin")]
     out.info
@@ -254,18 +305,62 @@ pub(crate) fn login_store_audit(
 /// the prod tier. Pure function over the loaded settings + resolved
 /// tier, no env-var poking.
 ///
+/// `pool` is the one the server would use, for [`serve_audit`].
+///
 /// A missing `config/default.toml` warns on the prod tier only (the
 /// project might not use the layered loader at all). Bad TOML
 /// shape surfaces as a warning so the operator notices but the
 /// rest of the audit still runs.
 #[cfg(feature = "config")]
-pub(super) fn run_settings_audit(out: &mut DeployAuditFindings) {
-    use crate::config::Settings;
-
+pub(super) fn run_settings_audit(pool: &crate::sql::Pool, out: &mut DeployAuditFindings) {
     let env_tier = Settings::current_env_tier();
     out.info
         .push(format!("config tier resolved to `{env_tier}`"));
-    settings_audit_loaded(&env_tier, Settings::load_from_env(), out);
+    let loaded = crate::config::in_use();
+    if let Ok(s) = &loaded {
+        backend_audit(s.database.backend.as_deref(), pool.dialect().name(), out);
+    }
+    // Without a usable file the server still reads the environment.
+    #[cfg(feature = "manage")]
+    {
+        let server = loaded.as_ref().map(|s| s.server.clone());
+        let options = ServeOptions::from_settings(&server.unwrap_or_default());
+        serve_audit(options, pool, out);
+    }
+    #[cfg(not(feature = "manage"))]
+    let _ = pool;
+    settings_audit_loaded(&env_tier, loaded, out);
+}
+
+/// `[database] backend` says which database this deploy expects; `used` is
+/// the one the address names.
+#[cfg(feature = "config")]
+pub(super) fn backend_audit(expected: Option<&str>, used: &str, out: &mut DeployAuditFindings) {
+    let Some(name) = expected else { return };
+    match DbDriver::parse(name) {
+        Ok(d) if d.scheme() == used => {}
+        Ok(d) => out.errors.push(format!(
+            "[database] backend = `{}` but the database address is for `{used}`: correct one of them",
+            d.scheme()
+        )),
+        Err(e) => out.errors.push(format!("[database] backend: {e}")),
+    }
+}
+
+/// What a start would refuse or warn about in the serve loop's options, on
+/// any tier. The cores are this machine's.
+#[cfg(feature = "manage")]
+pub(super) fn serve_audit(
+    options: std::io::Result<ServeOptions>,
+    pool: &crate::sql::Pool,
+    out: &mut DeployAuditFindings,
+) {
+    match options {
+        Ok(options) => out
+            .warnings
+            .extend(crate::server::pool_fit::small_pool(options, pool)),
+        Err(e) => out.errors.push(e.to_string()),
+    }
 }
 
 /// `check --settings`: where each setting comes from, values of secrets hidden.
@@ -277,7 +372,7 @@ pub(super) fn check_settings_cmd<W: Write>(args: &[String], w: &mut W) -> Result
     }
     #[cfg(feature = "config")]
     {
-        let tier = crate::config::Settings::current_env_tier();
+        let tier = Settings::current_env_tier();
         let loaded = crate::config::report(Path::new("config"), &tier);
         write_settings_report(w, &tier, loaded, &|n| std::env::var(n).ok())
     }
@@ -295,10 +390,10 @@ pub(super) fn check_settings_cmd<W: Write>(args: &[String], w: &mut W) -> Result
 pub(super) fn write_settings_report<W: Write>(
     w: &mut W,
     tier: &str,
-    loaded: Result<crate::config::Loaded, crate::config::ConfigError>,
+    loaded: Result<crate::config::Loaded, ConfigError>,
     get: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(), MigrateError> {
-    use crate::config::registry::{Reader, KEYS};
+    use crate::config::registry::{Reader, DATABASE_PARTS, KEYS};
     use crate::env::SettingSource;
 
     let loaded = match loaded {
@@ -322,20 +417,22 @@ pub(super) fn write_settings_report<W: Write>(
             .max_by_key(|s| matches!(s, SettingSource::Override(_)))
             .unwrap_or(SettingSource::Default)
     };
+    let file = loaded
+        .as_ref()
+        .map(|l| crate::env::FileDatabase::from(&l.settings.database))
+        .unwrap_or_default();
+    // The database in use, whichever style names it.
+    let database = env::resolve_database_from(get, &file).map(|r| r.source);
+    let env_names_database = matches!(database, Ok(SettingSource::Env(_)));
     for key in KEYS {
         let mut missing = None;
         let source = if key.path == "database.url" {
-            let file = loaded
-                .as_ref()
-                .map(|l| crate::env::FileDatabase::from(&l.settings.database))
-                .unwrap_or_default();
-            // The database in use, whichever style names it.
-            match crate::env::resolve_database_from(get, &file).map(|r| r.source) {
+            match &database {
                 Ok(src @ SettingSource::File(_)) => match file_source(key.path) {
-                    SettingSource::Default => src,
+                    SettingSource::Default => src.clone(),
                     file => file,
                 },
-                Ok(src) => src,
+                Ok(src) => src.clone(),
                 Err(e) => {
                     let kind = match e {
                         crate::env::EnvError::MissingRequired { .. } => "MISSING (required)",
@@ -366,7 +463,11 @@ pub(super) fn write_settings_report<W: Write>(
         };
         let note = match (key.reader, set) {
             (_, false) if missing.is_some() => format!("  {}", missing.unwrap_or_default()),
+            (_, true) if DATABASE_PARTS.contains(&key.path) && env_names_database => {
+                "  (not used: the environment names the database)".to_owned()
+            }
             (Reader::App(by), true) => format!("  (read only by {by})"),
+            (Reader::TenancyOrApp(by), true) => format!("  (read by tenancy apps and {by})"),
             (Reader::Tenancy, true) => "  (tenancy apps only)".to_owned(),
             _ => String::new(),
         };
@@ -396,13 +497,19 @@ pub(super) fn toml_text(v: &toml::Value) -> String {
 #[cfg(feature = "config")]
 pub(super) fn settings_audit_loaded(
     env_tier: &str,
-    loaded: Result<crate::config::Settings, crate::config::ConfigError>,
+    loaded: Result<Settings, ConfigError>,
     out: &mut DeployAuditFindings,
 ) {
     let settings = match loaded {
-        Ok(s) => s,
+        Ok(mut s) => {
+            // It beats the file, and the environment pass checked it.
+            if env::bind_from_env().is_some() {
+                s.server.bind = None;
+            }
+            s
+        }
         Err(e) if e.is_missing_config() => {
-            if crate::env::is_prod_tier(env_tier) {
+            if env::is_prod_tier(env_tier) {
                 out.warnings.push(
                     "config/default.toml is missing in prod tier — no [security] settings \
                      (allowed_hosts, headers, SSL redirect) are applied"
@@ -434,12 +541,8 @@ pub(super) fn settings_audit_loaded(
 /// [`run_settings_audit`].
 #[cfg(feature = "config")]
 #[doc(hidden)]
-pub fn settings_audit_check(
-    env_tier: &str,
-    settings: &crate::config::Settings,
-    out: &mut DeployAuditFindings,
-) {
-    let in_prod = crate::env::is_prod_tier(env_tier);
+pub fn settings_audit_check(env_tier: &str, settings: &Settings, out: &mut DeployAuditFindings) {
+    let in_prod = env::is_prod_tier(env_tier);
     if !in_prod {
         // Non-prod tiers don't need the dev-default-leak audit.
         return;
@@ -611,40 +714,28 @@ pub fn settings_audit_check(
         );
     }
 
-    // Unset means console too: reset and magic-link URLs land in stdout.
-    if matches!(settings.mail.backend.as_deref(), None | Some("console")) {
-        out.warnings.push(
-            "[mail] backend unset or `console` in prod tier — mail bodies, including reset \
+    match settings.mail.backend.as_deref() {
+        // As `Cli` and `email::from_settings` treat it on this tier.
+        None => out.warnings.push(
+            "[mail] backend unset in prod tier — `Cli` builds no mailer and \
+             `email::from_settings` refuses, so no mail is sent. Set `smtp` (or `null`)."
+                .into(),
+        ),
+        Some("console") => out.warnings.push(
+            "[mail] backend = `console` in prod tier — mail bodies, including reset \
              and magic-link URLs, are printed to stdout. Set `smtp` (or `null`)."
                 .into(),
-        );
+        ),
+        Some(_) => {}
     }
 
     // [server] bind on loopback in prod. The env-var path catches
     // RUSTANGO_BIND; this catches the TOML case that bypasses it.
     if let Some(bind) = settings.server.bind.as_deref() {
-        if bind.starts_with("127.0.0.1") || bind.starts_with("localhost") {
+        if is_loopback(bind) {
             out.warnings.push(format!(
                 "[server] bind = `{bind}` in prod tier — only listens on loopback. \
                  Production usually wants `0.0.0.0:<port>` to accept external traffic."
-            ));
-        }
-    }
-
-    // Backend × tenancy alignment check. Schema-mode
-    // tenancy uses `SET search_path` which only Postgres supports.
-    // Flag config files that pair a non-PG backend with tenancy.
-    if let Some(backend) = settings.database.resolved_backend() {
-        let tenancy_on = crate::config::Settings::detected_features()
-            .iter()
-            .any(|f| *f == "tenancy");
-        if tenancy_on && backend != "postgres" {
-            out.warnings.push(format!(
-                "[database] backend = `{backend}` with `tenancy` feature on — \
-                 schema-mode multi-tenancy is Postgres-only by language semantics \
-                 (it relies on `SET search_path`). Either switch to a Postgres URL \
-                 in prod, or use database-mode tenants (`TenantPools<DB>`) for the \
-                 one-database-per-tenant model that works on sqlite/mysql."
             ));
         }
     }
@@ -680,10 +771,7 @@ pub fn settings_audit_check(
     // [mcp] deploy audit — only when the MCP server is compiled in.
     // The agent-token HMAC key (RUSTANGO_SESSION_SECRET) is already audited in
     // the env pass; here we flag MCP-specific config that affects access.
-    if crate::config::Settings::detected_features()
-        .iter()
-        .any(|f| *f == "mcp")
-    {
+    if Settings::detected_features().iter().any(|f| *f == "mcp") {
         if settings.mcp.allowed_origins.is_empty() {
             out.info.push(
                 "[mcp] allowed_origins = [] in prod tier — the MCP endpoint is same-origin only. \

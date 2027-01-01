@@ -12,7 +12,12 @@ mod browser_form;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+#[cfg(feature = "totp")]
+use rustango::admin::totp_store;
+use rustango::auth::permissions;
+use rustango::auth::permissions::{Grantor, Role};
 use std::sync::Arc;
+use tokio::sync::Mutex;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -27,22 +32,20 @@ use rustango::tenancy::{
     SubdomainResolver, TenantPools,
 };
 use rustango::testkit::two_tenants::{Side, TwoTenants};
-use rustango::tri_dialect_test;
+use rustango::{admin, testkit, tri_dialect_test};
 use tower::ServiceExt;
 
 /// Router builds are counted process-wide; scenarios on other backends
 /// must not build one mid-count.
-static BUILDS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static BUILDS: Mutex<()> = Mutex::const_new(());
 
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
     #[cfg(feature = "totp")]
-    rustango::admin::totp_store::ensure_table(pool)
-        .await
-        .expect("totp table");
+    totp_store::ensure_table(pool).await.expect("totp table");
 }
 
 /// Unique per run: the shared tables keep earlier runs' rows.
@@ -103,9 +106,7 @@ async fn tenant_on<DB: TenantDb>(session: bool) -> Tenant {
         .expect("the arm's backend is configured");
     let db = tt.pool(Side::A).await.expect("tenant pool");
     #[cfg(feature = "totp")]
-    rustango::admin::totp_store::ensure_table(&db)
-        .await
-        .expect("totp table");
+    totp_store::ensure_table(&db).await.expect("totp table");
     let admin = wire(tt.pools().clone(), tt.registry_url(), session);
     Tenant {
         admin,
@@ -156,7 +157,7 @@ impl Tenant {
     }
 
     async fn user(&self, is_superuser: bool) -> User {
-        let mut user = rustango::testkit::user();
+        let mut user = testkit::user();
         user.username = unique("u");
         user.is_superuser = is_superuser;
         user.password_hash =
@@ -164,10 +165,10 @@ impl Tenant {
         user.insert(&self.db).await.expect("seed user");
         if !is_superuser {
             // The tenant admin lets a non-superuser in with this.
-            rustango::auth::permissions::set_user_perm(
-                rustango::auth::permissions::Grantor::System,
+            permissions::set_user_perm(
+                Grantor::System,
                 user.user_id().unwrap(),
-                rustango::auth::permissions::ACCESS_ADMIN_CODENAME,
+                permissions::ACCESS_ADMIN_CODENAME,
                 true,
                 &self.db,
             )
@@ -210,7 +211,8 @@ impl Tenant {
 
     /// An unmanaged role holding `codenames`, with `members`.
     async fn role(&self, codenames: &[&str], members: &[&User]) -> i64 {
-        use rustango::auth::permissions::{assign_role, grant_role_perm, Grantor, Role};
+        use rustango::auth::permissions::assign_role;
+        use rustango::auth::permissions::grant_role_perm;
         let mut row = Role {
             id: rustango::sql::Auto::default(),
             name: unique("r"),
@@ -234,7 +236,6 @@ impl Tenant {
     }
 
     async fn role_name(&self, id: i64) -> Option<String> {
-        use rustango::auth::permissions::Role;
         let rows = Role::objects()
             .filter("id", id)
             .fetch(&self.db)
@@ -278,15 +279,9 @@ impl Tenant {
 }
 
 async fn grant(db: &Pool, u: &User, codename: &str) {
-    rustango::auth::permissions::set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        u.user_id().unwrap(),
-        codename,
-        true,
-        db,
-    )
-    .await
-    .expect("grant");
+    permissions::set_user_perm(Grantor::System, u.user_id().unwrap(), codename, true, db)
+        .await
+        .expect("grant");
 }
 
 /// Every right a role delete needs, cascade included.
@@ -424,7 +419,7 @@ async fn managed_roles_are_superuser_only(pool: &Pool) {
     rights.push("rustango_roles.add");
     let mgr = env.holding(&rights).await;
     let boss = env.user(true).await;
-    let seeded = rustango::auth::permissions::create_role(&unique("m"), "", &env.db)
+    let seeded = permissions::create_role(&unique("m"), "", &env.db)
         .await
         .unwrap()
         .get();
@@ -474,12 +469,12 @@ async fn managed_roles_are_superuser_only(pool: &Pool) {
 async fn requests_do_not_rebuild_the_router(pool: &Pool) {
     let _guard = BUILDS.lock().await;
     let env = tenant(pool, false).await;
-    let before = rustango::admin::__router_builds();
+    let before = admin::__router_builds();
     for uri in ["/__admin/", "/__admin/rustango_users", "/__admin/__audit"] {
         let (status, body, _) = env.send("GET", uri, String::new(), "").await;
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
     }
-    assert_eq!(rustango::admin::__router_builds(), before);
+    assert_eq!(admin::__router_builds(), before);
 }
 
 /// A superuser's access does not carry over to a user with no perms on

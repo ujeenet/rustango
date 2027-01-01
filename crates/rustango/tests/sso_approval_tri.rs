@@ -4,6 +4,8 @@
 
 #![cfg(all(feature = "sso", feature = "tenancy"))]
 
+use rustango::orm::audit;
+use rustango::testkit::matrix;
 use std::time::Duration;
 
 use rustango::auth::oauth2::NormalizedUser;
@@ -17,26 +19,26 @@ use rustango::auth::sso::policy::{
 };
 use rustango::auth::sso::signals::{self as sig, SignupRoles, SsoSignedUpContext};
 use rustango::auth::sso::{resolve_by_slug, LinkSource, SsoLink, SsoProvider};
-use rustango::auth::User;
+use rustango::auth::{permissions, User};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::member_auth::TenantAccounts;
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 use tokio::sync::mpsc;
 
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::drop_table;
     std::env::set_var("RUSTANGO_SECRET_KEY", "sso-approval-tri-key");
     drop_table(pool, "rustango_sso_links").await;
-    rustango::testkit::matrix::fresh_table::<SsoProvider>(pool).await;
+    matrix::fresh_table::<SsoProvider>(pool).await;
     rustango::auth::sso::link::ensure_table(pool)
         .await
         .expect("links table");
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
-    rustango::testkit::matrix::fresh_table::<SsoPendingSignup>(pool).await;
-    rustango::orm::audit::ensure_table(pool).await.unwrap();
-    rustango::auth::permissions::seed_reserved_codename(
+    matrix::fresh_table::<SsoPendingSignup>(pool).await;
+    audit::ensure_table(pool).await.unwrap();
+    permissions::seed_reserved_codename(
         pool,
         "rustango_sso_pending_signups",
         APPROVE_SIGNUP_CODENAME,
@@ -110,7 +112,7 @@ async fn user_with(pool: &Pool, email: &str) -> Option<User> {
 }
 
 async fn roles_of(pool: &Pool, id: i64) -> Vec<String> {
-    let mut names: Vec<String> = rustango::auth::permissions::user_roles(UserId::new(id), pool)
+    let mut names: Vec<String> = permissions::user_roles(UserId::new(id), pool)
         .await
         .unwrap()
         .into_iter()
@@ -122,21 +124,15 @@ async fn roles_of(pool: &Pool, id: i64) -> Vec<String> {
 
 /// A user who decides: a superuser, or one holding `perm` when given.
 async fn decider(pool: &Pool, name: &str, superuser: bool, perm: bool) -> User {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = name.into();
     u.is_superuser = superuser;
     u.insert(pool).await.unwrap();
     if perm {
         let id = UserId::new(*u.id.get().unwrap());
-        rustango::auth::permissions::set_user_perm(
-            Grantor::System,
-            id,
-            APPROVE_SIGNUP_CODENAME,
-            true,
-            pool,
-        )
-        .await
-        .unwrap();
+        permissions::set_user_perm(Grantor::System, id, APPROVE_SIGNUP_CODENAME, true, pool)
+            .await
+            .unwrap();
     }
     u
 }
@@ -144,7 +140,7 @@ async fn decider(pool: &Pool, name: &str, superuser: bool, perm: bool) -> User {
 /// A role named `Viewer-<t>`.
 async fn viewer(pool: &Pool, t: &str) -> String {
     let name = format!("Viewer-{t}");
-    rustango::auth::permissions::get_or_create_role(&name, "", pool)
+    permissions::get_or_create_role(&name, "", pool)
         .await
         .unwrap();
     name
@@ -328,13 +324,9 @@ async fn rejection_deletes_the_user_and_keeps_the_count(pool: &Pool) {
         .await
         .unwrap();
     assert!(links.is_empty(), "the link outlived the rejection");
-    let audit = rustango::orm::audit::fetch_for_entity(
-        pool,
-        "rustango_sso_pending_signups",
-        &uid.to_string(),
-    )
-    .await
-    .unwrap();
+    let audit = audit::fetch_for_entity(pool, "rustango_sso_pending_signups", &uid.to_string())
+        .await
+        .unwrap();
     assert_eq!(audit.len(), 1);
     assert_eq!(audit[0].changes["event"], "sso_signup_rejected");
     assert_eq!(audit[0].source, "operator:9");
@@ -452,7 +444,7 @@ tri_dialect_test!(
 #[tokio::test]
 async fn schema_mode_approval_stays_in_its_tenant() {
     use rustango::testkit::two_tenants::{Side, TwoTenants};
-    let _g = rustango::testkit::matrix::live_lock().lock().await;
+    let _g = matrix::live_lock().lock().await;
     let Some(tt) = TwoTenants::schema("sso_approval_schema")
         .await
         .expect("fixture")

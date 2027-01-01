@@ -163,6 +163,15 @@ pub enum QueryError {
         call: &'static str,
     },
 
+    /// An `order_by` across a relation after a `union`, `intersection` or
+    /// `difference`: the merged rows have no join to sort by.
+    #[error(
+        "`{model}`: order_by across a relation after a set operation; \
+         the merged rows sort only by the model's own columns"
+    )]
+    #[non_exhaustive]
+    RelatedOrderAfterSetOperation { model: &'static str },
+
     /// `update()`/`delete()` after `join`/`join_sub`/`join_lateral`: the
     /// statement cannot carry the join, so it is refused, not widened.
     #[error(
@@ -247,6 +256,15 @@ pub enum QueryError {
     #[error("`{name}` on `{model}` is a column or another output; name the group key differently")]
     #[non_exhaustive]
     GroupNameTaken { model: &'static str, name: String },
+
+    /// A queryset ordered by a column was turned into totals (`annotate`,
+    /// `aggregate`, `values().annotate`) whose rows do not hold it.
+    #[error(
+        "`{model}` was ordered by `{column}` before it was grouped, and the result rows have no \
+         `{column}`; group by it, order after `.annotate(...)`, or drop the order with `.unordered()`"
+    )]
+    #[non_exhaustive]
+    OrderNotInResult { model: &'static str, column: String },
 
     /// A grouped aggregate over a derived table (distinct, union, limit, ...)
     /// named a joined column the derived rows cannot carry.

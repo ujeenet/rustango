@@ -4,6 +4,8 @@
 #![cfg(feature = "email")]
 
 use rustango::email::{Attachment, ConsoleMailer, Email, FileMailer, InMemoryMailer, Mailer};
+use serde_json::json;
+use std::{env, fs, process};
 
 fn base_email() -> Email {
     Email::new()
@@ -94,15 +96,15 @@ async fn console_mailer_accepts_email_with_attachments() {
 
 #[tokio::test]
 async fn file_mailer_lists_attachments_in_eml_dump() {
-    let dir = std::env::temp_dir().join(format!("rustango-email-attach-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = env::temp_dir().join(format!("rustango-email-attach-{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
     let m = FileMailer::new(&dir);
     let e = base_email()
         .attach("data.csv", b"x,y\n1,2".to_vec(), Some("text/csv"))
         .attach("photo.png", vec![0x89, 0x50, 0x4E, 0x47], Some("image/png"));
     m.send(&e).await.unwrap();
     // Find the single .eml file just dropped.
-    let eml: Vec<_> = std::fs::read_dir(&dir)
+    let eml: Vec<_> = fs::read_dir(&dir)
         .unwrap()
         .filter_map(Result::ok)
         .filter(|d| {
@@ -113,12 +115,12 @@ async fn file_mailer_lists_attachments_in_eml_dump() {
         })
         .collect();
     assert_eq!(eml.len(), 1, ".eml file present");
-    let text = std::fs::read_to_string(eml[0].path()).unwrap();
+    let text = fs::read_to_string(eml[0].path()).unwrap();
     assert!(text.contains("attachment: data.csv"));
     assert!(text.contains("text/csv"));
     assert!(text.contains("attachment: photo.png"));
     assert!(text.contains("image/png"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ------------------------------------------------------------------ unattached round-trip preserved
@@ -128,17 +130,14 @@ async fn unattached_email_still_serializes_cleanly() {
     // Regression guard — pre-PR call sites that build an Email and
     // never call .attach should produce identical-looking dumps to
     // before this PR.
-    let dir = std::env::temp_dir().join(format!("rustango-email-noattach-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = env::temp_dir().join(format!("rustango-email-noattach-{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
     let m = FileMailer::new(&dir);
     m.send(&base_email()).await.unwrap();
-    let eml: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .filter_map(Result::ok)
-        .collect();
-    let text = std::fs::read_to_string(eml[0].path()).unwrap();
+    let eml: Vec<_> = fs::read_dir(&dir).unwrap().filter_map(Result::ok).collect();
+    let text = fs::read_to_string(eml[0].path()).unwrap();
     assert!(!text.contains("attachment:"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ------------------------------------------------------------------ serde
@@ -148,10 +147,7 @@ async fn unattached_email_still_serializes_cleanly() {
 fn attachment_writes_base64() {
     let e = base_email().attach("a.bin", vec![0u8, 1, 2, 255], None::<&str>);
     let v = serde_json::to_value(&e).unwrap();
-    assert_eq!(
-        v["attachments"][0]["content"],
-        serde_json::json!("AAEC/w==")
-    );
+    assert_eq!(v["attachments"][0]["content"], json!("AAEC/w=="));
     let back: Email = serde_json::from_value(v).unwrap();
     assert_eq!(back.attachments[0].content, vec![0u8, 1, 2, 255]);
 }
@@ -159,14 +155,11 @@ fn attachment_writes_base64() {
 /// Both forms read: base64, and the array that releases before 0.62.0 wrote.
 #[test]
 fn attachment_reads_an_array_or_base64() {
-    for content in [
-        serde_json::json!([0, 1, 2, 255]),
-        serde_json::json!("AAEC/w=="),
-    ] {
-        let v = serde_json::json!({ "filename": "a.bin", "content": content, "mimetype": null });
+    for content in [json!([0, 1, 2, 255]), json!("AAEC/w==")] {
+        let v = json!({ "filename": "a.bin", "content": content, "mimetype": null });
         let a: Attachment = serde_json::from_value(v).unwrap();
         assert_eq!(a.content, vec![0u8, 1, 2, 255]);
     }
-    let bad = serde_json::json!({ "filename": "a", "content": "!!", "mimetype": null });
+    let bad = json!({ "filename": "a", "content": "!!", "mimetype": null });
     assert!(serde_json::from_value::<Attachment>(bad).is_err());
 }

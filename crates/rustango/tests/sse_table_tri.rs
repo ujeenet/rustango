@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Notify;
+use tokio::time::Instant;
 
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::core::SqlValue;
@@ -55,10 +57,10 @@ async fn fill(pool: &Pool, n: usize, ago: u32) {
 
 /// Wait until the table holds `n` rows; the rows left after `secs`.
 async fn shrinks_to(pool: &Pool, n: i64, secs: u64) -> i64 {
-    let until = tokio::time::Instant::now() + Duration::from_secs(secs);
+    let until = Instant::now() + Duration::from_secs(secs);
     loop {
         let left = count(pool).await;
-        if left <= n || tokio::time::Instant::now() > until {
+        if left <= n || Instant::now() > until {
             return left;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -107,8 +109,8 @@ async fn a_late_commit_is_still_delivered<DB: TenantDb>(tt: &TwoTenants<DB>) {
     }
     let mut sub = reader.subscribe(1);
     settle().await;
-    let started = Arc::new(tokio::sync::Notify::new());
-    let release = Arc::new(tokio::sync::Notify::new());
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
     let block = {
         let (started, release) = (Arc::clone(&started), Arc::clone(&release));
         let (pool, early) = bus(tt, Side::A, "app", 1).await;

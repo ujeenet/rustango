@@ -34,7 +34,12 @@
 //! `brand_*` keys. A template that fails to render falls back to the
 //! built-in page.
 
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, IntoResponseParts, Response, ResponseParts};
+#[cfg(feature = "admin")]
+use axum::Router;
+use std::convert::Infallible;
+use std::fmt;
 
 /// A message for the user on an error response, for the error page to
 /// show. On a 5xx it is shown only when error disclosure is on.
@@ -53,7 +58,7 @@ impl Message {
 }
 
 impl IntoResponseParts for Message {
-    type Error = std::convert::Infallible;
+    type Error = Infallible;
 
     fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Self::Error> {
         res.extensions_mut().insert(self);
@@ -76,14 +81,14 @@ impl IntoResponse for Message {
     feature = "template_views",
     feature = "tenancy",
     feature = "admin-sso",
-    feature = "csrf"
+    feature = "csrf",
+    feature = "_http_layers"
 ))]
 pub(crate) const MAX_MESSAGE_BYTES: usize = 2048;
 
 /// Drop the old body's length, encoding, validators and range, for a
 /// layer that swaps the body.
-pub(crate) fn strip_body_headers(headers: &mut axum::http::HeaderMap) {
-    use axum::http::header;
+pub(crate) fn strip_body_headers(headers: &mut HeaderMap) {
     for h in [
         header::CONTENT_LENGTH,
         header::CONTENT_ENCODING,
@@ -102,7 +107,7 @@ pub(crate) fn strip_body_headers(headers: &mut axum::http::HeaderMap) {
 pub struct KeepBody;
 
 impl IntoResponseParts for KeepBody {
-    type Error = std::convert::Infallible;
+    type Error = Infallible;
 
     fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Self::Error> {
         res.extensions_mut().insert(self);
@@ -122,7 +127,7 @@ impl IntoResponseParts for KeepBody {
 pub(crate) fn with_page_words(mut res: Response) -> Response {
     let json = res
         .headers()
-        .get(axum::http::header::CONTENT_TYPE)
+        .get(header::CONTENT_TYPE)
         .is_some_and(|ct| ct.as_bytes().starts_with(b"application/json"));
     if !json || res.extensions().get::<Message>().is_some() {
         return res;
@@ -144,9 +149,7 @@ pub(crate) fn with_page_words(mut res: Response) -> Response {
 /// page (a form re-shown with its error) is rendered on purpose. Its JSON
 /// errors get [`with_page_words`].
 #[cfg(feature = "admin")]
-pub(crate) fn own_pages<S: Clone + Send + Sync + 'static>(
-    router: axum::Router<S>,
-) -> axum::Router<S> {
+pub(crate) fn own_pages<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Router<S> {
     router.layer(axum::middleware::map_response(
         |mut res: Response| async move {
             keep_own_page(&mut res);
@@ -161,7 +164,7 @@ pub(crate) fn keep_own_page(res: &mut Response) {
     let status = res.status();
     let html = res
         .headers()
-        .get(axum::http::header::CONTENT_TYPE)
+        .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| {
             ct.trim_start()
@@ -175,15 +178,15 @@ pub(crate) fn keep_own_page(res: &mut Response) {
 
 /// Whether the client takes an HTML page (`Accept: text/html`).
 #[cfg(any(feature = "admin", feature = "template_views"))]
-pub(crate) fn accepts_html(headers: &axum::http::HeaderMap) -> bool {
+pub(crate) fn accepts_html(headers: &HeaderMap) -> bool {
     accept_mentions(headers, "text/html")
 }
 
 /// Whether an `Accept` header holds `text`, in any case. Runs on every
 /// request, so it copies nothing.
 #[cfg(any(feature = "admin", feature = "template_views"))]
-pub(crate) fn accept_mentions(headers: &axum::http::HeaderMap, text: &str) -> bool {
-    headers.get_all(axum::http::header::ACCEPT).iter().any(|v| {
+pub(crate) fn accept_mentions(headers: &HeaderMap, text: &str) -> bool {
+    headers.get_all(header::ACCEPT).iter().any(|v| {
         v.as_bytes()
             .windows(text.len())
             .any(|w| w.eq_ignore_ascii_case(text.as_bytes()))
@@ -194,7 +197,7 @@ pub(crate) fn accept_mentions(headers: &axum::http::HeaderMap, text: &str) -> bo
 /// or a frame. Browsers say so in `Sec-Fetch-*`; without them (plain HTTP,
 /// old browsers) `Accept` has to do.
 #[cfg(any(feature = "admin", feature = "template_views"))]
-pub(crate) fn is_page_load(headers: &axum::http::HeaderMap) -> bool {
+pub(crate) fn is_page_load(headers: &HeaderMap) -> bool {
     let is = |name: &str, wanted: &[&str]| {
         headers.get(name).is_none_or(|v| {
             v.to_str()
@@ -213,7 +216,7 @@ pub(crate) fn is_page_load(headers: &axum::http::HeaderMap) -> bool {
 /// 5xx logs its cause and keeps it out of the body (unless disclosed).
 #[derive(Debug)]
 pub struct PageError {
-    status: axum::http::StatusCode,
+    status: StatusCode,
     message: String,
 }
 
@@ -221,7 +224,7 @@ impl PageError {
     /// `status` with a user-facing `message`. A 5xx goes through
     /// [`Self::server`], so its text is logged and withheld.
     #[must_use]
-    pub fn new(status: axum::http::StatusCode, message: impl Into<String>) -> Self {
+    pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
         let message = message.into();
         if status.is_server_error() {
             let mut e = Self::server(message);
@@ -233,9 +236,9 @@ impl PageError {
 
     /// A logged `500`; the body is the opaque server-error text.
     #[must_use]
-    pub fn server(cause: impl std::fmt::Display) -> Self {
+    pub fn server(cause: impl fmt::Display) -> Self {
         Self {
-            status: axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            status: StatusCode::INTERNAL_SERVER_ERROR,
             message: crate::error::body::server_error_body("errors::PageError", &cause),
         }
     }
@@ -243,24 +246,24 @@ impl PageError {
     /// `404` with a message.
     #[must_use]
     pub fn not_found(message: impl Into<String>) -> Self {
-        Self::new(axum::http::StatusCode::NOT_FOUND, message)
+        Self::new(StatusCode::NOT_FOUND, message)
     }
 
     /// `403` with a message.
     #[must_use]
     pub fn forbidden(message: impl Into<String>) -> Self {
-        Self::new(axum::http::StatusCode::FORBIDDEN, message)
+        Self::new(StatusCode::FORBIDDEN, message)
     }
 
     /// The status this error renders with.
     #[must_use]
-    pub fn status(&self) -> axum::http::StatusCode {
+    pub fn status(&self) -> StatusCode {
         self.status
     }
 }
 
-impl std::fmt::Display for PageError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for PageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
     }
 }
@@ -275,13 +278,13 @@ impl IntoResponse for PageError {
 
 /// Unknown paths, as a 404 for the layer to dress:
 /// `.fallback(rustango::http::error_pages::not_found)`.
-pub async fn not_found() -> axum::http::StatusCode {
-    axum::http::StatusCode::NOT_FOUND
+pub async fn not_found() -> StatusCode {
+    StatusCode::NOT_FOUND
 }
 
 /// Title, and the message when there is no better one, for a status.
 #[must_use]
-pub fn error_words(status: axum::http::StatusCode) -> (&'static str, &'static str) {
+pub fn error_words(status: StatusCode) -> (&'static str, &'static str) {
     match status.as_u16() {
         401 => (
             "Please sign in",

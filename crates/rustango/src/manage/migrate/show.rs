@@ -1,6 +1,8 @@
 //! `showurls` and `showmodels`.
 
 use super::*;
+use crate::http::urls::NamedRoute;
+use serde_json::{json, Value};
 
 /// `manage showurls [--format <plain|json>]` — print every named
 /// URL pattern registered via `register_url!`.
@@ -51,16 +53,15 @@ pub(super) fn showurls_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), M
         }
     }
 
-    let mut routes: Vec<&'static crate::http::urls::NamedRoute> =
-        inventory::iter::<crate::http::urls::NamedRoute>().collect();
+    let mut routes: Vec<&'static NamedRoute> = inventory::iter::<NamedRoute>().collect();
     routes.sort_by_key(|r| r.name);
 
     match format {
         "json" => {
-            let items: Vec<serde_json::Value> = routes
+            let items: Vec<Value> = routes
                 .iter()
                 .map(|r| {
-                    serde_json::json!({
+                    json!({
                         "name": r.name,
                         "pattern": r.pattern,
                     })
@@ -162,10 +163,10 @@ pub(super) fn showmodels_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(),
 
     match format {
         "json" => {
-            let items: Vec<serde_json::Value> = rows
+            let items: Vec<Value> = rows
                 .iter()
                 .map(|r| {
-                    serde_json::json!({
+                    json!({
                         "app": r.app,
                         "name": r.name,
                         "table": r.table,

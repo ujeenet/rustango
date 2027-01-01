@@ -13,6 +13,8 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::http::Extensions;
+use rustango::auth::passwords;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,10 +48,7 @@ async fn auth_keys_reach_the_gate_and_code_wins() {
             .with_global_limit(13)
             .with_global_window(Duration::from_secs(17))
     );
-    assert_eq!(
-        rustango::auth::passwords::hash_wait(),
-        Duration::from_millis(19)
-    );
+    assert_eq!(passwords::hash_wait(), Duration::from_millis(19));
     assert_eq!(
         account_lockout::shared().lock_duration(),
         Duration::from_secs(23)
@@ -77,18 +76,13 @@ async fn auth_keys_reach_the_gate_and_code_wins() {
         Lockout::new(Arc::new(rustango::cache::InMemoryCache::new()))
             .lockout_duration(Duration::from_secs(31))
     ));
-    assert!(rustango::auth::passwords::configure_hash_wait(
-        Duration::from_millis(37)
-    ));
+    assert!(passwords::configure_hash_wait(Duration::from_millis(37)));
     assert_eq!(login_throttle::shared().limits().ip_limit, 29);
     assert_eq!(
         account_lockout::shared().lock_duration(),
         Duration::from_secs(31)
     );
-    assert_eq!(
-        rustango::auth::passwords::hash_wait(),
-        Duration::from_millis(37)
-    );
+    assert_eq!(passwords::hash_wait(), Duration::from_millis(37));
 
     // Settings applied after code do not replace it.
     apply(|a| {
@@ -97,10 +91,7 @@ async fn auth_keys_reach_the_gate_and_code_wins() {
         a.lockout_duration_secs = Some(47);
     });
     assert_eq!(login_throttle::shared().limits().ip_limit, 29);
-    assert_eq!(
-        rustango::auth::passwords::hash_wait(),
-        Duration::from_millis(37)
-    );
+    assert_eq!(passwords::hash_wait(), Duration::from_millis(37));
     assert_eq!(
         account_lockout::shared().lock_duration(),
         Duration::from_secs(31)
@@ -110,7 +101,7 @@ async fn auth_keys_reach_the_gate_and_code_wins() {
 /// `[auth] argon2_*` set the cost of new hashes; code wins.
 #[test]
 fn argon2_keys_reach_the_hasher() {
-    use rustango::auth::passwords::{self, Argon2Params};
+    use rustango::auth::passwords::Argon2Params;
     // An invalid combination keeps the default.
     apply(|a| a.argon2_parallelism = Some(0));
     assert_eq!(passwords::argon2_params(), Argon2Params::DEFAULT);
@@ -133,8 +124,8 @@ fn argon2_keys_reach_the_hasher() {
     assert!(passwords::verify(&secrets::password("pw"), &h).unwrap());
 }
 
-fn ip_ext(ip: &str) -> axum::http::Extensions {
-    let mut ext = axum::http::Extensions::new();
+fn ip_ext(ip: &str) -> Extensions {
+    let mut ext = Extensions::new();
     let addr: std::net::SocketAddr = format!("{ip}:1").parse().unwrap();
     ext.insert(axum::extract::ConnectInfo(addr));
     ext

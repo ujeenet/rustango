@@ -11,7 +11,7 @@
 #![cfg(feature = "tenancy")]
 
 use rustango::core::Column as _;
-use rustango::sql::{sqlx, Auto, ExplainFormat, ExplainOptions};
+use rustango::sql::{sqlx, Auto, ExplainFormat, ExplainOptions, PgPool};
 
 #[derive(rustango::Model, Debug, Clone)]
 #[rustango(table = "_explain_demo")]
@@ -35,16 +35,16 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn fresh(pool: &rustango::sql::PgPool) {
+async fn fresh(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "_explain_demo" CASCADE"#)
         .execute(pool)
         .await
@@ -78,7 +78,7 @@ async fn explain_returns_plan_lines() {
 
     let plan = Demo::objects()
         .where_(Demo::label.eq("alpha"))
-        .explain_on(rustango::sql::ExplainOptions::default(), &pool)
+        .explain_on(ExplainOptions::default(), &pool)
         .await
         .unwrap();
 

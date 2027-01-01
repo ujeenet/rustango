@@ -11,10 +11,13 @@
 //! DDL via `apply_all` so re-runs are idempotent. Tests share the
 //! one table so they're serialized via a tokio mutex.
 
+use rustango::core::ModelEntry;
+use rustango::migrate::ddl::create_constraints_sql;
+use rustango::testkit::sql;
 use std::sync::OnceLock;
 
-use rustango::orm::contenttypes::{self, ContentType};
-use rustango::sql::{sqlx, Auto};
+use rustango::orm::contenttypes::{self, ContentType, GenericForeignKey};
+use rustango::sql::{sqlx, Auto, PgPool};
 use rustango::Model;
 use tokio::sync::Mutex;
 
@@ -132,9 +135,9 @@ fn ct_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn fresh_pool() -> Option<rustango::sql::PgPool> {
+async fn fresh_pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    let pool = rustango::sql::PgPool::connect(&url)
+    let pool = PgPool::connect(&url)
         .await
         .expect("connect to DATABASE_URL failed");
     // Reset the tables involved in these tests so re-runs are clean.
@@ -148,9 +151,7 @@ async fn fresh_pool() -> Option<rustango::sql::PgPool> {
         "ct_live_activity",
     ] {
         let drop_sql = format!(r#"DROP TABLE IF EXISTS "{tbl}" CASCADE"#);
-        let _ = rustango::testkit::sql::query(&drop_sql)
-            .execute(&pool)
-            .await;
+        let _ = sql::query(&drop_sql).execute(&pool).await;
     }
     // CREATE TABLE for every registered model. We do this
     // manually rather than via `apply_all` because apply_all also
@@ -158,9 +159,9 @@ async fn fresh_pool() -> Option<rustango::sql::PgPool> {
     // needs a UNIQUE INDEX on `ct_live_pair (left_id, right_id)` to
     // exist *before* the FK can be added (PG rule).
     use rustango::core::Model as _;
-    use rustango::migrate::ddl::{create_constraints_sql, create_table_sql};
-    for entry in rustango::core::inventory::iter::<rustango::core::ModelEntry> {
-        let _ = rustango::testkit::sql::query(&create_table_sql(entry.schema))
+    use rustango::migrate::ddl::create_table_sql;
+    for entry in rustango::core::inventory::iter::<ModelEntry> {
+        let _ = sql::query(&create_table_sql(entry.schema))
             .execute(&pool)
             .await;
     }
@@ -173,9 +174,9 @@ async fn fresh_pool() -> Option<rustango::sql::PgPool> {
     .await;
     // Emit ALTER TABLE FK constraints (single-col + composite).
     // Best-effort; some FKs may already exist from earlier runs.
-    for entry in rustango::core::inventory::iter::<rustango::core::ModelEntry> {
+    for entry in rustango::core::inventory::iter::<ModelEntry> {
         for stmt in create_constraints_sql(entry.schema) {
-            let _ = rustango::testkit::sql::query(&stmt).execute(&pool).await;
+            let _ = sql::query(&stmt).execute(&pool).await;
         }
     }
     let _ = AuditTarget::SCHEMA; // silence "unused import" if Model's only use is here
@@ -305,7 +306,6 @@ fn composite_fk_emits_alter_table_constraint_in_ddl() {
     // Confirm the DDL writer renders the composite FK as
     // `ALTER TABLE … ADD CONSTRAINT … FOREIGN KEY (a, b) REFERENCES t (x, y)`.
     use rustango::core::Model as _;
-    use rustango::migrate::ddl::create_constraints_sql;
     let stmts = create_constraints_sql(AuditTarget::SCHEMA);
     let composite = stmts
         .iter()
@@ -342,7 +342,6 @@ async fn ensure_seeded_skips_content_type_table_itself() {
 
 #[test]
 fn generic_foreign_key_constructs_and_compares() {
-    use rustango::orm::contenttypes::GenericForeignKey;
     let g = GenericForeignKey::new(7, 42);
     assert_eq!(g.content_type_id, 7);
     assert_eq!(g.object_pk, 42);
@@ -352,7 +351,6 @@ fn generic_foreign_key_constructs_and_compares() {
 
 #[tokio::test]
 async fn for_target_resolves_via_content_type() {
-    use rustango::orm::contenttypes::GenericForeignKey;
     let _g = ct_lock().lock().await;
     let Some(pool) = fresh_pool().await else {
         eprintln!("DATABASE_URL unset — skipping");
@@ -444,7 +442,6 @@ async fn prefetch_soft_short_circuits_on_empty_parent_list() {
 
 #[tokio::test]
 async fn prefetch_generic_hydrates_typed_targets() {
-    use rustango::orm::contenttypes::GenericForeignKey;
     let _g = ct_lock().lock().await;
     let Some(pool) = fresh_pool().await else {
         eprintln!("DATABASE_URL unset — skipping");

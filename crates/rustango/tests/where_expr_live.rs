@@ -18,7 +18,7 @@
 use std::sync::OnceLock;
 
 use rustango::core::{Column as _, Model as _, WhereExpr};
-use rustango::sql::{sqlx, SqlError};
+use rustango::sql::{sqlx, Auto, PgPool, SqlError};
 use rustango::Model;
 use tokio::sync::Mutex;
 
@@ -26,7 +26,7 @@ use tokio::sync::Mutex;
 #[rustango(table = "rustango_where_person")]
 pub struct Person {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 64)]
     pub name: String,
     pub age: i32,
@@ -38,9 +38,9 @@ fn lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn fresh_pool() -> Option<rustango::sql::PgPool> {
+async fn fresh_pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    let pool = rustango::sql::PgPool::connect(&url)
+    let pool = PgPool::connect(&url)
         .await
         .expect("connect to DATABASE_URL");
     sqlx::query("DROP TABLE IF EXISTS rustango_where_person")
@@ -67,7 +67,7 @@ async fn fresh_pool() -> Option<rustango::sql::PgPool> {
         ("dave", 50, false),
     ] {
         let mut p = Person {
-            id: rustango::sql::Auto::default(),
+            id: Auto::default(),
             name: name.into(),
             age,
             active,

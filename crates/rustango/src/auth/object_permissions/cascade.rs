@@ -2,6 +2,7 @@
 //! could not delete itself, nor set, through `SET NULL` / `SET DEFAULT`, rows
 //! it could not change.
 
+use crate::orm::audit::cascade;
 use axum::http::request::Parts;
 
 use super::{Hooks, Verdict};
@@ -13,7 +14,7 @@ pub(crate) use crate::orm::audit::cascade::Cascaded;
 /// The tables a hard delete of `model` rows may reach, with what it does
 /// there: a caller checks its own `perm()` on each before the delete.
 pub(crate) fn cascade_tables(model: &ModelSchema) -> Vec<(&'static str, Cascaded)> {
-    crate::orm::audit::cascade::cascade_tables(model.table)
+    cascade::cascade_tables(model.table)
 }
 
 /// The first table a hard delete of `rows` would reach that the request may
@@ -28,7 +29,7 @@ pub(crate) async fn cascade_refusal(
     rows: WhereExpr,
     denied: &[(&'static str, Cascaded)],
 ) -> Result<Option<(&'static str, Cascaded)>, ExecError> {
-    for (child, reached, how) in crate::orm::audit::cascade::cascaded_rows(tx, model, rows).await? {
+    for (child, reached, how) in cascade::cascaded_rows(tx, model, rows, true).await? {
         let total =
             crate::sql::count_rows_on(&mut *tx, &CountQuery::new(child, reached.clone())).await?;
         if total == 0 {

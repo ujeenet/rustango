@@ -8,9 +8,12 @@
 
 #![cfg(feature = "tenancy")]
 
-use rustango::sql::sqlx;
+use rustango::auth::passwords;
+use rustango::migrate;
+use rustango::sql::{sqlx, PgPool};
 use rustango::tenancy::manage::run_with_writer;
 use rustango::tenancy::{TenantPools, TenantPoolsConfig};
+use std::env;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
@@ -28,22 +31,18 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+async fn pool() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn fresh(pool: &rustango::sql::PgPool) {
-    rustango::migrate::drop_all(&pool.clone().into())
-        .await
-        .unwrap();
-    rustango::migrate::apply_all(&pool.clone().into())
-        .await
-        .unwrap();
+async fn fresh(pool: &PgPool) {
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
 }
 
 fn args(parts: &[&str]) -> Vec<String> {
@@ -58,9 +57,9 @@ async fn change_operator_password_round_trip() {
         return;
     };
     fresh(&pool).await;
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     let pools = TenantPools::new(pool.clone()).config(TenantPoolsConfig::default());
-    let dir = std::env::temp_dir();
+    let dir = env::temp_dir();
     let mut buf = Vec::new();
 
     // Create operator with --password
@@ -111,13 +110,11 @@ async fn change_operator_password_round_trip() {
             .unwrap();
     let stored_hash = stored.expect("operator row");
     assert!(
-        rustango::auth::passwords::verify(&secrets::password("new-secret-456"), &stored_hash)
-            .unwrap(),
+        passwords::verify(&secrets::password("new-secret-456"), &stored_hash).unwrap(),
         "new password failed to verify against updated hash"
     );
     assert!(
-        !rustango::auth::passwords::verify(&secrets::password("old-secret-123"), &stored_hash)
-            .unwrap(),
+        !passwords::verify(&secrets::password("old-secret-123"), &stored_hash).unwrap(),
         "old password still verifies — UPDATE didn't take"
     );
 
@@ -154,9 +151,9 @@ async fn create_operator_with_generate_emits_random_password() {
         return;
     };
     fresh(&pool).await;
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     let pools = TenantPools::new(pool.clone()).config(TenantPoolsConfig::default());
-    let dir = std::env::temp_dir();
+    let dir = env::temp_dir();
     let mut buf = Vec::new();
 
     run_with_writer(
@@ -193,7 +190,7 @@ async fn create_operator_with_generate_emits_random_password() {
             .unwrap();
     let stored_hash = stored.expect("operator row");
     assert!(
-        rustango::auth::passwords::verify(generated, &stored_hash).unwrap(),
+        passwords::verify(generated, &stored_hash).unwrap(),
         "printed password didn't verify against stored hash"
     );
 }
@@ -206,9 +203,9 @@ async fn generate_and_password_are_mutually_exclusive() {
         return;
     };
     fresh(&pool).await;
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     let pools = TenantPools::new(pool).config(TenantPoolsConfig::default());
-    let dir = std::env::temp_dir();
+    let dir = env::temp_dir();
     let mut buf = Vec::new();
 
     let err = run_with_writer(

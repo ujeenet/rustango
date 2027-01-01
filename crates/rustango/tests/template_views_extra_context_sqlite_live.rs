@@ -6,6 +6,7 @@
 
 #![cfg(all(feature = "template_views", feature = "sqlite"))]
 
+use axum::Extension;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -14,7 +15,7 @@ use http_body_util::BodyExt;
 use rustango::core::Model as _;
 use rustango::sql::{Auto, Pool};
 use rustango::templates::views::{ExtraContext, ListView};
-use rustango::Model;
+use rustango::{sql, Model};
 use tera::{Context, Tera};
 use tower::ServiceExt;
 
@@ -30,14 +31,14 @@ pub struct XcPost {
 
 async fn fresh_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TABLE xc_post (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)",
         Vec::new(),
         &pool,
     )
     .await
     .expect("create");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "INSERT INTO xc_post (id, title) VALUES (1, 'Hello'), (2, 'World')",
         Vec::new(),
         &pool,
@@ -105,7 +106,7 @@ async fn an_extension_supplies_what_the_layout_needs() {
     let app = ListView::for_model(XcPost::SCHEMA)
         .allow_anonymous()
         .router("/posts", tera_with_layout(), pool)
-        .layer(axum::Extension(ExtraContext(extra)));
+        .layer(Extension(ExtraContext(extra)));
 
     let resp = app
         .oneshot(
@@ -132,7 +133,7 @@ async fn the_view_wins_on_a_key_collision() {
     let app = ListView::for_model(XcPost::SCHEMA)
         .allow_anonymous()
         .router("/posts", tera_with_layout(), pool)
-        .layer(axum::Extension(ExtraContext(extra)));
+        .layer(Extension(ExtraContext(extra)));
 
     let html = body_of(
         app.oneshot(

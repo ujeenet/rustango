@@ -88,7 +88,7 @@ async fn where_not_between_pool_excludes_range() {
     let r = Post::objects()
         .filter(
             "views__not_between",
-            rustango::core::SqlValue::List(vec![20_i64.into(), 30_i64.into()]),
+            SqlValue::List(vec![20_i64.into(), 30_i64.into()]),
         )
         .fetch(&pool)
         .await

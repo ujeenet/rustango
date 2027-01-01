@@ -11,17 +11,20 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::response::IntoResponse;
+use rustango::auth::signed_cookie::SessionSecret;
+use rustango::orm::audit;
 use std::path::Path;
 
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use rustango::admin::access::ConsoleAccess;
 use rustango::admin::staff::{AdminRole, AdminRolePermission, AdminUserPermission, AdminUserRole};
-use rustango::admin::AdminUser;
-use rustango::sql::{Auto, FetcherPool as _, Pool};
-use rustango::{tri_dialect_test, Model};
+use rustango::admin::{AdminHtml, AdminPage, AdminUser, AdminViewCtx, Builder};
+use rustango::sql::{atomic, Auto, ExecError, FetcherPool as _, Pool};
+use rustango::{testkit, tri_dialect_test, Model};
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -97,42 +100,37 @@ rustango::register_admin_inline!(
 rustango::register_admin_view!(
     "ast_note",
     "report",
-    axum::http::Method::GET,
+    Method::GET,
     "Report",
     |_pool, _req| async move {
-        use axum::response::{Html, IntoResponse};
+        use axum::response::Html;
         Html("<p>ast report</p>").into_response()
     },
     perm = "report",
 );
 
 // Says which codenames the admin's own check grants the user.
-rustango::register_admin_view!(
-    "ast_note",
-    "holds",
-    axum::http::Method::GET,
-    "Holds",
-    |_pool, req: Request<Body>| async move {
-        use axum::response::IntoResponse;
-        use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
-        let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
-            return StatusCode::FORBIDDEN.into_response();
-        };
-        let held: Vec<String> = [
-            ("ast_note", "view"),
-            ("ast_note", "change"),
-            ("ast_note", "publish"),
-            ("ast_secret", "publish"),
-            ("rustango_admin_users", "view"),
-        ]
-        .iter()
-        .filter(|(t, c)| ctx.holds(t, c))
-        .map(|(t, c)| format!("{t}.{c}"))
-        .collect();
-        let body = AdminHtml::text(&format!("holds=[{}]", held.join(" ")));
-        ctx.render(AdminPage::new("Holds", body))
-    },
-);
+rustango::register_admin_view!("ast_note", "holds", Method::GET, "Holds", |_pool,
+                                                                           req: Request<
+    Body,
+>| async move {
+    let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let held: Vec<String> = [
+        ("ast_note", "view"),
+        ("ast_note", "change"),
+        ("ast_note", "publish"),
+        ("ast_secret", "publish"),
+        ("rustango_admin_users", "view"),
+    ]
+    .iter()
+    .filter(|(t, c)| ctx.holds(t, c))
+    .map(|(t, c)| format!("{t}.{c}"))
+    .collect();
+    let body = AdminHtml::text(&format!("holds=[{}]", held.join(" ")));
+    ctx.render(AdminPage::new("Holds", body))
+},);
 
 /// Served by its own pages alone.
 #[derive(Model, Debug, Clone)]
@@ -165,8 +163,6 @@ pub struct Pointer {
 }
 
 async fn own_page(_pool: Pool, req: Request<Body>) -> axum::response::Response {
-    use axum::response::IntoResponse;
-    use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
     let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
         return StatusCode::FORBIDDEN.into_response();
     };
@@ -179,26 +175,13 @@ async fn own_page(_pool: Pool, req: Request<Body>) -> axum::response::Response {
 }
 
 // Its pages take the generic paths, the detail's under another param name.
-rustango::register_admin_view!("ast_own", "", axum::http::Method::GET, "Own", own_page);
-rustango::register_admin_view!(
-    "ast_own",
-    "new",
-    axum::http::Method::GET,
-    "Add",
-    own_page,
-    perm = "add"
-);
-rustango::register_admin_view!(
-    "ast_own",
-    "{id}",
-    axum::http::Method::GET,
-    "Detail",
-    own_page
-);
+rustango::register_admin_view!("ast_own", "", Method::GET, "Own", own_page);
+rustango::register_admin_view!("ast_own", "new", Method::GET, "Add", own_page, perm = "add");
+rustango::register_admin_view!("ast_own", "{id}", Method::GET, "Detail", own_page);
 rustango::register_admin_view!(
     "ast_own",
     "{id}/run",
-    axum::http::Method::POST,
+    Method::POST,
     "Run",
     own_page,
     perm = "run"
@@ -207,15 +190,13 @@ rustango::register_admin_view!(
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
-    rustango::testkit::add_missing_columns::<AdminUser>(pool)
+    testkit::add_missing_columns::<AdminUser>(pool)
         .await
         .expect("admin user columns");
-    rustango::orm::audit::ensure_table(pool)
-        .await
-        .expect("audit table");
+    audit::ensure_table(pool).await.expect("audit table");
     #[cfg(feature = "totp")]
     rustango::admin::totp_store::ensure_table(pool)
         .await
@@ -240,12 +221,12 @@ fn unique(prefix: &str) -> String {
     format!("{prefix}{n}")
 }
 
-fn secret() -> rustango::auth::signed_cookie::SessionSecret {
-    rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![9u8; 32])
+fn secret() -> SessionSecret {
+    SessionSecret::from_bytes(vec![9u8; 32])
 }
 
-fn builder(pool: &Pool) -> rustango::admin::Builder {
-    rustango::admin::Builder::new(pool.clone())
+fn builder(pool: &Pool) -> Builder {
+    Builder::new(pool.clone())
         .admin_prefix("")
         .with_session_auth(secret())
 }
@@ -575,10 +556,7 @@ async fn staff_never_clean_the_audit_log(pool: &Pool) {
     let lee = staff(
         pool,
         "cleaner",
-        &[
-            rustango::orm::audit::VIEW_CODENAME,
-            rustango::orm::audit::DELETE_CODENAME,
-        ],
+        &[audit::VIEW_CODENAME, audit::DELETE_CODENAME],
     )
     .await;
     let app = staff_app(pool);
@@ -900,7 +878,7 @@ async fn hidden_tables_do_not_leak(pool: &Pool) {
             rustango::orm::audit::AuditSource::Custom(marker.into()),
             serde_json::json!({}),
         );
-        rustango::orm::audit::emit_one(pool, &probe).await.unwrap();
+        audit::emit_one(pool, &probe).await.unwrap();
     }
     let nora = staff(
         pool,
@@ -1316,6 +1294,26 @@ async fn a_form_offers_only_what_its_user_may_do(pool: &Pool) {
     assert!(to.ends_with("/edit?_notice=created"), "{to}");
 }
 
+/// A grant that is there already is no error, and the block around it goes on.
+async fn the_same_grant_twice_is_fine(pool: &Pool) {
+    let mut role = AdminRole::new("twice", "");
+    role.insert(pool).await.unwrap();
+    let role = *role.id.get().unwrap();
+    let on = pool.clone();
+    let saved = atomic(pool, move |_tx| {
+        Box::pin(async move {
+            let grant = |name: &str| AdminRolePermission::new(role, name);
+            let first = grant("ast_note.view").insert_new(&on).await?;
+            let again = grant("ast_note.view").insert_new(&on).await?;
+            let other = grant("ast_note.add").insert_new(&on).await?;
+            Ok::<_, ExecError>((first, again, other))
+        })
+    });
+    assert_eq!(saved.await.unwrap(), (true, false, true));
+    let rows = AdminRolePermission::objects().filter("role_id", role);
+    assert_eq!(rows.fetch(pool).await.unwrap().len(), 2);
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
@@ -1339,5 +1337,6 @@ tri_dialect_test!(
         sso_errors_show_on_the_login_page,
         a_view_asks_what_its_user_holds,
         own_pages_close_the_generic_ones,
+        the_same_grant_twice_is_fine,
     ],
 );

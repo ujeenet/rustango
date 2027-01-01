@@ -20,7 +20,10 @@
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, ExecError, ForeignKey, Pool};
+use rustango::testkit::sql;
 use rustango::Model;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+use serde_json::Value;
 
 /// The second database. Created by the suite, never dropped: the tables
 /// in it are rebuilt on every run.
@@ -75,7 +78,7 @@ async fn pool_or_skip() -> Option<Pool> {
              title VARCHAR(50) NOT NULL, `{kind_col}` BIGINT NOT NULL)"
         ),
     ] {
-        rustango::testkit::sql::query(&sql)
+        sql::query(&sql)
             .execute(&p)
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
@@ -87,7 +90,7 @@ async fn pool_or_skip() -> Option<Pool> {
 #[allow(irrefutable_let_patterns)] // `Pool` is one variant in a mysql-only build
 async fn other_names(pool: &Pool) -> Vec<String> {
     let Pool::Mysql(p) = pool else { unreachable!() };
-    rustango::testkit::sql::query_scalar(format!(
+    sql::query_scalar(format!(
         "SELECT name FROM `{OTHER_DB}`.`qm_kinds` ORDER BY id"
     ))
     .fetch_all(p)
@@ -229,12 +232,7 @@ async fn viewset_reaches_the_qualified_table(pool: &Pool, org_id: i64) {
     use axum::http::{Method, Request, StatusCode};
     use tower::ServiceExt as _;
 
-    async fn call(
-        app: axum::Router,
-        method: Method,
-        uri: &str,
-        body: &str,
-    ) -> (StatusCode, serde_json::Value) {
+    async fn call(app: axum::Router, method: Method, uri: &str, body: &str) -> (StatusCode, Value) {
         let req = Request::builder()
             .method(method)
             .uri(uri)
@@ -246,7 +244,7 @@ async fn viewset_reaches_the_qualified_table(pool: &Pool, org_id: i64) {
         let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         (
             status,
-            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
     }
 

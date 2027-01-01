@@ -22,8 +22,11 @@
 
 #![cfg(feature = "mysql")]
 
-use rustango::sql::{Auto, CounterPool, FetcherPool, Pool, TxConn};
-use rustango::Model;
+use rustango::sql::{raw_execute_pool, Auto, CounterPool, FetcherPool, Pool, TxConn};
+use rustango::{migrate, sql, Model};
+use serde_json::{json, Value};
+use std::env;
+use std::path::Path;
 use tokio::sync::Mutex;
 
 /// Suite-wide lock. Every test in this file resets the shared schema
@@ -69,7 +72,7 @@ pub struct LivePair {
 }
 
 async fn pool_or_skip() -> Option<Pool> {
-    let url = std::env::var("MYSQL_TEST_URL").ok()?;
+    let url = env::var("MYSQL_TEST_URL").ok()?;
     Some(
         Pool::connect(&url)
             .await
@@ -78,7 +81,6 @@ async fn pool_or_skip() -> Option<Pool> {
 }
 
 async fn fresh_schema(pool: &Pool) {
-    use rustango::sql::raw_execute_pool;
     // FK checks off during cleanup so prior CI steps that left framework
     // tables with cross-references can't make a drop silently no-op and
     // trip `Table … already exists` on the subsequent `apply_all`.
@@ -86,7 +88,7 @@ async fn fresh_schema(pool: &Pool) {
     // Drop every registered framework + test model in one pass, which
     // covers `rustango_content_types` and any other inventory-registered
     // table.
-    rustango::migrate::drop_all(pool).await.expect("drop_all");
+    migrate::drop_all(pool).await.expect("drop_all");
     // Runtime side-tables (not registered models, so `drop_all`
     // doesn't touch them): the audit log + the migration ledger. The
     // ledger drop matters across test files — without it, a prior
@@ -97,7 +99,7 @@ async fn fresh_schema(pool: &Pool) {
         let _ = raw_execute_pool(&sql, vec![], pool).await;
     }
     let _ = raw_execute_pool("SET FOREIGN_KEY_CHECKS = 1", vec![], pool).await;
-    rustango::migrate::apply_all(pool).await.expect("apply_all");
+    migrate::apply_all(pool).await.expect("apply_all");
     rustango::orm::audit::ensure_table(pool)
         .await
         .expect("ensure_table");
@@ -229,13 +231,13 @@ async fn audited_save_pool_emits_diff_audit_row() {
     .expect("audit row");
     let op: String = row.try_get("operation").expect("operation col");
     assert_eq!(op, "update");
-    let changes: serde_json::Value = row
-        .try_get::<sqlx::types::Json<serde_json::Value>, _>("changes")
+    let changes: Value = row
+        .try_get::<sqlx::types::Json<Value>, _>("changes")
         .expect("changes col")
         .0;
     let name_diff = &changes["name"];
-    assert_eq!(name_diff["before"], serde_json::json!("before"));
-    assert_eq!(name_diff["after"], serde_json::json!("after"));
+    assert_eq!(name_diff["before"], json!("before"));
+    assert_eq!(name_diff["after"], json!("after"));
 }
 
 #[tokio::test]
@@ -247,9 +249,7 @@ async fn transaction_pool_commit_persists() {
     let _g = live_lock().lock().await;
     fresh_schema(&pool).await;
 
-    let mut tx = rustango::sql::transaction_pool(&pool)
-        .await
-        .expect("begin tx");
+    let mut tx = sql::transaction_pool(&pool).await.expect("begin tx");
     match tx.conn() {
         TxConn::Mysql(t) => {
             sqlx::query("INSERT INTO `live_users` (`name`, `is_active`) VALUES (?, ?)")
@@ -281,12 +281,8 @@ async fn migrate_pool_ledger_round_trips() {
     // ensure_ledger is idempotent + creates the
     // __rustango_migrations__ table with the right column types
     // (DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6)) on MySQL).
-    rustango::migrate::ensure_ledger(&pool)
-        .await
-        .expect("ensure_ledger");
-    let applied = rustango::migrate::applied_set(&pool)
-        .await
-        .expect("applied_set");
+    migrate::ensure_ledger(&pool).await.expect("ensure_ledger");
+    let applied = migrate::applied_set(&pool).await.expect("applied_set");
     assert!(applied.is_empty());
 }
 
@@ -301,14 +297,14 @@ async fn check_deploy_warns_on_a_case_insensitive_database() {
     let mut out: Vec<u8> = Vec::new();
     let _ = rustango::manage::migrate::run_with_writer(
         &pool,
-        std::path::Path::new("/nonexistent"),
+        Path::new("/nonexistent"),
         ["check".to_owned(), "--deploy".to_owned()],
         &mut out,
     )
     .await;
     let out = String::from_utf8(out).unwrap();
     let db: Vec<(String,)> =
-        rustango::sql::raw_query_pool("SELECT CAST(@@collation_database AS CHAR)", vec![], &pool)
+        sql::raw_query_pool("SELECT CAST(@@collation_database AS CHAR)", vec![], &pool)
             .await
             .unwrap();
     assert!(db[0].0.ends_with("_ci"), "the stock image is case-blind");
@@ -332,7 +328,7 @@ async fn check_deploy_probes_named_time_zones() {
     let mut out: Vec<u8> = Vec::new();
     let _ = rustango::manage::migrate::run_with_writer(
         &pool,
-        std::path::Path::new("/nonexistent"),
+        Path::new("/nonexistent"),
         ["check".to_owned(), "--deploy".to_owned()],
         &mut out,
     )
@@ -366,18 +362,15 @@ async fn apply_all_pool_creates_unique_together() {
 /// `utf8mb4_unicode_ci` connection collation, and a URL's `collation=` wins.
 #[tokio::test]
 async fn the_pool_sets_the_connection_collation() {
-    let Some(url) = std::env::var("MYSQL_TEST_URL").ok() else {
+    let Some(url) = env::var("MYSQL_TEST_URL").ok() else {
         eprintln!("MYSQL_TEST_URL unset — skipping");
         return;
     };
     let collation = |pool: Pool| async move {
-        let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
-            "SELECT CAST(@@collation_connection AS CHAR)",
-            vec![],
-            &pool,
-        )
-        .await
-        .unwrap();
+        let rows: Vec<(String,)> =
+            sql::raw_query_pool("SELECT CAST(@@collation_connection AS CHAR)", vec![], &pool)
+                .await
+                .unwrap();
         rows[0].0.clone()
     };
     let pool = Pool::connect(&url).await.unwrap();
@@ -398,7 +391,6 @@ async fn binary_and_case_sensitive_text_decode_as_strings() {
         return;
     };
     let _g = live_lock().lock().await;
-    use rustango::sql::raw_execute_pool;
     raw_execute_pool("DROP TABLE IF EXISTS live_collations", vec![], &pool)
         .await
         .unwrap();
@@ -420,7 +412,7 @@ async fn binary_and_case_sensitive_text_decode_as_strings() {
     .await
     .unwrap();
     let rows: Vec<(String, String, Vec<u8>)> =
-        rustango::sql::raw_query_pool("SELECT b, cs, raw FROM live_collations", vec![], &pool)
+        sql::raw_query_pool("SELECT b, cs, raw FROM live_collations", vec![], &pool)
             .await
             .unwrap();
     assert_eq!(

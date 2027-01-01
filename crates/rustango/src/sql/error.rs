@@ -1,6 +1,11 @@
 //! SQL writer & executor errors.
 
+use super::schema_alias::SchemaAliasError;
 use crate::core::QueryError;
+#[cfg(all(any(feature = "admin", feature = "tenancy"), feature = "_dynmodels"))]
+use std::cell::Cell;
+#[cfg(all(any(feature = "admin", feature = "tenancy"), feature = "_dynmodels"))]
+use std::sync::Arc;
 
 /// One rule of a table in words, for the person whose row breaks it. Passed
 /// with each request: a text that people type is never leaked.
@@ -98,7 +103,7 @@ pub enum SqlError {
     /// A model's `schema` has no physical name here: see
     /// [`crate::sql::SchemaNames::physical`].
     #[error(transparent)]
-    SchemaAlias(#[from] super::schema_alias::SchemaAliasError),
+    SchemaAlias(#[from] SchemaAliasError),
 
     /// `InsertQuery.columns.len() != InsertQuery.values.len()`.
     #[error("INSERT columns ({columns}) and values ({values}) length mismatch")]
@@ -592,8 +597,8 @@ impl From<SqlError> for ExecError {
     }
 }
 
-impl From<super::schema_alias::SchemaAliasError> for ExecError {
-    fn from(e: super::schema_alias::SchemaAliasError) -> Self {
+impl From<SchemaAliasError> for ExecError {
+    fn from(e: SchemaAliasError) -> Self {
         Self::Sql(SqlError::SchemaAlias(e))
     }
 }
@@ -924,8 +929,7 @@ impl ExecError {
             return false;
         };
         // PG and MySQL SQLSTATEs; SQLite has one code for every error, so its text.
-        matches!(db.code().as_deref(), Some("42703" | "42S22"))
-            || (db.code().as_deref() == Some("1") && db.message().starts_with("no such column"))
+        matches!(db.code().as_deref(), Some("42703" | "42S22")) || sqlite_lacks_column(db.as_ref())
     }
 
     /// A statement names a table that does not exist.
@@ -935,8 +939,7 @@ impl ExecError {
             return false;
         };
         // PG and MySQL SQLSTATEs; SQLite has one code for every error, so its text.
-        matches!(db.code().as_deref(), Some("42P01" | "42S02"))
-            || (db.code().as_deref() == Some("1") && db.message().starts_with("no such table"))
+        matches!(db.code().as_deref(), Some("42P01" | "42S02")) || sqlite_lacks_table(db.as_ref())
     }
 
     /// The table or a column is not what the model was read as: a missing
@@ -959,10 +962,8 @@ impl ExecError {
             db.code().as_deref(),
             Some("42P01" | "42703" | "42804" | "42S02" | "42S22")
         ) || (db.code().as_deref() == Some("0A000") && db.message().starts_with("cached plan"))
-            || (db.code().as_deref() == Some("1")
-                && ["no such table", "no such column"]
-                    .iter()
-                    .any(|m| db.message().starts_with(m)))
+            || sqlite_lacks_table(db.as_ref())
+            || sqlite_lacks_column(db.as_ref())
     }
 
     /// A cell did not decode because its column has another type by now, not
@@ -1011,7 +1012,12 @@ impl ExecError {
     }
 
     /// A lock another session holds: MySQL 1205 and 3572, PG 55P03.
-    #[cfg(any(feature = "_axum", feature = "_dynmodels", feature = "jobs-postgres"))]
+    #[cfg(any(
+        feature = "_axum",
+        feature = "_dynmodels",
+        feature = "auth_flows",
+        feature = "jobs"
+    ))]
     pub(crate) fn is_lock_wait(&self) -> bool {
         self.lost_to()
             .is_some_and(crate::migrate::lock_wait::is_lock_wait)
@@ -1040,6 +1046,27 @@ impl ExecError {
     pub(crate) fn is_outage(&self) -> bool {
         self.lost_to().is_some_and(is_outage_driver)
     }
+
+    /// The database is busy or away: the same work can succeed a little later.
+    #[cfg(any(feature = "admin", feature = "auth_flows", feature = "jobs"))]
+    pub(crate) fn is_try_later(&self) -> bool {
+        self.is_transient() || self.is_lock_wait() || self.is_outage()
+    }
+}
+
+/// SQLite's words for a missing table, under the code of any error (1).
+#[cfg(any(feature = "tenancy", feature = "_dynmodels"))]
+fn sqlite_lacks_table(db: &dyn sqlx::error::DatabaseError) -> bool {
+    db.code().as_deref() == Some("1") && db.message().starts_with("no such table")
+}
+
+/// The same for a missing column; an `INSERT` says `table t has no column named c`.
+#[cfg(any(feature = "tenancy", feature = "_dynmodels"))]
+fn sqlite_lacks_column(db: &dyn sqlx::error::DatabaseError) -> bool {
+    let said = db.message();
+    db.code().as_deref() == Some("1")
+        && (said.starts_with("no such column")
+            || (said.starts_with("table ") && said.contains(" has no column named ")))
 }
 
 /// [`ExecError::is_outage`] on the driver's error.
@@ -1364,18 +1391,18 @@ pub fn is_pg_dup_object_error(_e: &crate::sql::sqlx::Error) -> bool {
 tokio::task_local! {
     /// The rules of the runtime model a request serves, and whether the model
     /// is out of date.
-    static SERVED: (std::sync::Arc<[RuleText]>, std::cell::Cell<bool>);
+    static SERVED: (Arc<[RuleText]>, Cell<bool>);
 }
 
 /// Run `fut`, which serves a runtime model with `rules`, and say whether it met an
 /// error [`ExecError::is_stale_schema`].
 #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
 pub(crate) async fn watch_stale<F: std::future::Future>(
-    rules: std::sync::Arc<[RuleText]>,
+    rules: Arc<[RuleText]>,
     fut: F,
 ) -> (F::Output, bool) {
     SERVED
-        .scope((rules, std::cell::Cell::new(false)), async {
+        .scope((rules, Cell::new(false)), async {
             let out = fut.await;
             (out, SERVED.with(|(_, stale)| stale.get()))
         })
@@ -1496,26 +1523,27 @@ mod not_null_column_tests {
 mod driver_message_tests {
     use super::*;
     use std::error::Error as _;
+    use std::{error, fmt};
 
     #[derive(Debug)]
     struct Fake;
-    impl std::fmt::Display for Fake {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    impl fmt::Display for Fake {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("violates foreign key constraint \"fk\" at line 2676")
         }
     }
-    impl std::error::Error for Fake {}
+    impl error::Error for Fake {}
     impl sqlx::error::DatabaseError for Fake {
         fn message(&self) -> &str {
             "violates foreign key constraint \"fk\""
         }
-        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+        fn as_error(&self) -> &(dyn error::Error + Send + Sync + 'static) {
             self
         }
-        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+        fn as_error_mut(&mut self) -> &mut (dyn error::Error + Send + Sync + 'static) {
             self
         }
-        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+        fn into_error(self: Box<Self>) -> Box<dyn error::Error + Send + Sync + 'static> {
             self
         }
         fn kind(&self) -> sqlx::error::ErrorKind {
@@ -1526,23 +1554,23 @@ mod driver_message_tests {
     /// MySQL-style text: its code stays, nothing is stripped.
     #[derive(Debug)]
     struct FakeMy;
-    impl std::fmt::Display for FakeMy {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    impl fmt::Display for FakeMy {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("1093 (HY000): can't specify target table")
         }
     }
-    impl std::error::Error for FakeMy {}
+    impl error::Error for FakeMy {}
     impl sqlx::error::DatabaseError for FakeMy {
         fn message(&self) -> &str {
             "can't specify target table"
         }
-        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+        fn as_error(&self) -> &(dyn error::Error + Send + Sync + 'static) {
             self
         }
-        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+        fn as_error_mut(&mut self) -> &mut (dyn error::Error + Send + Sync + 'static) {
             self
         }
-        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+        fn into_error(self: Box<Self>) -> Box<dyn error::Error + Send + Sync + 'static> {
             self
         }
         fn kind(&self) -> sqlx::error::ErrorKind {
@@ -1582,7 +1610,7 @@ mod driver_message_tests {
 
 #[cfg(test)]
 mod error_class_tests {
-    use super::{refused_value_mysql, refused_value_sqlite, refused_value_sqlstate};
+    use super::{refused_value_mysql, refused_value_sqlite, refused_value_sqlstate, ExecError};
 
     /// A server fault is never the client's: codes no test server can raise
     /// on demand.
@@ -1619,9 +1647,9 @@ mod error_class_tests {
 
     #[test]
     fn an_audit_row_fails_for_its_own_reason() {
-        let audit = |e| super::ExecError::AuditWrite {
+        let audit = |e| ExecError::AuditWrite {
             table: "t",
-            source: Box::new(super::ExecError::Driver(e)),
+            source: Box::new(ExecError::Driver(e)),
         };
         assert!(audit(sqlx::Error::PoolTimedOut).is_transient());
         let away = audit(sqlx::Error::PoolClosed);

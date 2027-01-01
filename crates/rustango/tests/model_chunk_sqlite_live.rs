@@ -2,9 +2,10 @@
 //! Live SQLite test for the macro-emitted batch-iteration shortcuts.
 
 use rustango::prelude::*;
-use rustango::sql::{sqlx, Auto, Pool};
+use rustango::sql::{sqlx, Auto, Pool, SqlitePool};
 use rustango::Model;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Mutex;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "chunk_post")]
@@ -17,7 +18,7 @@ pub struct Post {
 }
 
 async fn make_pool() -> Pool {
-    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
+    let p = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite memory");
     sqlx::query(
@@ -60,7 +61,7 @@ async fn chunk_visits_every_row_in_pk_order() {
 async fn chunk_callback_receives_batches_of_n() {
     let pool = make_pool().await;
     seed(&pool, 25).await;
-    let sizes = std::sync::Mutex::new(Vec::<usize>::new());
+    let sizes = Mutex::new(Vec::<usize>::new());
     Post::chunk(7, &pool, |batch| {
         sizes.lock().unwrap().push(batch.len());
         async { Ok(()) }
@@ -92,7 +93,7 @@ async fn chunk_by_id_visits_every_row_via_keyset_pagination() {
     // vs OFFSET's O(N²).
     let pool = make_pool().await;
     seed(&pool, 25).await;
-    let sizes = std::sync::Mutex::new(Vec::<usize>::new());
+    let sizes = Mutex::new(Vec::<usize>::new());
     Post::chunk_by_id(7, &pool, |batch| {
         // Inside each batch, PKs are strictly ascending — proves
         // the keyset ordering holds.
@@ -148,11 +149,7 @@ async fn chunk_propagates_callback_error() {
         let bogus = rustango::sql::raw_execute_pool(
             "NOT A VALID SQL STATEMENT;",
             vec![],
-            &Pool::Sqlite(
-                rustango::sql::SqlitePool::connect("sqlite::memory:")
-                    .await
-                    .unwrap(),
-            ),
+            &Pool::Sqlite(SqlitePool::connect("sqlite::memory:").await.unwrap()),
         )
         .await;
         bogus.map(|_| ())

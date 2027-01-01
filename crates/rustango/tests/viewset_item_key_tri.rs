@@ -3,9 +3,11 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy"))]
 
+use axum::{Extension, Router};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Barrier;
 
 use axum::body::Body;
 use axum::http::{header, request::Parts, Request};
@@ -17,7 +19,7 @@ use rustango::auth::{AuthenticatedUser, UserId};
 use rustango::core::{Column as _, Filter, Model as _, ModelSchema, Op, SqlValue, WhereExpr};
 use rustango::sql::{Auto, DialectKind, FetcherPool as _, Pool};
 use rustango::testkit::two_tenants::{Side, TwoTenants};
-use rustango::{tri_dialect_test, Model};
+use rustango::{testkit, tri_dialect_test, Model};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -78,7 +80,7 @@ pub struct Pref {
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::fresh_table;
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
     fresh_table::<Page>(pool).await;
@@ -143,7 +145,7 @@ impl ViewSetFilter for Owner {
 }
 
 async fn send(
-    app: &axum::Router,
+    app: &Router,
     line: &str,
     headers: &[(&str, &str)],
     body: Value,
@@ -158,7 +160,7 @@ async fn send(
 
 /// [`send`] with the body's exact text.
 async fn send_text(
-    app: &axum::Router,
+    app: &Router,
     line: &str,
     headers: &[(&str, &str)],
     body: String,
@@ -259,7 +261,7 @@ async fn a_lookup_field_finds_rows_by_exact_value(pool: &Pool) {
 
 /// A signed-in member granted `codes`.
 async fn member(pool: &Pool, codes: &[&str]) -> AuthenticatedUser {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     let n = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -281,7 +283,7 @@ async fn member(pool: &Pool, codes: &[&str]) -> AuthenticatedUser {
     AuthenticatedUser::new(UserId::new(id), "member")
 }
 
-fn codes(pool: &Pool, who: AuthenticatedUser) -> axum::Router {
+fn codes(pool: &Pool, who: AuthenticatedUser) -> Router {
     let cn = |c: &str| vec![format!("vik_code.{c}")];
     ViewSet::for_model(Code::SCHEMA, &["code", "label"])
         .permissions(
@@ -294,7 +296,7 @@ fn codes(pool: &Pool, who: AuthenticatedUser) -> axum::Router {
         )
         .upsert_on_put()
         .router("/codes", pool.clone())
-        .layer(axum::Extension(who))
+        .layer(Extension(who))
 }
 
 async fn labels(pool: &Pool) -> Vec<(String, String)> {
@@ -505,7 +507,7 @@ async fn put_keeps_the_create_rules(pool: &Pool) {
 
 /// Both creates reach the INSERT at once.
 #[derive(Clone)]
-struct Meet(Arc<tokio::sync::Barrier>);
+struct Meet(Arc<Barrier>);
 
 impl WriteHooks for Meet {
     type Model = Code;
@@ -521,7 +523,7 @@ impl WriteHooks for Meet {
 
 /// Two PUTs creating one key: one creates it, the other replaces it.
 async fn two_puts_on_one_key_both_succeed(pool: &Pool) {
-    let meet = Meet(Arc::new(tokio::sync::Barrier::new(2)));
+    let meet = Meet(Arc::new(Barrier::new(2)));
     let app = ViewSet::for_model(Code::SCHEMA, &["code", "label"])
         .allow_anonymous()
         .upsert_on_put()
@@ -538,7 +540,7 @@ async fn two_puts_on_one_key_both_succeed(pool: &Pool) {
     assert_eq!(labels(pool).await.len(), 1);
 }
 
-fn prefs(pool: &Pool) -> axum::Router {
+fn prefs(pool: &Pool) -> Router {
     ViewSet::for_model(Pref::SCHEMA, &["id", "theme"])
         .allow_anonymous()
         .filter_backend(Owner)
@@ -739,7 +741,7 @@ async fn keys_stay_in_their_tenant<DB: rustango::tenancy::TenantDb>(tt: &TwoTena
     let app = pages()
         .upsert_on_put()
         .tenant_router("/pages")
-        .layer(axum::Extension(Arc::clone(&ctx)));
+        .layer(Extension(Arc::clone(&ctx)));
     let (a, b) = ([("x-org", tt.slug(Side::A))], [("x-org", tt.slug(Side::B))]);
     let (status, _, _) = send(&app, "GET /pages/hello", &b, Value::Null).await;
     assert_eq!(status, 404, "A's row");
@@ -753,7 +755,7 @@ async fn keys_stay_in_their_tenant<DB: rustango::tenancy::TenantDb>(tt: &TwoTena
         .singleton()
         .upsert_on_put()
         .tenant_router("/me")
-        .layer(axum::Extension(ctx));
+        .layer(Extension(ctx));
     let (status, _, _) = send(&me, "PUT /me", &b, json!({"theme": "b"})).await;
     assert_eq!(status, 201);
     let (status, _, _) = send(&me, "GET /me", &a, Value::Null).await;

@@ -54,9 +54,11 @@
 
 use rustango::core::Model as _;
 use rustango::migrate::{render_changes_split_with_dialect, SchemaChange, SchemaSnapshot};
-use rustango::sql::{raw_execute_pool, Auto, Pool};
+use rustango::sql::{raw_execute_pool, Auto, ExecError, Pool};
+use rustango::testkit::matrix;
 use rustango::testkit::matrix::fresh_table;
-use rustango::{by_dialect, tri_dialect_test, Model};
+use rustango::{by_dialect, migrate, tri_dialect_test, Model};
+use serde_json::json;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "dc_tri_widget")]
@@ -119,7 +121,7 @@ async fn setup(pool: &Pool) {
     // persistent server, and every later run then dies on its first
     // statement with an error pointing at a rename that is correct.
     // Nothing else drops this, because no model is named for it.
-    rustango::testkit::matrix::drop_table(pool, "dc_tri_widget_renamed").await;
+    matrix::drop_table(pool, "dc_tri_widget_renamed").await;
 
     fresh_table::<Widget>(pool).await;
     fresh_table::<Child>(pool).await;
@@ -192,7 +194,7 @@ async fn run(pool: &Pool, stmts: &[String]) {
 /// — a fourth copy of a rule the dialect already owns, inside the file
 /// whose subject is that exact class of mistake. `insert_pool` picks the
 /// placeholder, quotes the identifiers and binds the value.
-async fn insert_widget(pool: &Pool, n: i64) -> Result<(), rustango::sql::ExecError> {
+async fn insert_widget(pool: &Pool, n: i64) -> Result<(), ExecError> {
     let mut w = Widget {
         id: Auto::default(),
         n,
@@ -201,11 +203,7 @@ async fn insert_widget(pool: &Pool, n: i64) -> Result<(), rustango::sql::ExecErr
 }
 
 /// Insert a child row through the ORM.
-async fn insert_child(
-    pool: &Pool,
-    region: &str,
-    code: i64,
-) -> Result<(), rustango::sql::ExecError> {
+async fn insert_child(pool: &Pool, region: &str, code: i64) -> Result<(), ExecError> {
     let mut c = Child {
         id: Auto::default(),
         region: region.to_owned(),
@@ -420,12 +418,12 @@ pub struct I32Post {
 async fn an_i32_pk_junction_gets_its_foreign_keys(pool: &Pool) {
     let drop_all = || async {
         for t in ["dc_tri_i32_post_tags", "dc_tri_i32_post", "dc_tri_i32_tag"] {
-            rustango::testkit::matrix::drop_table(pool, t).await;
+            matrix::drop_table(pool, t).await;
         }
     };
     drop_all().await;
     let snap = SchemaSnapshot::from_models(&[I32Tag::SCHEMA, I32Post::SCHEMA]);
-    let changes = rustango::migrate::detect_changes(&SchemaSnapshot::from_models(&[]), &snap);
+    let changes = migrate::detect_changes(&SchemaSnapshot::from_models(&[]), &snap);
     let b = render_changes_split_with_dialect(&changes, &snap, pool.dialect())
         .expect("render the junction");
     run(pool, &b.immediate).await;
@@ -461,7 +459,7 @@ fn an_existing_bigint_junction_does_not_churn() {
         ["dst_col", "dst_table", "src_col", "src_table", "through"]
     );
     let prev: SchemaSnapshot = serde_json::from_value(stored).unwrap();
-    assert!(rustango::migrate::detect_changes(&prev, &now).is_empty());
+    assert!(migrate::detect_changes(&prev, &now).is_empty());
 }
 
 /// MySQL's 3072-byte key cap, checked against the server: the widest
@@ -472,11 +470,11 @@ async fn mysql_junction_key_limit_matches_the_server(pool: &Pool) {
     }
     let snap = |len: u32| -> SchemaSnapshot {
         let table = |name: &str| {
-            serde_json::json!({ "name": name, "model": name, "fields": [
+            json!({ "name": name, "model": name, "fields": [
                 { "name": "id", "column": "id", "ty": "string", "nullable": false,
                   "primary_key": true, "max_length": len }] })
         };
-        serde_json::from_value(serde_json::json!({ "tables": [
+        serde_json::from_value(json!({ "tables": [
             table("dc_tri_jpost"),
             table("dc_tri_jtag"),
         ] }))
@@ -495,7 +493,7 @@ async fn mysql_junction_key_limit_matches_the_server(pool: &Pool) {
     ];
     let drop_all = || async {
         for t in ["dc_tri_jpost_tags", "dc_tri_jpost", "dc_tri_jtag"] {
-            rustango::testkit::matrix::drop_table(pool, t).await;
+            matrix::drop_table(pool, t).await;
         }
     };
     drop_all().await;

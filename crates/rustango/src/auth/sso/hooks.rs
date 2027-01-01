@@ -13,6 +13,7 @@
 //! belong in the `sso_signed_up` signal. Under `panic = "abort"` a panic
 //! ends the process rather than refusing.
 
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
@@ -101,8 +102,8 @@ pub enum HookError {
     AlreadySet,
 }
 
-impl std::fmt::Display for HookError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for HookError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AlreadySet => f.write_str("a pre-sign-up hook is already set"),
         }
@@ -134,11 +135,10 @@ pub fn set_pre_sign_up(hook: PreSignUpHook, timeout: Duration) -> Result<(), Hoo
 
 /// Run the hook, if one is set, on `call`. Fails closed.
 pub(crate) async fn run(call: PreSignUp<'_, '_>) -> Result<(), Refusal> {
-    use futures_util::FutureExt as _;
     let Some(Installed { hook, timeout }) = installed().get() else {
         return Ok(());
     };
-    let decided = std::panic::AssertUnwindSafe(hook(call)).catch_unwind();
+    let decided = crate::panic_guard::catch_unwind(async move { hook(call).await });
     let token = match tokio::time::timeout(*timeout, decided).await {
         Ok(Ok(Ok(()))) => return Ok(()),
         Ok(Ok(Err(veto))) => veto.token(),

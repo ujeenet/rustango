@@ -23,9 +23,10 @@
 
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 
-use rustango::core::tenant::Org;
+use rustango::core::tenant::{BackendKind, Org};
 use rustango::core::Column as _;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
+use rustango::testkit;
 
 /// Bootstrap a sqlite pool with `rustango_orgs` built from `Org::SCHEMA`
 /// via the same DDL emitter the migration runner uses — no hand-written
@@ -37,17 +38,17 @@ async fn sqlite_registry() -> Pool {
         .await
         .expect("connect");
     let pool: Pool = sqlx_pool.into();
-    rustango::testkit::create_tables_for::<Org>(&pool)
+    testkit::create_tables_for::<Org>(&pool)
         .await
         .expect("bootstrap rustango_orgs");
     pool
 }
 
 fn fake_sqlite_org(slug: &str) -> Org {
-    let mut o = rustango::testkit::org();
+    let mut o = testkit::org();
     o.slug = slug.to_owned();
     o.display_name = slug.to_owned();
-    o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+    o.backend_kind = BackendKind::Sqlite;
     o.database_url = Some(format!(
         "sqlite:file:tenant_{slug}?mode=memory&cache=shared"
     ));
@@ -85,10 +86,7 @@ async fn org_insert_and_fetch_against_sqlite_registry() {
         .expect("filtered fetch");
     assert_eq!(just_acme.len(), 1);
     let acme_row = just_acme.pop().unwrap();
-    assert_eq!(
-        acme_row.backend_kind,
-        rustango::core::tenant::BackendKind::Sqlite
-    );
+    assert_eq!(acme_row.backend_kind, BackendKind::Sqlite);
     assert_eq!(
         acme_row.storage_mode,
         rustango::core::tenant::StorageMode::Database

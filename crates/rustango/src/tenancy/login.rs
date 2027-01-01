@@ -3,8 +3,10 @@
 
 use super::auth::User;
 use crate::auth::login_field::LoginField;
+use crate::boot_slot::BootSlot;
+use crate::sql::{ExecError, Pool};
 
-static FIELD: crate::boot_slot::BootSlot<LoginField> = crate::boot_slot::BootSlot::new();
+static FIELD: BootSlot<LoginField> = BootSlot::new();
 
 /// The field tenant users sign in with: [`LoginField::Username`] unless
 /// [`configure_login_field`] or `[auth] login_field` set it.
@@ -31,10 +33,10 @@ pub(crate) fn configure_login_field_from_settings(field: LoginField) -> bool {
 /// # Errors
 /// A driver failure.
 pub async fn find_login_user(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     field: LoginField,
     identifier: &str,
-) -> Result<Option<User>, crate::sql::ExecError> {
+) -> Result<Option<User>, ExecError> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
     match field {
@@ -104,7 +106,7 @@ impl EmailGaps {
 /// # Errors
 /// A driver failure.
 #[cfg(feature = "sso")]
-pub async fn email_gaps(pool: &crate::sql::Pool) -> Result<EmailGaps, crate::sql::ExecError> {
+pub async fn email_gaps(pool: &Pool) -> Result<EmailGaps, ExecError> {
     use crate::core::aggregates::count_all;
     use crate::core::funcs::{lower, trim};
     use crate::core::{

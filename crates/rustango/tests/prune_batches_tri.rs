@@ -3,6 +3,8 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use chrono::{Duration, Utc};
+use rustango::testkit::matrix;
 use std::num::NonZeroU32;
 use std::ops::ControlFlow;
 
@@ -86,12 +88,12 @@ rustango::register_prunable!(Stopped);
 pub struct Visit {
     #[rustango(primary_key)]
     pub id: i64,
-    pub seen_at: chrono::DateTime<chrono::Utc>,
+    pub seen_at: chrono::DateTime<Utc>,
 }
 
 impl Prunable for Visit {
     fn prune_queryset() -> QuerySet<Self> {
-        let month_ago = chrono::Utc::now() - chrono::Duration::days(30);
+        let month_ago = Utc::now() - Duration::days(30);
         Visit::objects().filter("seen_at__lt", month_ago)
     }
 }
@@ -99,10 +101,10 @@ rustango::register_prunable!(Visit);
 
 async fn setup(pool: &Pool) {
     // First, or its foreign key holds the items' table.
-    rustango::testkit::matrix::drop_table(pool, "prune_batch_pin").await;
-    rustango::testkit::matrix::fresh_table::<Item>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Capped>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Stopped>(pool).await;
+    matrix::drop_table(pool, "prune_batch_pin").await;
+    matrix::fresh_table::<Item>(pool).await;
+    matrix::fresh_table::<Capped>(pool).await;
+    matrix::fresh_table::<Stopped>(pool).await;
     // Seven stale, two fresh, mixed.
     for age in [1, 200, 2, 3, 4, 300, 5, 6, 7] {
         let mut item = Item {
@@ -182,9 +184,9 @@ async fn the_impls_own_order_and_limit_hold_for_the_whole_run(pool: &Pool) {
 }
 
 async fn the_docs_example_prunes_old_visits(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Visit>(pool).await;
+    matrix::fresh_table::<Visit>(pool).await;
     for (id, days) in [(1, 1), (2, 31), (3, 90)] {
-        let seen_at = chrono::Utc::now() - chrono::Duration::days(days);
+        let seen_at = Utc::now() - Duration::days(days);
         Visit { id, seen_at }.insert(pool).await.expect("insert");
     }
     let opts = batches("visit", 5000);
@@ -194,12 +196,15 @@ async fn the_docs_example_prunes_old_visits(pool: &Pool) {
 
 #[cfg(feature = "manage")]
 async fn verb(pool: &Pool, args: &[&str]) -> Result<String, String> {
+    run_verb(pool, args).await.map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "manage")]
+async fn run_verb(pool: &Pool, args: &[&str]) -> Result<String, rustango::migrate::MigrateError> {
     let dir = tempfile::tempdir().unwrap();
     let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
     let mut out = Vec::new();
-    rustango::manage::migrate::run_with_writer(pool, dir.path(), args, &mut out)
-        .await
-        .map_err(|e| e.to_string())?;
+    rustango::manage::migrate::run_with_writer(pool, dir.path(), args, &mut out).await?;
     Ok(String::from_utf8(out).unwrap())
 }
 
@@ -236,13 +241,16 @@ async fn a_signal_stops_after_the_running_batch(pool: &Pool) {
 /// A child row without a cascade makes the third batch fail.
 #[cfg(feature = "manage")]
 async fn an_error_tells_what_was_deleted_before(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Pin>(pool).await;
+    matrix::fresh_table::<Pin>(pool).await;
     let fifth = Item::objects().filter("age", 5_i64).fetch(pool).await;
     let item = *fifth.unwrap()[0].id.get().unwrap();
     Pin { id: 1, item }.insert(pool).await.expect("pin");
-    let e = verb(pool, &["prune", "--model", ITEM, "--batch", "2"])
+    let e = run_verb(pool, &["prune", "--model", ITEM, "--batch", "2"])
         .await
         .expect_err("the pinned row");
+    // The database failed, nobody refused: exit 1, which a Job runs again.
+    assert_eq!(rustango::migrate::MigrateExit::of(&e).code(), 1, "{e}");
+    let e = e.to_string();
     assert!(e.contains("(4 row(s) were deleted before)"), "{e}");
     assert_eq!(ages(pool).await, [200, 300, 5, 6, 7]);
 }
@@ -258,6 +266,19 @@ tri_dialect_test! {
     ],
 }
 
+/// A typo in `--except` must not delete what it meant to keep.
+#[cfg(feature = "manage")]
+async fn the_verb_refuses_a_table_it_does_not_know(pool: &Pool) {
+    let before = ages(pool).await;
+    for flag in ["--model", "--except"] {
+        let e = verb(pool, &["prune", flag, "prune_batch_itm"])
+            .await
+            .expect_err(flag);
+        assert!(e.contains("prune_batch_itm"), "{e}");
+    }
+    assert_eq!(ages(pool).await, before);
+}
+
 #[cfg(feature = "manage")]
 mod verb_cases {
     use super::*;
@@ -266,6 +287,7 @@ mod verb_cases {
         setup: setup,
         scenarios: [
             the_verb_takes_a_batch_size,
+            the_verb_refuses_a_table_it_does_not_know,
             an_error_tells_what_was_deleted_before,
         ],
     }

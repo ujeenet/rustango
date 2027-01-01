@@ -52,7 +52,10 @@
 //!
 //! [`EventBus`]: crate::http::sse::EventBus
 
+use crate::http::api_errors::ApiError;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
 use axum::extract::ws::{close_code, CloseFrame, Message, WebSocket};
 use futures_util::FutureExt as _;
@@ -69,9 +72,9 @@ pub struct WsHub<T: Clone + Send + 'static> {
     bus: EventBus<T>,
     config: WsConfig,
     /// Open-socket slots; `None` means no cap. See [`Self::max_connections`].
-    slots: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    slots: Option<Arc<Semaphore>>,
     /// Origins besides the request's own host that may open a socket.
-    trusted_origins: std::sync::Arc<[String]>,
+    trusted_origins: Arc<[String]>,
 }
 
 /// Per-connection tuning knobs.
@@ -120,7 +123,7 @@ impl<T: Clone + Send + Serialize + 'static> WsHub<T> {
             bus,
             config,
             slots: None,
-            trusted_origins: std::sync::Arc::default(),
+            trusted_origins: Arc::default(),
         }
     }
 
@@ -141,8 +144,8 @@ impl<T: Clone + Send + Serialize + 'static> WsHub<T> {
     /// the upgrade is a `503`. No cap by default.
     #[must_use]
     pub fn max_connections(mut self, n: usize) -> Self {
-        let n = n.min(tokio::sync::Semaphore::MAX_PERMITS);
-        self.slots = Some(std::sync::Arc::new(tokio::sync::Semaphore::new(n)));
+        let n = n.min(Semaphore::MAX_PERMITS);
+        self.slots = Some(Arc::new(Semaphore::new(n)));
         self
     }
 
@@ -184,18 +187,14 @@ impl<T: Clone + Send + Serialize + 'static> WsHub<T> {
     {
         use axum::response::IntoResponse as _;
         if !crate::forms::csrf::handshake_origin_allowed(headers, &self.trusted_origins) {
-            return crate::http::api_errors::ApiError::forbidden("WebSocket Origin not allowed")
-                .into_response();
+            return ApiError::forbidden("WebSocket Origin not allowed").into_response();
         }
         let slot = match &self.slots {
-            Some(slots) => match std::sync::Arc::clone(slots).try_acquire_owned() {
+            Some(slots) => match Arc::clone(slots).try_acquire_owned() {
                 Ok(slot) => Some(slot),
                 Err(_) => {
-                    return crate::http::api_errors::ApiError::unavailable(
-                        "too many open WebSockets, try again",
-                        1,
-                    )
-                    .into_response()
+                    return ApiError::unavailable("too many open WebSockets, try again", 1)
+                        .into_response()
                 }
             },
             None => None,
@@ -415,7 +414,13 @@ async fn send(socket: &mut WebSocket, msg: Message, limit: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::WebSocketUpgrade;
+    use axum::http::HeaderMap;
+    use axum::{routing, Router};
     use serde::{Deserialize, Serialize};
+    use std::net::SocketAddr;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::Instant;
 
     #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
     struct Tick {
@@ -429,20 +434,18 @@ mod tests {
     async fn upgrade_refuses_an_oversized_frame_before_buffering_it() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let hub = WsHub::new(EventBus::<Tick>::new(4)).max_message_bytes(1024);
-        let app = axum::Router::new().route(
+        let app = Router::new().route(
             "/ws",
-            axum::routing::get(
-                move |ws: axum::extract::WebSocketUpgrade, headers: axum::http::HeaderMap| {
-                    let hub = hub.clone();
-                    async move { hub.upgrade(ws, Shutdown::default(), &headers) }
-                },
-            ),
+            routing::get(move |ws: WebSocketUpgrade, headers: HeaderMap| {
+                let hub = hub.clone();
+                async move { hub.upgrade(ws, Shutdown::default(), &headers) }
+            }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut tcp = TcpStream::connect(addr).await.unwrap();
         tcp.write_all(
             b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
               Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
@@ -496,16 +499,16 @@ mod tests {
         // A bare `on_upgrade` reads the message, then the handler checks it.
         let uncapped = WsHub::new(EventBus::<String>::new(4)).max_message_bytes(16);
         let app =
-            axum::Router::new().route(
+            Router::new().route(
                 "/ws",
-                axum::routing::get(move |ws: axum::extract::WebSocketUpgrade| {
+                routing::get(move |ws: WebSocketUpgrade| {
                     let hub = uncapped.clone();
                     async move {
                         ws.on_upgrade(move |socket| ws_handler(socket, hub, Shutdown::default()))
                     }
                 }),
             );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         for opcode in [0x81, 0x82] {
@@ -528,7 +531,7 @@ mod tests {
 
     /// The code of the Close frame the server sends first; `None` when the
     /// connection ends without one or the frame has no code.
-    async fn close_code(tcp: &mut tokio::net::TcpStream) -> Option<u16> {
+    async fn close_code(tcp: &mut TcpStream) -> Option<u16> {
         use tokio::io::AsyncReadExt as _;
         let mut got = Vec::new();
         let read = tokio::time::timeout(Duration::from_secs(3), tcp.read_to_end(&mut got)).await;
@@ -540,30 +543,25 @@ mod tests {
     }
 
     /// Serve `hub` on a loopback port and finish the client handshake.
-    async fn open(hub: WsHub<String>) -> tokio::net::TcpStream {
+    async fn open(hub: WsHub<String>) -> TcpStream {
         let (head, tcp) = handshake(serve(hub).await).await;
         assert!(head.starts_with(b"HTTP/1.1 101"));
         tcp
     }
 
     /// Serve `hub` at `/ws` on a loopback port.
-    async fn serve(hub: WsHub<String>) -> std::net::SocketAddr {
-        serve_on(
-            hub,
-            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
-        )
+    async fn serve(hub: WsHub<String>) -> SocketAddr {
+        serve_on(hub, TcpListener::bind("127.0.0.1:0").await.unwrap())
     }
 
     /// [`serve`] on `listener`.
-    fn serve_on(hub: WsHub<String>, listener: tokio::net::TcpListener) -> std::net::SocketAddr {
-        let app = axum::Router::new().route(
+    fn serve_on(hub: WsHub<String>, listener: TcpListener) -> SocketAddr {
+        let app = Router::new().route(
             "/ws",
-            axum::routing::get(
-                move |ws: axum::extract::WebSocketUpgrade, headers: axum::http::HeaderMap| {
-                    let hub = hub.clone();
-                    async move { hub.upgrade(ws, Shutdown::default(), &headers) }
-                },
-            ),
+            routing::get(move |ws: WebSocketUpgrade, headers: HeaderMap| {
+                let hub = hub.clone();
+                async move { hub.upgrade(ws, Shutdown::default(), &headers) }
+            }),
         );
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -600,23 +598,17 @@ mod tests {
     }
 
     /// Send the upgrade request; the response head and the socket.
-    async fn handshake(addr: std::net::SocketAddr) -> (Vec<u8>, tokio::net::TcpStream) {
+    async fn handshake(addr: SocketAddr) -> (Vec<u8>, TcpStream) {
         handshake_with(addr, "").await
     }
 
     /// [`handshake`] with `extra` header lines (each ending in CRLF).
-    async fn handshake_with(
-        addr: std::net::SocketAddr,
-        extra: &str,
-    ) -> (Vec<u8>, tokio::net::TcpStream) {
-        handshake_on(tokio::net::TcpStream::connect(addr).await.unwrap(), extra).await
+    async fn handshake_with(addr: SocketAddr, extra: &str) -> (Vec<u8>, TcpStream) {
+        handshake_on(TcpStream::connect(addr).await.unwrap(), extra).await
     }
 
     /// [`handshake_with`] over an already connected `tcp`.
-    async fn handshake_on(
-        mut tcp: tokio::net::TcpStream,
-        extra: &str,
-    ) -> (Vec<u8>, tokio::net::TcpStream) {
+    async fn handshake_on(mut tcp: TcpStream, extra: &str) -> (Vec<u8>, TcpStream) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let req = format!(
             "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
@@ -761,8 +753,8 @@ mod tests {
         }
         // Fill the socket buffers, then stall reading for 1.5 s.
         let big = "y".repeat(64 * 1024);
-        let stall_until = tokio::time::Instant::now() + Duration::from_millis(1500);
-        while tokio::time::Instant::now() < stall_until {
+        let stall_until = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < stall_until {
             hub.broadcast(big.clone());
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -835,7 +827,7 @@ mod tests {
         let (mut read, mut write) = tcp.into_split();
         // Wait for the first ping: the server now awaits a reply.
         while read_frame(&mut read).await.expect("the first ping").0 != PING {}
-        let pinged = tokio::time::Instant::now();
+        let pinged = Instant::now();
         // Block the server in a send, then queue the pong behind it; sent at once,
         // the server could read it between its first sends and skip the race.
         // 1.9 MiB, far past the small buffers; under the bus's 64.

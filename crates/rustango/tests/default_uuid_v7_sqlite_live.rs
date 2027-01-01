@@ -11,6 +11,7 @@
 //!   no overwrite.
 //! * `save_pool` on an inserted row updates rather than re-inserts.
 
+use rustango::query::QuerySet;
 use rustango::sql::{sqlx, Auto, FetcherPool, Pool};
 use rustango::Model;
 
@@ -53,10 +54,7 @@ async fn insert_with_unset_pk_generates_uuid_v7() {
     assert_eq!(id.get_version_num(), 7, "expected UUIDv7, got {id}");
 
     // Read it back — it lives in the row.
-    let rows: Vec<Post> = rustango::query::QuerySet::<Post>::default()
-        .fetch(&pool)
-        .await
-        .unwrap();
+    let rows: Vec<Post> = QuerySet::<Post>::default().fetch(&pool).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id.get().copied(), Some(id));
 }
@@ -118,10 +116,7 @@ async fn save_pool_after_insert_does_an_update() {
     post.title = "Renamed".into();
     post.save(&pool).await.unwrap();
 
-    let rows: Vec<Post> = rustango::query::QuerySet::<Post>::default()
-        .fetch(&pool)
-        .await
-        .unwrap();
+    let rows: Vec<Post> = QuerySet::<Post>::default().fetch(&pool).await.unwrap();
     assert_eq!(rows.len(), 1, "save_pool should UPDATE not re-INSERT");
     assert_eq!(rows[0].title, "Renamed");
     assert_eq!(rows[0].id.get().copied(), Some(pk));

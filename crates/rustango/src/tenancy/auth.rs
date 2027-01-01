@@ -37,12 +37,22 @@
 //! your project's binary name if different; the verbs route through
 //! `rustango::manage::Cli`.)
 
+#[cfg(feature = "totp")]
+use super::user_totp::{self, Owner};
+#[cfg(feature = "admin")]
+use crate::admin::derived_fields;
+#[cfg(feature = "admin")]
+use crate::admin::derived_fields::{AdminDerivedField, DeriveContext};
+use crate::auth::passwords;
 use crate::auth::passwords::Upgrade;
+use crate::core::tenant::TenantSlug;
 use crate::core::Column as _;
 #[cfg(feature = "postgres")]
 use crate::sql::sqlx::PgConnection;
+use crate::sql::{ExecError, Pool};
 use crate::Model;
-use base64::Engine;
+use chrono::{DateTime, Utc};
+use std::fmt;
 
 use super::error::TenancyError;
 use super::password::{self, HashLane};
@@ -86,7 +96,7 @@ pub struct Operator {
     pub active: bool,
     #[rustango(help_text = "When the row was created. Set on insert.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: DateTime<Utc>,
     /// Timestamp of the last password rotation.
     /// Set on every reset / change-password verb. Sessions whose
     /// `iat` (issued-at) is strictly less than this value are
@@ -96,14 +106,14 @@ pub struct Operator {
         help_text = "When the password last changed. Security: sessions issued before it are refused."
     )]
     #[rustango(verbose_name = "Password changed at")]
-    pub password_changed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub password_changed_at: Option<DateTime<Utc>>,
     /// Stamped on logout: sessions issued at or before it are refused, on
     /// every device.
     #[rustango(
         help_text = "Set on logout. Security: sessions issued at or before it are refused on every device."
     )]
     #[rustango(verbose_name = "Sessions revoked at")]
-    pub sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub sessions_revoked_at: Option<DateTime<Utc>>,
 }
 
 impl Operator {
@@ -116,7 +126,7 @@ impl Operator {
             username: username.into(),
             password_hash: password_hash.into(),
             active: true,
-            created_at: chrono::Utc::now(),
+            created_at: Utc::now(),
             password_changed_at: None,
             sessions_revoked_at: None,
         }
@@ -129,13 +139,12 @@ redacted_debug!(Operator { id, username, active, created_at, password_changed_at
 // `password_changed_at`, which ends the user's older sessions.
 #[cfg(feature = "admin")]
 fn admin_hash_password<'a>(
-    ctx: crate::admin::derived_fields::DeriveContext<'a>,
+    ctx: DeriveContext<'a>,
 ) -> crate::admin::derived_fields::DeriveFuture<'a> {
-    let crate::admin::derived_fields::DeriveContext { values, before, .. } = ctx;
+    let DeriveContext { values, before, .. } = ctx;
     use crate::core::SqlValue;
     Box::pin(async move {
-        let Some(plain) =
-            crate::admin::derived_fields::take_new_password(values, before, "password_hash")?
+        let Some(plain) = derived_fields::take_new_password(values, before, "password_hash")?
         else {
             return Ok(());
         };
@@ -145,10 +154,7 @@ fn admin_hash_password<'a>(
         values.push(("password_hash", SqlValue::String(hash)));
         if before.is_some() {
             values.retain(|(c, _)| *c != "password_changed_at");
-            values.push((
-                "password_changed_at",
-                SqlValue::DateTime(chrono::Utc::now()),
-            ));
+            values.push(("password_changed_at", SqlValue::DateTime(Utc::now())));
         }
         Ok::<(), String>(())
     })
@@ -156,30 +162,30 @@ fn admin_hash_password<'a>(
 
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField::new("rustango_users", admin_hash_password)
+    AdminDerivedField::new("rustango_users", admin_hash_password)
 }
 
 // The registry admin serves operators too; never store their password raw.
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField::new("rustango_operators", admin_hash_password)
+    AdminDerivedField::new("rustango_operators", admin_hash_password)
 }
 
 // A deactivation in the admin ends the account's sessions.
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField::new(
+    AdminDerivedField::new(
         "rustango_operators",
-        crate::admin::derived_fields::revoke_on_deactivate,
+        derived_fields::revoke_on_deactivate,
     )
 }
 
 // Tenant users too.
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField::new(
+    AdminDerivedField::new(
         "rustango_users",
-        crate::admin::derived_fields::revoke_on_deactivate,
+        derived_fields::revoke_on_deactivate,
     )
 }
 
@@ -199,7 +205,7 @@ pub(crate) struct NewUser<'a> {
 }
 
 impl NewUser<'_> {
-    pub(crate) async fn insert(self, pool: &crate::sql::Pool) -> Result<User, TenancyError> {
+    pub(crate) async fn insert(self, pool: &Pool) -> Result<User, ExecError> {
         let mut user = User::new(self.username, self.password_hash);
         user.email = self.email.map(str::to_owned);
         user.is_superuser = self.is_superuser;
@@ -220,8 +226,8 @@ pub struct PasswordVerified<T> {
 }
 
 /// The upgrade is a fresh hash of the password: only whether there is one shows.
-impl<T: std::fmt::Debug> std::fmt::Debug for PasswordVerified<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<T: fmt::Debug> fmt::Debug for PasswordVerified<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PasswordVerified")
             .field("row", &self.row)
             .field("upgrades", &self.upgrade.is_some())
@@ -254,12 +260,12 @@ impl<T> PasswordVerified<T> {
 impl PasswordVerified<User> {
     /// The user, its weak hash upgraded. Call after the second factor.
     #[must_use]
-    pub async fn complete(self, pool: &crate::sql::Pool) -> User {
+    pub async fn complete(self, pool: &Pool) -> User {
         let Self { mut row, upgrade } = self;
         if upgrade.is_some() {
             match row.id.require() {
                 Ok(id) => {
-                    row.password_hash = crate::auth::passwords::store_upgrade(
+                    row.password_hash = passwords::store_upgrade(
                         pool,
                         <User as crate::core::Model>::SCHEMA,
                         id,
@@ -268,7 +274,7 @@ impl PasswordVerified<User> {
                     )
                     .await;
                 }
-                Err(e) => crate::auth::passwords::rehash_unsaved(e),
+                Err(e) => passwords::rehash_unsaved(e),
             }
         }
         row
@@ -290,7 +296,7 @@ impl PasswordVerified<User> {
                     let now = stored_hash(&mut *conn, model, id);
                     row.password_hash = rehash_applied(applied, now, model, id, old, up).await;
                 }
-                Err(e) => crate::auth::passwords::rehash_unsaved(e),
+                Err(e) => passwords::rehash_unsaved(e),
             }
         }
         row
@@ -300,12 +306,12 @@ impl PasswordVerified<User> {
 impl PasswordVerified<Operator> {
     /// The operator, its weak hash upgraded. Call after the second factor.
     #[must_use]
-    pub async fn complete(self, registry: &crate::sql::Pool) -> Operator {
+    pub async fn complete(self, registry: &Pool) -> Operator {
         let Self { mut row, upgrade } = self;
         if upgrade.is_some() {
             match row.id.require() {
                 Ok(id) => {
-                    row.password_hash = crate::auth::passwords::store_upgrade(
+                    row.password_hash = passwords::store_upgrade(
                         registry,
                         <Operator as crate::core::Model>::SCHEMA,
                         id,
@@ -314,7 +320,7 @@ impl PasswordVerified<Operator> {
                     )
                     .await;
                 }
-                Err(e) => crate::auth::passwords::rehash_unsaved(e),
+                Err(e) => passwords::rehash_unsaved(e),
             }
         }
         row
@@ -330,7 +336,7 @@ impl PasswordVerified<Operator> {
 /// # Errors
 /// A database error.
 pub async fn authenticate_operator(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     username: &str,
     password: &str,
 ) -> Result<Option<PasswordVerified<Operator>>, TenancyError> {
@@ -340,7 +346,7 @@ pub async fn authenticate_operator(
 
 /// The operator row for `username`, active or not.
 pub(crate) async fn find_operator(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     username: &str,
 ) -> Result<Option<Operator>, TenancyError> {
     use crate::sql::FetcherPool as _;
@@ -365,7 +371,9 @@ pub(crate) async fn check_operator_password(
     };
     // Verify before the active check so active vs inactive accounts
     // take the same time (audit H1).
-    let outcome = password::verify_login_in(HashLane::Login, password, &op.password_hash).await?;
+    let stored = &op.password_hash;
+    let outcome =
+        password::check_login_in::<Operator>(HashLane::Login, password, stored, &op.id).await?;
     if !op.active || !outcome.is_match() {
         return Ok(None);
     }
@@ -401,8 +409,8 @@ pub(crate) async fn check_operator_password(
 /// # Errors
 /// As [`authenticate_operator`].
 pub async fn authenticate_user(
-    pool: &crate::sql::Pool,
-    tenant: &crate::core::tenant::TenantSlug,
+    pool: &Pool,
+    tenant: &TenantSlug,
     identifier: &str,
     password: &str,
 ) -> Result<Option<Authenticated>, TenancyError> {
@@ -412,9 +420,8 @@ pub async fn authenticate_user(
     };
     #[cfg(feature = "totp")]
     {
-        use super::user_totp::{owed, Owner};
         let owner = Owner::new(tenant, verified.id.require()?);
-        if let Some(device) = owed(pool, owner).await? {
+        if let Some(device) = user_totp::owed(pool, owner).await? {
             return Ok(Some(Authenticated::NeedsCode(CodeOwed {
                 verified,
                 tenant: tenant.clone(),
@@ -446,14 +453,14 @@ pub enum Authenticated {
 #[must_use = "redeem a code with `verify` to get the user"]
 pub struct CodeOwed {
     verified: PasswordVerified<User>,
-    tenant: crate::core::tenant::TenantSlug,
-    owner: super::user_totp::Owner,
+    tenant: TenantSlug,
+    owner: Owner,
     device: crate::admin::totp_store::Stored,
 }
 
 #[cfg(feature = "totp")]
-impl std::fmt::Debug for CodeOwed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for CodeOwed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CodeOwed")
             .field("user_id", &self.verified.id)
             .finish_non_exhaustive()
@@ -477,7 +484,7 @@ impl CodeOwed {
     /// [`CodeError::Tenancy`] on a database error.
     pub async fn verify(
         self,
-        pool: &crate::sql::Pool,
+        pool: &Pool,
         ip: &crate::auth::login_throttle::ClientIp,
         code: &str,
     ) -> Result<Option<PasswordVerified<User>>, CodeError> {
@@ -488,15 +495,15 @@ impl CodeOwed {
             .await
             .map_err(CodeError::Refused)?;
         let code = code.trim();
-        let ok = !code.is_empty()
-            && match super::user_totp::redeem(pool, self.owner, &self.device, code).await {
-                Ok(ok) => ok,
-                Err(e) => {
-                    drop(attempt);
-                    return Err(CodeError::Tenancy(e.into()));
-                }
-            };
+        let redeem = user_totp::redeem(pool, self.owner, &self.device, code);
+        let (attempt, ok) = attempt
+            .check_code(code, redeem)
+            .await
+            .map_err(|e| CodeError::Tenancy(e.into()))?;
         attempt.settle_code(Some(ok), code, CodeStep::SignIn).await;
+        if !ok && !code.is_empty() {
+            user_totp::audit(pool, self.owner, "totp_failed").await;
+        }
         Ok(ok.then_some(self.verified))
     }
 }
@@ -513,8 +520,8 @@ pub enum CodeError {
 }
 
 #[cfg(feature = "totp")]
-impl std::fmt::Display for CodeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for CodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(_) => f.write_str("too many sign-in attempts"),
             Self::Tenancy(e) => e.fmt(f),
@@ -523,15 +530,23 @@ impl std::fmt::Display for CodeError {
 }
 
 #[cfg(feature = "totp")]
-impl std::error::Error for CodeError {}
+impl std::error::Error for CodeError {
+    /// `Tenancy` shows its error's own text, so the chain goes on below it.
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Refused(_) => None,
+            Self::Tenancy(e) => e.source(),
+        }
+    }
+}
 
 /// Whether the tenant's SSO rules let `user` use a password (always without
 /// `sso`). An error is no answer: say "try again" and count no failure.
 pub(crate) async fn password_login_allowed(
-    pool: &crate::sql::Pool,
-    registry: Option<&crate::sql::Pool>,
+    pool: &Pool,
+    registry: Option<&Pool>,
     user: &User,
-) -> Result<bool, crate::sql::ExecError> {
+) -> Result<bool, ExecError> {
     #[cfg(feature = "sso")]
     {
         crate::auth::sso::lifecycle::password_rules(pool, registry, user).await
@@ -546,7 +561,7 @@ pub(crate) async fn password_login_allowed(
 /// [`check_operator_password`] for a tenant user. With `pool`, the
 /// tenant's SSO rules may refuse the password too.
 async fn check_user_password(
-    pool: Option<&crate::sql::Pool>,
+    pool: Option<&Pool>,
     user: Option<User>,
     password: &str,
 ) -> Result<Option<PasswordVerified<User>>, TenancyError> {
@@ -555,7 +570,9 @@ async fn check_user_password(
         password::verify_dummy_async(password).await?;
         return Ok(None);
     };
-    let outcome = password::verify_login_in(HashLane::Login, password, &user.password_hash).await?;
+    let stored = &user.password_hash;
+    let outcome =
+        password::check_login_in::<User>(HashLane::Login, password, stored, &user.id).await?;
     if !user.active || !outcome.is_match() {
         return Ok(None);
     }
@@ -663,14 +680,7 @@ pub fn validate_tenant_user_schema(schema: &crate::core::ModelSchema) -> Result<
 /// headers; the caller surfaces a 401 in that case.
 #[must_use]
 pub fn parse_basic_auth(header_value: Option<&str>) -> Option<(String, String)> {
-    let raw = header_value?;
-    let encoded = raw.strip_prefix("Basic ")?;
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(encoded.trim())
-        .ok()?;
-    let s = String::from_utf8(decoded).ok()?;
-    let (user, pass) = s.split_once(':')?;
-    Some((user.to_owned(), pass.to_owned()))
+    crate::auth::basic::credentials(header_value?)
 }
 
 #[cfg(test)]
@@ -712,7 +722,7 @@ mod tests {
         else {
             panic!("no password_hash: {values:?}");
         };
-        let ok = password::verify_async("typed-pw-1158", hash).await;
+        let ok = password::is_current("typed-pw-1158", hash).await;
         assert!(ok.unwrap(), "{hash}");
     }
 
@@ -771,7 +781,7 @@ mod tests {
         pub password_hash: String,
         pub is_superuser: bool,
         pub active: bool,
-        pub created_at: chrono::DateTime<chrono::Utc>,
+        pub created_at: DateTime<Utc>,
         // `data` deliberately omitted
     }
 

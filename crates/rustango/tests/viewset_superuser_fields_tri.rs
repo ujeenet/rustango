@@ -4,13 +4,16 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::{body, Extension, Router};
 use rustango::api::viewset::ViewSet;
-use rustango::auth::AuthenticatedUser;
+use rustango::auth::permissions::Grantor;
 use rustango::auth::User;
+use rustango::auth::{AuthenticatedUser, UserId};
 use rustango::core::Column as _;
 use rustango::core::Model as _;
 use rustango::sql::{FetcherPool as _, Pool};
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
+use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
 /// A model with an admin `add` hook, to check the ViewSet runs it.
@@ -25,14 +28,14 @@ pub struct Hooked {
 }
 
 /// Denies a request with `x-deny`, and a row labelled `blocked`.
-fn add_hook(parts: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
+fn add_hook(parts: &axum::http::request::Parts, row: Option<&Value>) -> bool {
     !parts.headers.contains_key("x-deny") && row.is_none_or(|r| r["label"] != "blocked")
 }
 rustango::register_object_permission!("vsf_hooked", "add", add_hook);
 
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
     rustango::testkit::matrix::fresh_table::<Hooked>(pool).await;
@@ -47,16 +50,16 @@ fn unique(prefix: &str) -> String {
 }
 
 /// `/users` over `rustango_users`, the caller signed in as `superuser` or not.
-fn app(pool: &Pool, superuser: bool) -> axum::Router {
-    anonymous(pool).layer(axum::Extension(
-        AuthenticatedUser::new(rustango::auth::UserId::new(1), "caller").superuser(superuser),
+fn app(pool: &Pool, superuser: bool) -> Router {
+    anonymous(pool).layer(Extension(
+        AuthenticatedUser::new(UserId::new(1), "caller").superuser(superuser),
     ))
 }
 
 /// `/users` with no `AuthenticatedUser` at all. `is_superuser` is listed, so
 /// only the superuser rule keeps a member from writing it; `password_hash`
 /// is a credential no ViewSet may list, so no body can set it.
-fn anonymous(pool: &Pool) -> axum::Router {
+fn anonymous(pool: &Pool) -> Router {
     let fields = &[
         "id",
         "username",
@@ -71,19 +74,14 @@ fn anonymous(pool: &Pool) -> axum::Router {
 }
 
 /// A full user body that asks for superuser and a new hash.
-fn full_body(username: &str) -> serde_json::Value {
-    serde_json::json!({
+fn full_body(username: &str) -> Value {
+    json!({
         "username": username, "password_hash": "new-hash", "is_superuser": true,
         "active": true, "created_at": "2024-01-01T00:00:00Z", "data": {}
     })
 }
 
-async fn send(
-    app: axum::Router,
-    method: &str,
-    uri: &str,
-    body: serde_json::Value,
-) -> (StatusCode, String) {
+async fn send(app: Router, method: &str, uri: &str, body: Value) -> (StatusCode, String) {
     let res = app
         .oneshot(
             Request::builder()
@@ -96,9 +94,7 @@ async fn send(
         .await
         .unwrap();
     let status = res.status();
-    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -124,7 +120,7 @@ async fn by_name(pool: &Pool, username: &str) -> User {
 }
 
 async fn seed(pool: &Pool) -> (i64, String) {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = unique("vsu");
     u.password_hash = "old-hash".into();
     u.insert(pool).await.expect("seed");
@@ -134,7 +130,7 @@ async fn seed(pool: &Pool) -> (i64, String) {
 async fn a_member_cannot_grant_superuser_or_set_a_hash(pool: &Pool) {
     let (id, _) = seed(pool).await;
     let renamed = unique("vsr");
-    let body = serde_json::json!({
+    let body = json!({
         "username": renamed, "is_superuser": true, "password_hash": "new-hash"
     });
     let (status, res) = send(app(pool, false), "PATCH", &format!("/users/{id}"), body).await;
@@ -146,7 +142,7 @@ async fn a_member_cannot_grant_superuser_or_set_a_hash(pool: &Pool) {
 
 async fn a_member_cannot_create_a_superuser(pool: &Pool) {
     let name = unique("vsc");
-    let body = serde_json::json!({
+    let body = json!({
         "username": name, "password_hash": "h", "is_superuser": true,
         "active": true, "created_at": "2024-01-01T00:00:00Z", "data": {}
     });
@@ -173,7 +169,7 @@ async fn a_member_put_keeps_them(pool: &Pool) {
 
 async fn a_member_bulk_create_keeps_them(pool: &Pool) {
     let (a, b) = (unique("vsba"), unique("vsbb"));
-    let body = serde_json::json!([full_body(&a), full_body(&b)]);
+    let body = json!([full_body(&a), full_body(&b)]);
     let (status, res) = send(app(pool, false), "POST", "/users", body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
     assert!(absent(pool, &a).await && absent(pool, &b).await);
@@ -183,7 +179,7 @@ async fn a_member_bulk_create_keeps_them(pool: &Pool) {
 async fn an_anonymous_write_keeps_them(pool: &Pool) {
     let (id, _) = seed(pool).await;
     let renamed = unique("vsn");
-    let body = serde_json::json!({ "username": renamed, "is_superuser": true });
+    let body = json!({ "username": renamed, "is_superuser": true });
     let (status, res) = send(anonymous(pool), "PATCH", &format!("/users/{id}"), body).await;
     assert!(status.is_success(), "{status}: {res}");
     assert!(!by_name(pool, &renamed).await.is_superuser);
@@ -196,7 +192,7 @@ async fn an_anonymous_write_keeps_them(pool: &Pool) {
 /// A body of only locked fields answers like an update that changed nothing.
 async fn a_locked_only_patch_is_a_no_op(pool: &Pool) {
     let (id, name) = seed(pool).await;
-    let body = serde_json::json!({ "is_superuser": true, "password_hash": "new-hash" });
+    let body = json!({ "is_superuser": true, "password_hash": "new-hash" });
     let (status, res) = send(app(pool, false), "PATCH", &format!("/users/{id}"), body).await;
     assert_eq!(status, StatusCode::OK, "{res}");
     let u = by_name(pool, &name).await;
@@ -207,7 +203,7 @@ async fn a_locked_only_patch_is_a_no_op(pool: &Pool) {
 /// The control: a superuser principal writes them.
 async fn a_superuser_writes_them(pool: &Pool) {
     let (id, name) = seed(pool).await;
-    let body = serde_json::json!({ "is_superuser": true, "password_hash": "new-hash" });
+    let body = json!({ "is_superuser": true, "password_hash": "new-hash" });
     let (status, res) = send(app(pool, true), "PATCH", &format!("/users/{id}"), body).await;
     assert!(status.is_success(), "{status}: {res}");
     let u = by_name(pool, &name).await;
@@ -222,10 +218,10 @@ async fn a_superuser_writes_them(pool: &Pool) {
 /// cannot grant superuser there.
 async fn a_tenant_superuser_cannot_write_them_on_a_shared_pool(pool: &Pool) {
     let (id, name) = seed(pool).await;
-    let app = app(pool, true).layer(axum::Extension(rustango::core::tenant::TenantSlug::new(
+    let app = app(pool, true).layer(Extension(rustango::core::tenant::TenantSlug::new(
         1, "acme",
     )));
-    let body = serde_json::json!({ "is_superuser": true });
+    let body = json!({ "is_superuser": true });
     let (status, res) = send(app, "PATCH", &format!("/users/{id}"), body).await;
     assert!(status.is_success(), "{status}: {res}");
     assert!(
@@ -242,7 +238,7 @@ async fn create_runs_the_add_hooks(pool: &Pool) {
         .skip_object_permissions()
         .router("/hooked", pool.clone());
     let app = vs().router("/hooked", pool.clone());
-    let post_to = |app: &axum::Router, body: serde_json::Value, deny: bool| {
+    let post_to = |app: &Router, body: Value, deny: bool| {
         let mut req = Request::builder()
             .method("POST")
             .uri("/hooked")
@@ -254,20 +250,16 @@ async fn create_runs_the_add_hooks(pool: &Pool) {
             .oneshot(req.body(Body::from(body.to_string())).unwrap())
     };
     let post = |body, deny| post_to(&app, body, deny);
-    let ok = serde_json::json!({ "label": "ok" });
+    let ok = json!({ "label": "ok" });
     let res = post(ok.clone(), true).await.unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
-    let res = post(serde_json::json!({ "label": "blocked" }), false)
-        .await
-        .unwrap();
+    let res = post(json!({ "label": "blocked" }), false).await.unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
-    let bulk = serde_json::json!([{ "label": "first" }, { "label": "blocked" }]);
+    let bulk = json!([{ "label": "first" }, { "label": "blocked" }]);
     let res = post(bulk, false).await.unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
-    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let bytes = body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["details"]["index"], 1, "{body}");
     let labels = || async {
         Hooked::objects()
@@ -285,7 +277,7 @@ async fn create_runs_the_add_hooks(pool: &Pool) {
     assert_eq!(res.status(), StatusCode::CREATED);
     assert_eq!(labels().await, ["ok"]);
     // Skipped: the app's hooks do not apply.
-    let blocked = serde_json::json!({ "label": "blocked" });
+    let blocked = json!({ "label": "blocked" });
     let res = post_to(&skipped_app, blocked, true).await.unwrap();
     assert_eq!(res.status(), StatusCode::CREATED);
     assert_eq!(labels().await, ["blocked", "ok"]);
@@ -299,7 +291,7 @@ async fn a_write_echoes_only_with_the_view_perm(pool: &Pool) {
     let (uid, _) = seed(pool).await;
     for cn in ["vsf_hooked.add", "vsf_hooked.change"] {
         set_user_perm(
-            rustango::auth::permissions::Grantor::System,
+            Grantor::System,
             rustango::auth::permissions::UserId::new(uid),
             cn,
             true,
@@ -320,12 +312,12 @@ async fn a_write_echoes_only_with_the_view_perm(pool: &Pool) {
                     .with_destroy(cn("delete")),
             )
             .router("/hooked", pool.clone())
-            .layer(axum::Extension(AuthenticatedUser::new(
-                rustango::auth::UserId::new(uid),
+            .layer(Extension(AuthenticatedUser::new(
+                UserId::new(uid),
                 "member",
             )))
     };
-    let nested = axum::Router::new().nest("/api", app());
+    let nested = Router::new().nest("/api", app());
     let res = nested
         .oneshot(
             Request::builder()
@@ -347,28 +339,23 @@ async fn a_write_echoes_only_with_the_view_perm(pool: &Pool) {
         res.headers().get("location").and_then(|v| v.to_str().ok()),
         Some(format!("/api/hooked/{id}").as_str())
     );
-    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let only_pk = serde_json::json!({ "id": id });
-    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let bytes = body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let only_pk = json!({ "id": id });
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body, only_pk, "create echoed more than the pk");
-    let patch = serde_json::json!({ "label": "b" });
+    let patch = json!({ "label": "b" });
     let (status, body) = send(app(), "PATCH", &format!("/hooked/{id}"), patch.clone()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
-        only_pk
-    );
-    let bulk = serde_json::json!([{ "label": "c" }]);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), only_pk);
+    let bulk = json!([{ "label": "c" }]);
     let (status, body) = send(app(), "POST", "/hooked", bulk).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let rows: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let rows: Value = serde_json::from_str(&body).unwrap();
     let keys: Vec<_> = rows[0].as_object().expect("pk object").keys().collect();
     assert_eq!(keys, ["id"], "{body}");
 
     set_user_perm(
-        rustango::auth::permissions::Grantor::System,
+        Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "vsf_hooked.view",
         true,

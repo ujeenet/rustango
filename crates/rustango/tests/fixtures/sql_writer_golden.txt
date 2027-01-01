@@ -346,7 +346,7 @@ SELECT `id`, `author`, `category`, `title`, `slug`, `body`, `views`, `published`
 SELECT "id", "author", "category", "title", "slug", "body", "views", "published", "created", "data" FROM "gold_post" WHERE "views" IS NOT ?
 [I64(3)]
 == op_is_not_distinct_from / postgres ==
-SELECT "id", "author", "category", "title", "slug", "body", "views", "published", "created", "data" FROM "gold_post" WHERE "category" IS NOT DISTINCT FROM $1
+SELECT "id", "author", "category", "title", "slug", "body", "views", "published", "created", "data" FROM "gold_post" WHERE "category" IS NOT DISTINCT FROM $1::BIGINT
 [Null]
 == op_is_not_distinct_from / mysql ==
 SELECT `id`, `author`, `category`, `title`, `slug`, `body`, `views`, `published`, `created`, `data` FROM `gold_post` WHERE `category` <=> ?

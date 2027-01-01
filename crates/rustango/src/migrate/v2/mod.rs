@@ -1,6 +1,8 @@
 //! Migrations engine v2: the file format, loader, checksum, state by replay,
 //! renderer, ledger, runner, `make`, `check` and the `dbmigrate` commands.
 
+use std::fmt;
+
 pub(crate) mod adopt;
 pub(crate) mod catalog;
 pub(crate) mod check;
@@ -201,8 +203,8 @@ impl Code {
     }
 }
 
-impl std::fmt::Display for Code {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Code {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }

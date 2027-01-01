@@ -16,6 +16,7 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
@@ -52,7 +53,7 @@ async fn fresh_pool() -> Pool {
     Pool::Sqlite(sq)
 }
 
-fn app(pool: Pool) -> axum::Router {
+fn app(pool: Pool) -> Router {
     rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "status", "rating"])
         .allow_anonymous()
         .page_size(50)
@@ -77,7 +78,7 @@ fn ids(body: &Value) -> Vec<i64> {
         .collect()
 }
 
-async fn seed(app: &axum::Router) {
+async fn seed(app: &Router) {
     for (title, status, rating) in [
         ("a", "draft", 3),
         ("b", "published", 1),

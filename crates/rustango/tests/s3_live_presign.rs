@@ -7,16 +7,17 @@
 //! Skipped silently when RUSTANGO_S3_TEST_KEY etc. aren't set.
 
 use rustango::storage::s3::{BucketVersioning, S3Config, S3Credentials, S3Storage};
-use rustango::storage::{PutConditions, Storage};
+use rustango::storage::{ByteStream, PutConditions, Storage};
+use std::env;
 use std::time::Duration;
 
 /// `RUSTANGO_S3_TEST_SESSION_TOKEN` is set when the keys are STS ones.
 fn storage_with(token: Option<String>) -> Option<S3Storage> {
-    let key = std::env::var("RUSTANGO_S3_TEST_KEY").ok()?;
-    let secret = std::env::var("RUSTANGO_S3_TEST_SECRET").ok()?;
-    let bucket = std::env::var("RUSTANGO_S3_TEST_BUCKET").ok()?;
-    let endpoint = std::env::var("RUSTANGO_S3_TEST_ENDPOINT").ok();
-    let region = std::env::var("RUSTANGO_S3_TEST_REGION").unwrap_or_else(|_| "us-east-1".into());
+    let key = env::var("RUSTANGO_S3_TEST_KEY").ok()?;
+    let secret = env::var("RUSTANGO_S3_TEST_SECRET").ok()?;
+    let bucket = env::var("RUSTANGO_S3_TEST_BUCKET").ok()?;
+    let endpoint = env::var("RUSTANGO_S3_TEST_ENDPOINT").ok();
+    let region = env::var("RUSTANGO_S3_TEST_REGION").unwrap_or_else(|_| "us-east-1".into());
     let mut cfg = S3Config::new(bucket, region).with_path_style(endpoint.is_some());
     cfg.endpoint = endpoint;
     let mut creds = S3Credentials::new(key, secret);
@@ -27,7 +28,7 @@ fn storage_with(token: Option<String>) -> Option<S3Storage> {
 }
 
 fn maybe_storage() -> Option<S3Storage> {
-    storage_with(std::env::var("RUSTANGO_S3_TEST_SESSION_TOKEN").ok())
+    storage_with(env::var("RUSTANGO_S3_TEST_SESSION_TOKEN").ok())
 }
 
 /// With STS keys, the token is what makes requests pass, so the
@@ -35,7 +36,7 @@ fn maybe_storage() -> Option<S3Storage> {
 #[tokio::test]
 async fn temporary_keys_need_their_session_token() {
     let (Ok(_), Some(storage), Some(no_token)) = (
-        std::env::var("RUSTANGO_S3_TEST_SESSION_TOKEN"),
+        env::var("RUSTANGO_S3_TEST_SESSION_TOKEN"),
         maybe_storage(),
         storage_with(None),
     ) else {
@@ -302,7 +303,7 @@ async fn presigned_put_create_only_refuses_a_replay() {
     storage.delete(&key).await.expect("delete");
 }
 
-async fn read_all(s: rustango::storage::ByteStream) -> Vec<u8> {
+async fn read_all(s: ByteStream) -> Vec<u8> {
     use http_body_util::BodyExt as _;
     let body = axum::body::Body::from_stream(s);
     body.collect().await.expect("read").to_bytes().to_vec()
@@ -312,7 +313,6 @@ async fn read_all(s: rustango::storage::ByteStream) -> Vec<u8> {
 /// each chunk, create-only holds, and a cut-short body stores nothing.
 #[tokio::test]
 async fn save_stream_round_trip_create_only_and_cut_short() {
-    use rustango::storage::ByteStream;
     let Some(storage) = maybe_storage() else {
         eprintln!("skipping — set RUSTANGO_S3_TEST_KEY etc.");
         return;
@@ -383,10 +383,10 @@ async fn a_refused_request_carries_its_status() {
         return;
     };
     let mut cfg = S3Config::new(
-        std::env::var("RUSTANGO_S3_TEST_BUCKET").unwrap(),
-        std::env::var("RUSTANGO_S3_TEST_REGION").unwrap_or_else(|_| "us-east-1".into()),
+        env::var("RUSTANGO_S3_TEST_BUCKET").unwrap(),
+        env::var("RUSTANGO_S3_TEST_REGION").unwrap_or_else(|_| "us-east-1".into()),
     );
-    cfg.endpoint = std::env::var("RUSTANGO_S3_TEST_ENDPOINT").ok();
+    cfg.endpoint = env::var("RUSTANGO_S3_TEST_ENDPOINT").ok();
     let path_style = cfg.endpoint.is_some();
     let cfg = cfg.with_path_style(path_style);
     let wrong = S3Storage::new(cfg, S3Credentials::new("nobody", "wrong-secret"));

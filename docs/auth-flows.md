@@ -149,9 +149,9 @@ let user_id = confirm_password_reset_single_use(
 ).await?;                      // a replay → Err(AuthFlowError::AlreadyUsed)
 ```
 
-`_single_use_into` takes the same table/columns as `_into`. The password policy
-is checked *before* the token is consumed, so a rejected password does not cost
-the user their link.
+`_single_use_into` takes the same table/columns as `_into`. The token is consumed
+only once the new password is ready to store. A rejected password, a busy server
+or a failed database does not cost the user their link.
 
 The used-marker lives in the cache, not in the token, so every replica must
 share one cache — two instances means two blacklists and no enforcement.
@@ -214,7 +214,8 @@ part of the same call ([above](#make-the-link-single-use)):
 Back it with a **shared** cache (Redis) in production so a token can't be replayed
 against a different replica. The check is one atomic `Cache::add` and fails closed:
 a cache error, or a `NullCache`, refuses rather than risk a replay. A custom `Cache`
-must implement `add` atomically; every shipped backend does.
+must implement `add` atomically; every shipped backend does. An in-memory cache
+is named once in the log (target `rustango::security_stores`).
 
 ---
 

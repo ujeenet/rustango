@@ -1,13 +1,14 @@
 //! Pure unit tests for `migrate::invert`.
 
 use rustango::migrate::{invert, DataOp, Operation, SchemaChange, SchemaSnapshot, TableSnapshot};
+use serde_json::json;
 
 fn empty() -> SchemaSnapshot {
     SchemaSnapshot::new(vec![])
 }
 
 fn user_table() -> TableSnapshot {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "name": "user",
         "model": "U",
         "fields": [
@@ -351,7 +352,7 @@ fn invert_rename_column_swaps_old_and_new() {
 // ---------------- composite-FK invert (F.5b) ----------------
 
 fn pair_table_with_composite_fk() -> TableSnapshot {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "name": "pair",
         "model": "Pair",
         "fields": [
@@ -430,7 +431,7 @@ fn rename(old: &str, new: &str) -> Operation {
 
 /// `pair` with an index on `left_id`, before a migration renames it.
 fn pair_with_index() -> SchemaSnapshot {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "tables": [pair_table_with_composite_fk()],
         "indexes": [{"name": "pair_left_ix", "table": "pair", "columns": ["left_id"],
                      "unique": false}]
@@ -503,7 +504,7 @@ fn invert_recreates_a_dropped_index_under_the_names_at_its_op() {
 /// A CHECK's text holds `prev`'s names, so it comes back after the renames.
 #[test]
 fn invert_recreates_a_check_once_its_renames_are_undone() {
-    let prev: SchemaSnapshot = serde_json::from_value(serde_json::json!({
+    let prev: SchemaSnapshot = serde_json::from_value(json!({
         "tables": [pair_table_with_composite_fk()],
         "checks": [{"name": "pair_left_ck", "table": "pair", "expr": "left_id > 0"}]
     }))
@@ -536,7 +537,7 @@ fn invert_recreates_a_check_once_its_renames_are_undone() {
 /// Dropped with its renamed table, the CHECK still comes back once, last.
 #[test]
 fn invert_recreates_a_check_of_a_dropped_renamed_table_once() {
-    let prev: SchemaSnapshot = serde_json::from_value(serde_json::json!({
+    let prev: SchemaSnapshot = serde_json::from_value(json!({
         "tables": [pair_table_with_composite_fk()],
         "checks": [{"name": "pair_left_ck", "table": "pair", "expr": "left_id > 0"}]
     }))

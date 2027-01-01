@@ -6,6 +6,7 @@
 
 #![cfg(feature = "sqlite")]
 
+use chrono::{DateTime, Utc};
 use rustango::sql::{sqlx, Pool};
 use rustango::Model;
 
@@ -17,7 +18,7 @@ pub struct Post {
     pub id: i64,
     #[rustango(max_length = 80)]
     pub title: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -26,7 +27,7 @@ pub struct Post {
 pub struct PlainPost {
     #[rustango(primary_key)]
     pub id: i64,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: DateTime<Utc>,
 }
 
 async fn fresh_pool() -> Pool {

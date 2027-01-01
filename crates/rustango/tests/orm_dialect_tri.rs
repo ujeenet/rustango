@@ -3,15 +3,25 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use chrono::{DateTime, NaiveDate, Utc};
+use rust_decimal::Decimal;
+use rustango::core::case::case;
+use rustango::core::funcs::{self, now};
 use rustango::core::joins::aliased;
 use rustango::core::{
-    AggregateExpr, BulkInsertQuery, ConflictClause, Filter, InsertQuery, Op, SearchClause,
-    SqlValue, WhereExpr,
+    aggregates, AggregateExpr, BinOp, BulkInsertQuery, ConflictClause, Expr, FieldType, Filter,
+    InsertQuery, NullsOrder, Op, SearchClause, SqlValue, WhereExpr, F,
 };
 use rustango::prelude::*;
-use rustango::sql::{Auto, InsertReturningPool, Pool};
-use rustango::testkit::matrix::fresh_table;
-use rustango::{tri_dialect_test, Model};
+use rustango::sql::{
+    raw_execute_tx, sqlx, Auto, DialectKind, ExecError, ForeignKey, InsertReturningPool, Pool,
+};
+use rustango::testkit::matrix;
+#[cfg(feature = "postgres")]
+use rustango::testkit::matrix::Backend;
+use rustango::testkit::matrix::{drop_table, fresh_table};
+use rustango::{sql, tri_dialect_test, Model};
+use std::f64::consts;
 
 /// A natural string PK: no `id` column at all.
 #[derive(Model, Debug, Clone)]
@@ -63,8 +73,8 @@ pub struct Meas {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
     pub n: i64,
-    pub at: chrono::DateTime<chrono::Utc>,
-    pub taken_on: chrono::NaiveDate,
+    pub at: DateTime<Utc>,
+    pub taken_on: NaiveDate,
 }
 
 /// A `now()` column default.
@@ -76,7 +86,7 @@ pub struct Stamp {
     pub id: Auto<i64>,
     pub n: i64,
     #[rustango(default = "now()")]
-    pub at: chrono::DateTime<chrono::Utc>,
+    pub at: DateTime<Utc>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -85,7 +95,7 @@ pub struct Stamp {
 pub struct Reading {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    pub meas: rustango::sql::ForeignKey<Meas>,
+    pub meas: ForeignKey<Meas>,
 }
 
 /// Comments ending in `\`, which closed nothing on MySQL.
@@ -118,7 +128,7 @@ pub struct Account {
 /// Seed one `Meas` row at the RFC 3339 instant `at`, plus a `Reading`
 /// of it.
 async fn seed_meas(pool: &Pool, n: i64, at: &str) {
-    let at: chrono::DateTime<chrono::Utc> = at.parse().expect("instant");
+    let at: DateTime<Utc> = at.parse().expect("instant");
     let mut m = Meas {
         id: Auto::default(),
         n,
@@ -128,7 +138,7 @@ async fn seed_meas(pool: &Pool, n: i64, at: &str) {
     m.insert(pool).await.expect("seed meas");
     Reading {
         id: Auto::default(),
-        meas: rustango::sql::ForeignKey::new(m.id.get().copied().expect("id")),
+        meas: ForeignKey::new(m.id.get().copied().expect("id")),
     }
     .insert(pool)
     .await
@@ -152,6 +162,17 @@ pub struct CiName {
     pub id: i64,
     #[rustango(citext, max_length = 40)]
     pub name: String,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "orm_dialect_tri_price")]
+#[rustango(app = "orm_dialect_tri")]
+pub struct Price {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(max_digits = 12, decimal_places = 2)]
+    pub amount: Decimal,
+    pub weight: f64,
 }
 
 /// As in PG's citext, accents and trailing spaces still count.
@@ -199,6 +220,35 @@ async fn citext_filter_ignores_case(pool: &Pool) {
     assert_eq!(ids("name__ne", "BOB".into()).await, Vec::<i64>::new(), "<>");
 }
 
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "orm_dialect_tri_ci_pet")]
+#[rustango(app = "orm_dialect_tri")]
+pub struct CiPet {
+    #[rustango(primary_key)]
+    pub id: i64,
+    pub owner: ForeignKey<CiName>,
+}
+
+/// As above, over a relation.
+async fn citext_filter_over_a_relation_ignores_case(pool: &Pool) {
+    // The pets reference the names: they go first, also after a failed run.
+    drop_table(pool, CiPet::SCHEMA.table).await;
+    citext_filter_ignores_case(pool).await;
+    fresh_table::<CiPet>(pool).await;
+    let owner = ForeignKey::new(1);
+    CiPet { id: 7, owner }.insert(pool).await.unwrap();
+    let ids = |key: &'static str, v: SqlValue| async move {
+        let rows = CiPet::objects().filter(key, v).fetch(pool).await;
+        rows.unwrap().into_iter().map(|r| r.id).collect::<Vec<_>>()
+    };
+    let list = |a: &str, b: &str| SqlValue::List(vec![a.into(), b.into()]);
+    assert_eq!(ids("owner__name", "BOB".into()).await, [7], "=");
+    assert_eq!(ids("owner__name__in", list("BOB", "X")).await, [7], "IN");
+    let between = ids("owner__name__between", list("BOA", "BOC")).await;
+    assert_eq!(between, [7], "BETWEEN");
+    drop_table(pool, CiPet::SCHEMA.table).await;
+}
+
 /// A PK whose SQL column differs from its field name.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "orm_dialect_tri_acct")]
@@ -216,7 +266,7 @@ pub struct Acct {
 pub struct Entry {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    pub acct: rustango::sql::ForeignKey<Acct, i64, rustango::col!(Acct::number)>,
+    pub acct: ForeignKey<Acct, i64, rustango::col!(Acct::number)>,
 }
 
 /// A UUID PK whose DB default SQLite stores as TEXT.
@@ -241,7 +291,7 @@ async fn insert_reads_back_a_text_uuid_key(pool: &Pool) {
         name: "k".into(),
     };
     let got = k.insert(pool).await;
-    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+    if pool.dialect().kind() == DialectKind::Mysql {
         assert!(got.is_err(), "MySQL cannot read the key back: {got:?}");
         return;
     }
@@ -285,7 +335,7 @@ async fn pk_lookups_on_a_renamed_pk_column(pool: &Pool) {
     assert_eq!(pks.len(), 2);
     let mut e = Entry {
         id: Auto::default(),
-        acct: rustango::sql::ForeignKey::new(2),
+        acct: ForeignKey::new(2),
     };
     e.insert(pool).await.expect("seed entry");
     assert_eq!(
@@ -342,7 +392,6 @@ async fn distinct_on_pages_the_survivors(pool: &Pool) {
 
 /// The `distinct_on` fallback picks each survivor by the NULLS order too.
 async fn distinct_on_honours_nulls_order(pool: &Pool) {
-    use rustango::core::NullsOrder;
     for (slug, title, parent) in [
         ("a", "x", None),
         ("b", "x", Some(5)),
@@ -370,7 +419,6 @@ async fn distinct_on_honours_nulls_order(pool: &Pool) {
 /// `reverse()` is the flip `last()` uses: NULLs change ends, and each
 /// `distinct_on` group keeps the row it picked.
 async fn reverse_flips_nulls_and_keeps_distinct_on_rows(pool: &Pool) {
-    use rustango::core::NullsOrder;
     for (slug, title, parent) in [
         ("a", "x", Some(5)),
         ("b", "x", Some(2)),
@@ -415,8 +463,8 @@ async fn reverse_flips_nulls_and_keeps_distinct_on_rows(pool: &Pool) {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn pg_bulk_insert_reads_back_a_default_uuid_key() {
-    let _guard = rustango::testkit::matrix::live_lock().lock().await;
-    let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
+    let _guard = matrix::live_lock().lock().await;
+    let Some(pool) = Backend::Postgres.pool().await else {
         eprintln!("DATABASE_URL not set — skipping");
         return;
     };
@@ -464,8 +512,8 @@ pub struct WideFixed {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn pg_bulk_insert_chunks_past_the_bind_cap() {
-    let _guard = rustango::testkit::matrix::live_lock().lock().await;
-    let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
+    let _guard = matrix::live_lock().lock().await;
+    let Some(pool) = Backend::Postgres.pool().await else {
         eprintln!("DATABASE_URL not set — skipping");
         return;
     };
@@ -520,8 +568,8 @@ async fn pg_bulk_insert_chunks_past_the_bind_cap() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn pg_bulk_insert_on_chunks_and_stays_atomic() {
-    let _guard = rustango::testkit::matrix::live_lock().lock().await;
-    let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
+    let _guard = matrix::live_lock().lock().await;
+    let Some(pool) = Backend::Postgres.pool().await else {
         eprintln!("DATABASE_URL not set — skipping");
         return;
     };
@@ -539,7 +587,7 @@ async fn pg_bulk_insert_on_chunks_and_stays_atomic() {
             f: n,
         })
         .collect();
-    let mut tx = rustango::sql::transaction_pool(&pool).await.unwrap();
+    let mut tx = sql::transaction_pool(&pool).await.unwrap();
     Wide::bulk_insert_on(&mut rows, &mut tx)
         .await
         .expect("chunked bulk on a transaction");
@@ -644,7 +692,7 @@ async fn distinct_on_keeps_join_columns_and_order(pool: &Pool) {
         .id;
     Reading {
         id: Auto::default(),
-        meas: rustango::sql::ForeignKey::new(first.get().copied().expect("id")),
+        meas: ForeignKey::new(first.get().copied().expect("id")),
     }
     .insert(pool)
     .await
@@ -678,13 +726,13 @@ async fn setup(pool: &Pool) {
     fresh_table::<Code>(pool).await;
     fresh_table::<Post>(pool).await;
     fresh_table::<Blob>(pool).await;
-    rustango::testkit::matrix::drop_table(pool, Reading::SCHEMA.table).await;
+    matrix::drop_table(pool, Reading::SCHEMA.table).await;
     fresh_table::<Meas>(pool).await;
     fresh_table::<Stamp>(pool).await;
     fresh_table::<Reading>(pool).await;
     fresh_table::<Noted>(pool).await;
     fresh_table::<Account>(pool).await;
-    rustango::testkit::matrix::drop_table(pool, Entry::SCHEMA.table).await;
+    matrix::drop_table(pool, Entry::SCHEMA.table).await;
     fresh_table::<Acct>(pool).await;
     fresh_table::<Entry>(pool).await;
     fresh_table::<TextKey>(pool).await;
@@ -755,17 +803,12 @@ async fn insert_or_ignore_reports_a_skip_on_an_auto_pk(pool: &Pool) {
     )
     .returning(vec!["id"])
     .on_conflict(ConflictClause::DoNothing);
-    let got = rustango::sql::insert_returning_pool(&q, pool).await;
+    let got = sql::insert_returning_pool(&q, pool).await;
     assert!(is_row_not_found(&got), "{got:?}");
 }
 
-fn is_row_not_found<T>(r: &Result<T, rustango::sql::ExecError>) -> bool {
-    matches!(
-        r,
-        Err(rustango::sql::ExecError::Driver(
-            rustango::sql::sqlx::Error::RowNotFound
-        ))
-    )
+fn is_row_not_found<T>(r: &Result<T, ExecError>) -> bool {
+    matches!(r, Err(ExecError::Driver(sqlx::Error::RowNotFound)))
 }
 
 /// A skip in a transaction is `RowNotFound`, and the skip's MySQL session
@@ -785,10 +828,10 @@ async fn skip_in_a_tx_leaves_no_stale_id(pool: &Pool) {
         vec![SqlValue::I64(50), SqlValue::from("y"), SqlValue::from("y")],
     )
     .returning(vec!["id"]);
-    let mut tx = rustango::sql::transaction_pool(pool).await.expect("begin");
-    let got = rustango::sql::insert_returning_tx(&skip, &mut tx).await;
+    let mut tx = sql::transaction_pool(pool).await.expect("begin");
+    let got = sql::insert_returning_tx(&skip, &mut tx).await;
     assert!(is_row_not_found(&got), "{got:?}");
-    let r = rustango::sql::insert_returning_tx(&explicit, &mut tx)
+    let r = sql::insert_returning_tx(&explicit, &mut tx)
         .await
         .expect("explicit pk");
     assert_eq!(reported_id(r), 50, "the explicit PK, not a stale id");
@@ -808,9 +851,7 @@ async fn upsert_reports_the_updated_row(pool: &Pool) {
     )
     .returning(vec!["id"])
     .on_conflict(ConflictClause::do_update(vec!["slug"], vec!["title"]));
-    let r = rustango::sql::insert_returning_pool(&q, pool)
-        .await
-        .expect("upsert");
+    let r = sql::insert_returning_pool(&q, pool).await.expect("upsert");
     assert_eq!(reported_id(r), a_id, "the id must name the updated row");
     assert_eq!(posts(pool).await[0].title, "A2");
 }
@@ -825,10 +866,10 @@ fn post_rows(rows: &[(&str, &str)]) -> BulkInsertQuery {
 
 /// MySQL failed with 1869 when two rows of one batch collided.
 async fn batch_conflicts_inside_one_insert(pool: &Pool) {
-    let mysql = pool.dialect().kind() == rustango::sql::DialectKind::Mysql;
+    let mysql = pool.dialect().kind() == DialectKind::Mysql;
     // Exact duplicates: the first row wins on every backend.
     let q = post_rows(&[("x", "1"), ("x", "2"), ("y", "3")]).on_conflict_do_nothing();
-    rustango::sql::bulk_insert_pool(&q, pool)
+    sql::bulk_insert_pool(&q, pool)
         .await
         .expect("do nothing, exact duplicates");
     let got: Vec<(String, String)> = posts(pool)
@@ -840,17 +881,17 @@ async fn batch_conflicts_inside_one_insert(pool: &Pool) {
 
     // Case variants collide only under MySQL's ci collation.
     let q = post_rows(&[("c", "1"), ("C", "2")]).on_conflict_do_nothing();
-    rustango::sql::bulk_insert_pool(&q, pool)
+    sql::bulk_insert_pool(&q, pool)
         .await
         .expect("do nothing, case variants");
     let q = post_rows(&[("d", "1"), ("D", "2")]).on_conflict_do_update(&["slug"], &["title"]);
-    rustango::sql::bulk_insert_pool(&q, pool)
+    sql::bulk_insert_pool(&q, pool)
         .await
         .expect("do update, case variants");
     // The PK's insert id rides in the `slug` assignment; it must still get the new value.
     let q = post_rows(&[("e", "1"), ("E", "2"), ("x", "9")])
         .on_conflict_do_update(&["slug"], &["slug", "title"]);
-    rustango::sql::bulk_insert_pool(&q, pool)
+    sql::bulk_insert_pool(&q, pool)
         .await
         .expect("do update of the conflict column");
     let got: Vec<(String, String)> = posts(pool)
@@ -974,7 +1015,7 @@ async fn paginated_union_counts_every_branch(pool: &Pool) {
         .union(Post::objects().filter("slug", "b"))
         .order_by(&[("id", false)])
         .limit(1);
-    let page = rustango::sql::fetch_paginated_pool(qs, pool)
+    let page = sql::fetch_paginated_pool(qs, pool)
         .await
         .expect("paginated union");
     assert_eq!(page.total, 2, "the total spans both branches");
@@ -991,13 +1032,13 @@ async fn paginated_union_with_an_offset(pool: &Pool) {
             .union(Post::objects().filter("slug", "c"))
             .order_by(&[("id", false)])
     };
-    let page = rustango::sql::fetch_paginated_pool(union().offset(1).limit(1), pool)
+    let page = sql::fetch_paginated_pool(union().offset(1).limit(1), pool)
         .await
         .expect("offset + limit");
     assert_eq!(page.total, 3);
     assert_eq!(slugs(&page.rows), ["b"]);
     // SQLite needs a LIMIT before OFFSET.
-    let page = rustango::sql::fetch_paginated_pool(union().offset(1), pool)
+    let page = sql::fetch_paginated_pool(union().offset(1), pool)
         .await
         .expect("offset only");
     assert_eq!(page.total, 3);
@@ -1037,9 +1078,7 @@ async fn distinct_on_keeps_search_and_derived_joins(pool: &Pool) {
 
     let mut q = by_title().compile().expect("compile");
     q.search = Some(SearchClause::new(vec!["title"], "ban"));
-    let rows: Vec<Post> = rustango::sql::select_rows_pool(&q, pool)
-        .await
-        .expect("search");
+    let rows: Vec<Post> = sql::select_rows_pool(&q, pool).await.expect("search");
     assert_eq!(slugs(&rows), ["c"]);
 
     let only_b = Post::objects().filter("slug", "b").compile().expect("sub");
@@ -1058,7 +1097,7 @@ async fn paginated_distinct_counts_distinct_rows(pool: &Pool) {
     let first = Meas::objects().fetch(pool).await.expect("meas")[0].id;
     Reading {
         id: Auto::default(),
-        meas: rustango::sql::ForeignKey::new(first.get().copied().expect("id")),
+        meas: ForeignKey::new(first.get().copied().expect("id")),
     }
     .insert(pool)
     .await
@@ -1075,7 +1114,7 @@ async fn paginated_distinct_counts_distinct_rows(pool: &Pool) {
         .distinct()
         .order_by(&[("id", false)])
         .limit(1);
-    let page = rustango::sql::fetch_paginated_pool(qs, pool)
+    let page = sql::fetch_paginated_pool(qs, pool)
         .await
         .expect("paginated distinct");
     assert_eq!((page.total, page.rows.len()), (2, 1));
@@ -1090,7 +1129,7 @@ async fn paginated_distinct_counts_distinct_rows(pool: &Pool) {
         .id;
     Reading {
         id: Auto::default(),
-        meas: rustango::sql::ForeignKey::new(second.get().copied().expect("id")),
+        meas: ForeignKey::new(second.get().copied().expect("id")),
     }
     .insert(pool)
     .await
@@ -1109,7 +1148,7 @@ async fn paginated_distinct_counts_distinct_rows(pool: &Pool) {
         .order_by(&[("id", false)])
         .offset(1)
         .limit(1);
-    let page = rustango::sql::fetch_paginated_pool(qs, pool)
+    let page = sql::fetch_paginated_pool(qs, pool)
         .await
         .expect("filtered distinct page");
     let ns: Vec<i64> = page.rows.iter().map(|m| m.n).collect();
@@ -1120,7 +1159,7 @@ async fn paginated_distinct_counts_distinct_rows(pool: &Pool) {
         .distinct_on(&["title"])
         .order_by(&[("title", false), ("id", false)])
         .limit(1);
-    let page = rustango::sql::fetch_paginated_pool(qs, pool)
+    let page = sql::fetch_paginated_pool(qs, pool)
         .await
         .expect("paginated distinct_on");
     assert_eq!((page.total, slugs(&page.rows)), (2, vec!["a"]));
@@ -1201,14 +1240,14 @@ async fn ilike_on_int_and_uuid_columns(pool: &Pool) {
     ] {
         let mut q = Blob::objects().compile().expect("compile");
         q.search = Some(SearchClause::new(vec![col], query.clone()));
-        let rows = rustango::sql::select_rows_pool(&q, pool).await;
+        let rows = sql::select_rows_pool(&q, pool).await;
         assert_eq!(got(rows.expect("search")), [want], "search {col}");
 
         // The lookup builder rejects a string on these fields; the IR does not.
         let mut q = Blob::objects().compile().expect("compile");
         q.where_clause =
             WhereExpr::Predicate(Filter::new(col, Op::ILikeEscaped, format!("%{query}%")));
-        let rows = rustango::sql::select_rows_pool(&q, pool).await;
+        let rows = sql::select_rows_pool(&q, pool).await;
         assert_eq!(got(rows.expect("ilike")), [want], "ilike {col}");
     }
 }
@@ -1237,7 +1276,7 @@ async fn like_on_int_and_uuid_columns(pool: &Pool) {
     b.insert(pool).await.expect("seed");
     let mut q = Blob::objects().compile().expect("compile");
     q.where_clause = WhereExpr::Predicate(Filter::new("token", Op::Like, "%2a4e-9b7d%"));
-    let rows: Result<Vec<Blob>, _> = rustango::sql::select_rows_pool(&q, pool).await;
+    let rows: Result<Vec<Blob>, _> = sql::select_rows_pool(&q, pool).await;
     assert_eq!(rows.expect("like uuid").len(), 1);
 }
 
@@ -1266,7 +1305,7 @@ async fn string_agg_delimiter_with_backslash(pool: &Pool) {
 
 /// A comment ending in `\` must create the table and read back as written.
 async fn comment_with_backslash(pool: &Pool) {
-    if pool.dialect().kind() != rustango::sql::DialectKind::Mysql {
+    if pool.dialect().kind() != DialectKind::Mysql {
         return; // `setup` already created the table on every backend.
     }
     let sql = format!(
@@ -1274,7 +1313,7 @@ async fn comment_with_backslash(pool: &Pool) {
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = {} AND COLUMN_NAME = 'n'",
         pool.dialect().placeholder(1)
     );
-    let got: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let got: Vec<(String,)> = sql::raw_query_pool(
         &sql,
         vec![SqlValue::String(Noted::SCHEMA.table.into())],
         pool,
@@ -1286,7 +1325,7 @@ async fn comment_with_backslash(pool: &Pool) {
 
 /// `values()` read date and timestamp cells as Null on PG and MySQL.
 async fn values_decode_dates_and_timestamps(pool: &Pool) {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return; // SQLite stores both as text.
     }
     seed_meas(pool, 0, "2024-01-06T12:30:00Z").await;
@@ -1295,14 +1334,13 @@ async fn values_decode_dates_and_timestamps(pool: &Pool) {
         .fetch(pool)
         .await
         .expect("values_dict");
-    let at: chrono::DateTime<chrono::Utc> = "2024-01-06T12:30:00Z".parse().unwrap();
+    let at: DateTime<Utc> = "2024-01-06T12:30:00Z".parse().unwrap();
     assert_eq!(dict[0]["at"], SqlValue::DateTime(at));
     assert_eq!(dict[0]["taken_on"], SqlValue::Date(at.date_naive()));
 }
 
 /// MySQL's `/` gave 3.5 for two integers, stored as 4.
 async fn integer_division_truncates(pool: &Pool) {
-    use rustango::core::{BinOp, Expr};
     seed_meas(pool, 7, "2024-01-01T00:00:00Z").await;
     let half = Expr::BinOp {
         left: Box::new(Expr::Column("n")),
@@ -1333,7 +1371,7 @@ async fn second_lookup_truncates(pool: &Pool) {
 /// A date lookup across a relation reads the joined column.
 async fn relation_date_lookup(pool: &Pool) {
     seed_meas(pool, 0, "2024-01-06T23:30:00Z").await;
-    let day = chrono::NaiveDate::from_ymd_opt(2024, 1, 6).unwrap();
+    let day = NaiveDate::from_ymd_opt(2024, 1, 6).unwrap();
     for (key, v) in [
         ("meas__at__date", SqlValue::Date(day)),
         ("meas__at__hour", SqlValue::I64(23)),
@@ -1368,7 +1406,7 @@ async fn upsert_never_updates_a_row_of_another_unique_key(pool: &Pool) {
         ],
     )
     .on_conflict(ConflictClause::do_update(vec!["email"], vec!["note"]));
-    let r = rustango::sql::insert_pool(&q, pool).await;
+    let r = sql::insert_pool(&q, pool).await;
     assert!(r.is_err(), "a username clash is not an email conflict");
     let bob: Vec<Account> = Account::objects()
         .filter("username", "bob")
@@ -1431,7 +1469,6 @@ async fn string_agg_passes_one_mebibyte(pool: &Pool) {
 /// MySQL's `NOW()` and `CAST(.. AS DATETIME/TIME)` dropped the fraction.
 async fn now_and_casts_keep_fractional_seconds(pool: &Pool) {
     use chrono::Timelike as _;
-    use rustango::core::{funcs::now, Expr, FieldType};
     seed_meas(pool, 0, "2024-01-01T10:00:00.5Z").await;
     let same = WhereExpr::ExprCompare {
         lhs: Expr::Cast {
@@ -1443,20 +1480,17 @@ async fn now_and_casts_keep_fractional_seconds(pool: &Pool) {
     };
     let n = Meas::objects().where_raw(same).count(pool).await;
     assert_eq!(n.expect("count"), 1, "CAST to DateTime keeps the fraction");
-    // SQLite has no TIME type; its cast is to TEXT.
-    if pool.dialect().kind() != rustango::sql::DialectKind::Sqlite {
-        let t = chrono::NaiveTime::from_hms_micro_opt(10, 0, 0, 250_000).unwrap();
-        let time = WhereExpr::ExprCompare {
-            lhs: Expr::Cast {
-                expr: Box::new(Expr::Literal(SqlValue::from("10:00:00.250000"))),
-                ty: FieldType::Time,
-            },
-            op: Op::Eq,
-            rhs: Expr::Literal(SqlValue::Time(t)),
-        };
-        let n = Meas::objects().where_raw(time).count(pool).await;
-        assert_eq!(n.expect("count"), 1, "CAST to Time keeps the fraction");
-    }
+    let t = chrono::NaiveTime::from_hms_micro_opt(10, 0, 0, 250_000).unwrap();
+    let time = WhereExpr::ExprCompare {
+        lhs: Expr::Cast {
+            expr: Box::new(Expr::Literal(SqlValue::from("10:00:00.250000"))),
+            ty: FieldType::Time,
+        },
+        op: Op::Eq,
+        rhs: Expr::Literal(SqlValue::Time(t)),
+    };
+    let n = Meas::objects().where_raw(time).count(pool).await;
+    assert_eq!(n.expect("count"), 1, "CAST to Time keeps the fraction");
     // A whole-second NOW() three times in a row means the fraction is gone.
     let mut fractions = Vec::new();
     for _ in 0..3 {
@@ -1480,9 +1514,7 @@ async fn now_and_casts_keep_fractional_seconds(pool: &Pool) {
 /// `now()` compares with bound UTC datetimes in a session whose time zone
 /// is not UTC: MySQL's `NOW()` gave the session's local time.
 async fn now_is_utc_in_a_non_utc_session(pool: &Pool) {
-    use rustango::core::{funcs::now, Expr};
-    use rustango::sql::{raw_execute_tx, DialectKind};
-    let hour_ago = chrono::Utc::now() - chrono::Duration::hours(1);
+    let hour_ago = Utc::now() - chrono::Duration::hours(1);
     seed_meas(pool, 0, &hour_ago.to_rfc3339()).await;
     // (zone, reset): sqlx never resets a session variable on release.
     let zone = match pool.dialect().kind() {
@@ -1490,7 +1522,7 @@ async fn now_is_utc_in_a_non_utc_session(pool: &Pool) {
         DialectKind::Postgres => Some(("SET LOCAL TIME ZONE '-05:00'", None)),
         _ => None,
     };
-    let mut tx = rustango::sql::write_transaction(pool).await.expect("begin");
+    let mut tx = sql::write_transaction(pool).await.expect("begin");
     if let Some((set, _)) = zone {
         raw_execute_tx(set, Vec::new(), &mut tx)
             .await
@@ -1514,21 +1546,20 @@ async fn now_is_utc_in_a_non_utc_session(pool: &Pool) {
 /// A `now()` column default stores UTC in a session whose time zone is not
 /// UTC: MySQL's `CURRENT_TIMESTAMP` gave the session's local time.
 async fn now_default_is_utc_in_a_non_utc_session(pool: &Pool) {
-    use rustango::sql::{raw_execute_tx, DialectKind};
     let zone = match pool.dialect().kind() {
         DialectKind::Mysql => Some(("SET time_zone = '+05:00'", Some("SET time_zone = '+00:00'"))),
         DialectKind::Postgres => Some(("SET LOCAL TIME ZONE '+05:00'", None)),
         _ => None,
     };
-    let before = chrono::Utc::now();
-    let mut tx = rustango::sql::write_transaction(pool).await.expect("begin");
+    let before = Utc::now();
+    let mut tx = sql::write_transaction(pool).await.expect("begin");
     if let Some((set, _)) = zone {
         raw_execute_tx(set, Vec::new(), &mut tx)
             .await
             .expect("set zone");
     }
     let q = InsertQuery::new(Stamp::SCHEMA, vec!["n"], vec![SqlValue::I64(1)]);
-    rustango::sql::insert_tx(&q, &mut tx).await.expect("insert");
+    sql::insert_tx(&q, &mut tx).await.expect("insert");
     if let Some((_, Some(reset))) = zone {
         raw_execute_tx(reset, Vec::new(), &mut tx)
             .await
@@ -1542,14 +1573,12 @@ async fn now_default_is_utc_in_a_non_utc_session(pool: &Pool) {
 
 /// SQLite bound a Decimal as text, which no number ever exceeds.
 async fn decimal_compares_with_expressions(pool: &Pool) {
-    use rust_decimal::Decimal;
-    use rustango::core::{BinOp, Expr};
     seed_meas(pool, 100, "2024-01-01T00:00:00Z").await;
     seed_meas(pool, 105, "2024-01-01T00:00:00Z").await;
     let rows = Meas::objects()
         .aggregate()
         .group_by("taken_on")
-        .annotate("total", rustango::core::aggregates::sum("n").into())
+        .annotate("total", aggregates::sum("n").into())
         .filter("total", Op::Gt, Decimal::from(200))
         .fetch(pool)
         .await
@@ -1569,8 +1598,8 @@ async fn decimal_compares_with_expressions(pool: &Pool) {
     ] {
         // With a default the bound value is on both sides.
         for total in [
-            rustango::core::aggregates::sum("n").into(),
-            rustango::core::aggregates::sum("n").default(d(0)).into(),
+            aggregates::sum("n").into(),
+            aggregates::sum("n").default(d(0)).into(),
         ] {
             let rows = Meas::objects()
                 .aggregate()
@@ -1612,7 +1641,7 @@ async fn a_group_sum_past_i64_is_an_error(pool: &Pool) {
             .filter_op("n", Op::Gt, n)
             .aggregate()
             .group_by("taken_on")
-            .annotate("total", rustango::core::aggregates::sum("n").into())
+            .annotate("total", aggregates::sum("n").into())
             .order_by(&[("taken_on", false)])
             .fetch(pool)
     };
@@ -1622,10 +1651,293 @@ async fn a_group_sum_past_i64_is_an_error(pool: &Pool) {
     let all = Meas::objects()
         .aggregate()
         .group_by("taken_on")
-        .annotate("total", rustango::core::aggregates::sum("n").into())
+        .annotate("total", aggregates::sum("n").into())
         .fetch(pool)
         .await;
     assert!(all.is_err(), "{all:?}");
+}
+
+fn compare(lhs: impl Into<Expr>, op: Op, rhs: impl Into<Expr>) -> WhereExpr {
+    WhereExpr::ExprCompare {
+        lhs: lhs.into(),
+        op,
+        rhs: rhs.into(),
+    }
+}
+
+/// How many posts `lhs = rhs` finds.
+async fn posts_where(pool: &Pool, lhs: Expr, rhs: impl Into<Expr>) -> i64 {
+    let q = Post::objects().where_raw(compare(lhs, Op::Eq, rhs));
+    q.count(pool).await.expect("count")
+}
+
+/// PG finds no `lpad(text, bigint, text)`: whole-number arguments are ints.
+async fn whole_number_arguments_take_any_integer(pool: &Pool) {
+    post("abc", Some(2)).insert(pool).await.expect("post");
+    let slug = || F("slug");
+    // The same statement each time, so a cached one sees every width.
+    for n in [Expr::from(5_i64), 5_i32.into(), 5_i16.into(), 5_i64.into()] {
+        let padded = funcs::lpad(slug(), n.clone(), "x");
+        assert_eq!(posts_where(pool, padded, "xxabc").await, 1, "lpad {n:?}");
+        let padded = funcs::rpad(slug(), n.clone(), "x");
+        assert_eq!(posts_where(pool, padded, "abcxx").await, 1, "rpad {n:?}");
+    }
+    let part = funcs::substr(slug(), 2_i64, 2_i64);
+    assert_eq!(posts_where(pool, part, "bc").await, 1, "substr");
+    let twice = funcs::repeat(slug(), 2_i64);
+    assert_eq!(posts_where(pool, twice, "abcabc").await, 1, "repeat");
+    // `parent_id` is a bigint column.
+    let twice = funcs::repeat(slug(), F("parent_id"));
+    assert_eq!(posts_where(pool, twice, "abcabc").await, 1, "a column");
+    let tenth = |n| SqlValue::Decimal(Decimal::new(n, 1));
+    let rounded = funcs::round_to(tenth(124), 0_i64);
+    assert_eq!(posts_where(pool, rounded, tenth(120)).await, 1, "round_to");
+    if pool.dialect().kind() == DialectKind::Postgres {
+        let days = |d: i64, h: i64| funcs::make_interval(0_i64, 0_i64, d, h, 0_i64, 0_i64);
+        assert_eq!(posts_where(pool, days(1, 0), days(0, 24)).await, 1);
+    }
+}
+
+/// `SIGN(NULL)` is NULL; SQLite gave 0.
+async fn sign_of_null_is_null(pool: &Pool) {
+    for (slug, n) in [("a", Some(-7)), ("b", Some(0)), ("c", Some(7)), ("d", None)] {
+        post(slug, n).insert(pool).await.expect("post");
+    }
+    let sign = || funcs::sign(F("parent_id"));
+    for n in [-1_i64, 0, 1] {
+        assert_eq!(posts_where(pool, sign(), n).await, 1, "sign {n}");
+    }
+    assert_eq!(posts_where(pool, sign(), SqlValue::Null).await, 1, "NULL");
+}
+
+/// PG has only `log(numeric, numeric)`; a float argument found no function.
+async fn a_log_in_a_base_takes_a_float(pool: &Pool) {
+    if pool.dialect().kind() == DialectKind::Sqlite {
+        return; // no math functions in the bundled build
+    }
+    post("a", None).insert(pool).await.expect("post");
+    let near = SqlValue::List(vec![2.999_999_f64.into(), 3.000_001_f64.into()]);
+    for (base, x) in [
+        (Expr::from(2_i64), Expr::from(8.0_f64)),
+        (2.0_f64.into(), 8_i64.into()),
+        (2_i64.into(), 8_i64.into()),
+    ] {
+        let log = funcs::log_with_base(base, x);
+        let q = Post::objects().where_raw(compare(log, Op::Between, near.clone()));
+        assert_eq!(q.count(pool).await.expect("log"), 1);
+    }
+}
+
+/// Constants, random numbers and the time functions, by value: a server may
+/// take SQL that means something else.
+async fn constants_and_time_gaps_have_the_right_value(pool: &Pool) {
+    let kind = pool.dialect().kind();
+    seed_meas(pool, 1, "2024-01-06T23:30:00Z").await;
+    let rows = |lhs: Expr, op, rhs: Expr| {
+        let q = Meas::objects().where_raw(compare(lhs, op, rhs));
+        async move { q.count(pool).await.expect("count") }
+    };
+    let near =
+        |x: f64| -> Expr { SqlValue::List(vec![(x - 1e-3).into(), (x + 1e-3).into()]).into() };
+
+    let pi = rows(funcs::pi(), Op::Between, near(consts::PI));
+    assert_eq!(pi.await, 1, "pi");
+    // Each call draws again; only SQLite's are not in [0, 1).
+    let drawn = rows(funcs::random(), Op::Ne, funcs::random());
+    assert_eq!(drawn.await, 1, "random");
+    if kind != DialectKind::Sqlite {
+        for (op, bound) in [(Op::Gte, 0.0_f64), (Op::Lt, 1.0)] {
+            assert_eq!(rows(funcs::random(), op, bound.into()).await, 1, "{op:?}");
+        }
+        let e = rows(funcs::exp(1.0_f64), Op::Between, near(consts::E));
+        assert_eq!(e.await, 1, "exp");
+        let ln = rows(funcs::log(10.0_f64), Op::Between, near(consts::LN_10));
+        assert_eq!(ln.await, 1, "log");
+    }
+
+    // The later time first is a positive gap.
+    let at = |s: &str| s.parse::<DateTime<Utc>>().expect("a time");
+    let earlier = at("2024-01-06T22:30:00Z");
+    let hours = |h: i64| -> (Op, Expr) {
+        match kind {
+            DialectKind::Postgres => {
+                let gap = funcs::make_interval(0_i64, 0_i64, 0_i64, h, 0_i64, 0_i64);
+                (Op::Eq, gap)
+            }
+            DialectKind::Mysql => (Op::Eq, (h * 3600).into()),
+            _ => (Op::Between, near(h as f64 * 3600.0)),
+        }
+    };
+    let (op, gap) = hours(1);
+    let age = funcs::age(F("at"), earlier);
+    assert_eq!(rows(age, op, gap).await, 1, "age");
+    let (op, gap) = hours(-1);
+    let age = funcs::age(earlier, F("at"));
+    assert_eq!(rows(age, op, gap).await, 1, "a negative age");
+
+    // Two hours east it is the next day. PG reads the sign of an offset the
+    // other way round, so it gets the name of a zone.
+    let next_day: Expr = match kind {
+        DialectKind::Postgres => at("2024-01-07T00:00:00Z").into(),
+        _ => "2024-01-07 00:00:00".into(),
+    };
+    let zone = match kind {
+        DialectKind::Postgres => "Europe/Kyiv",
+        _ => "+02:00",
+    };
+    let day = funcs::trunc_with_tz(F("at"), "day", zone);
+    assert_eq!(rows(day, Op::Eq, next_day).await, 1, "trunc_with_tz");
+}
+
+/// A place and a JSON length are whole, so `/` drops the fraction; MySQL kept it.
+async fn a_position_and_a_json_length_divide_whole(pool: &Pool) {
+    post("abc", None).insert(pool).await.expect("post");
+    let half = funcs::position("c", F("slug")) / 2_i64;
+    assert_eq!(posts_where(pool, half, 1_i64).await, 1, "position / 2");
+    let half = funcs::json_array_length(serde_json::json!([1, 2, 3])) / 2_i64;
+    assert_eq!(posts_where(pool, half, 1_i64).await, 1, "length / 2");
+}
+
+/// A CASE condition and a null-safe compare read a column as WHERE does:
+/// PG lost its type, so citext minded case and LIKE on a bigint failed.
+async fn a_case_condition_keeps_the_column_type(pool: &Pool) {
+    let when = |cond: Filter| {
+        let one = case().when(WhereExpr::Predicate(cond), 1_i64);
+        compare(one.default(0_i64), Op::Eq, 1_i64)
+    };
+    seed_meas(pool, 14, "2024-01-06T10:00:00Z").await;
+    seed_meas(pool, 20, "2024-01-06T11:00:00Z").await;
+    let q = Meas::objects().where_raw(when(Filter::new("n", Op::Like, "%4%")));
+    assert_eq!(q.count(pool).await.expect("LIKE in CASE"), 1);
+
+    fresh_table::<CiName>(pool).await;
+    let name = "bob".to_owned();
+    CiName { id: 1, name }.insert(pool).await.expect("name");
+    let count = |cond: WhereExpr| CiName::objects().where_raw(cond).count(pool);
+    let bob = |op| Filter::new("name", op, "BOB");
+    assert_eq!(count(when(bob(Op::Eq))).await.expect("CASE"), 1, "CASE");
+    let same = count(WhereExpr::Predicate(bob(Op::IsNotDistinctFrom)));
+    assert_eq!(same.await.expect("null-safe"), 1, "IS NOT DISTINCT FROM");
+    let same = count(compare(F("name"), Op::IsNotDistinctFrom, "BOB"));
+    assert_eq!(same.await.expect("null-safe"), 1, "as an expression");
+}
+
+/// The one price, `amount` and `weight` as given.
+async fn seed_price(pool: &Pool, amount: Decimal, weight: f64) {
+    fresh_table::<Price>(pool).await;
+    let price = Price {
+        id: 1,
+        amount,
+        weight,
+    };
+    price.insert(pool).await.expect("price");
+}
+
+async fn prices_where(pool: &Pool, lhs: Expr, rhs: impl Into<Expr>) -> i64 {
+    let q = Price::objects().where_raw(compare(lhs, Op::Eq, rhs));
+    q.count(pool).await.expect("count")
+}
+
+/// SQLite keeps 7.00 as an integer, so `/ 2` gave 3, in an update too.
+async fn a_whole_decimal_divides_as_a_decimal(pool: &Pool) {
+    seed_price(pool, Decimal::new(700, 2), 7.5).await;
+    let half = || F("amount") / 2_i64;
+    let want = Decimal::new(35, 1);
+    assert_eq!(prices_where(pool, half(), want).await, 1, "7.00 / 2");
+    let up = Price::objects().update().set_expr("amount", half());
+    up.execute(pool).await.expect("update");
+    let got = Price::objects().fetch(pool).await.expect("fetch");
+    assert_eq!(got[0].amount, want);
+}
+
+/// SQLite cuts both sides of `%`, so it refuses what it would get wrong.
+async fn the_rest_of_a_decimal_is_right_or_refused(pool: &Pool) {
+    seed_price(pool, Decimal::new(350, 2), 3.5).await;
+    if pool.dialect().kind() == DialectKind::Sqlite {
+        for column in ["amount", "weight"] {
+            let rest = compare(F(column) % 2_i64, Op::Eq, 1_i64);
+            let e = Price::objects().where_raw(rest).count(pool).await;
+            assert!(e.is_err(), "`%` on {column}: {e:?}");
+        }
+        let rest = compare(F("id") % 2_i64, Op::Eq, 1_i64);
+        let n = Price::objects().where_raw(rest).count(pool).await;
+        assert_eq!(n.expect("whole"), 1);
+    } else {
+        let rest = F("amount") % 2_i64;
+        assert_eq!(prices_where(pool, rest, Decimal::new(15, 1)).await, 1);
+    }
+}
+
+/// SQLite cut 3.7 to 3 where the others give 4.
+async fn a_cast_to_a_whole_number_rounds(pool: &Pool) {
+    let whole = |e: Expr| funcs::cast(e, FieldType::I64);
+    for sign in [1_i64, -1] {
+        seed_price(pool, Decimal::new(370 * sign, 2), 3.7 * sign as f64).await;
+        for column in ["amount", "weight"] {
+            let n = prices_where(pool, whole(F(column).into()), 4 * sign).await;
+            assert_eq!(n, 1, "{column}, {sign}");
+        }
+    }
+    // Past what a float holds, so rounding must not touch it.
+    let big = 9_007_199_254_740_993_i64;
+    for e in [
+        Expr::from(big),
+        funcs::coalesce([big.into(), F("id").into()]),
+    ] {
+        assert_eq!(prices_where(pool, whole(e), big).await, 1);
+    }
+}
+
+/// On SQLite the cast kept the whole text; PG used the session's zone.
+async fn a_cast_gives_the_day_and_the_time_in_utc(pool: &Pool) {
+    seed_meas(pool, 1, "2024-01-06T02:00:00Z").await;
+    seed_meas(pool, 2, "2024-01-06T23:30:00.5Z").await;
+    let count = |ty, v: SqlValue| {
+        let at = compare(funcs::cast(F("at"), ty), Op::Eq, v);
+        Meas::objects().where_raw(at).count(pool)
+    };
+    let day: NaiveDate = "2024-01-06".parse().unwrap();
+    let n = count(FieldType::Date, SqlValue::Date(day)).await;
+    assert_eq!(n.expect("day"), 2);
+    for time in ["02:00:00", "23:30:00.5"] {
+        let time = SqlValue::Time(time.parse().unwrap());
+        assert_eq!(count(FieldType::Time, time).await.expect("time"), 1);
+    }
+    // A time stays as it is.
+    let time = SqlValue::Time("10:00:00.123456".parse().unwrap());
+    let same = compare(funcs::cast(time.clone(), FieldType::Time), Op::Eq, time);
+    let n = Meas::objects().where_raw(same).count(pool).await;
+    assert_eq!(n.expect("a time"), 2);
+}
+
+/// SQLite read negative places as 0.
+async fn round_to_takes_negative_places(pool: &Pool) {
+    seed_price(pool, Decimal::new(123_456, 2), -1250.0).await;
+    let to = |c, places: i32| funcs::round_to(F(c), places);
+    let whole = |n: i64| Decimal::from(n);
+    assert_eq!(prices_where(pool, to("amount", -2), whole(1200)).await, 1);
+    assert_eq!(prices_where(pool, to("amount", -9), whole(0)).await, 1);
+    assert_eq!(prices_where(pool, to("weight", -3), -1000.0_f64).await, 1);
+    let tenth = Decimal::new(12_346, 1);
+    assert_eq!(prices_where(pool, to("amount", 1), tenth).await, 1);
+}
+
+/// MySQL found "a" in "ABC".
+async fn position_minds_case(pool: &Pool) {
+    post("xABÉa", None).insert(pool).await.expect("post");
+    let at = |needle: &str| funcs::position(needle.to_owned(), F("slug"));
+    for (needle, place) in [("a", 5_i64), ("A", 2), ("é", 0), ("É", 4), ("z", 0)] {
+        assert_eq!(posts_where(pool, at(needle), place).await, 1, "{needle}");
+    }
+}
+
+/// `eq_expr` with a plain value: PG compared citext by case.
+async fn an_expression_filter_keeps_the_column_type(pool: &Pool) {
+    fresh_table::<CiName>(pool).await;
+    let name = "bob".to_owned();
+    CiName { id: 1, name }.insert(pool).await.expect("name");
+    let q = CiName::objects().where_(CiName::name.eq_expr(Expr::from("BOB")));
+    assert_eq!(q.count(pool).await.expect("eq_expr"), 1);
 }
 
 tri_dialect_test! {
@@ -1666,6 +1978,7 @@ tri_dialect_test! {
         relation_date_lookup,
         citext_keeps_accents_and_spaces,
         citext_filter_ignores_case,
+        citext_filter_over_a_relation_ignores_case,
         pk_lookups_on_a_renamed_pk_column,
         nested_empty_and_is_true,
         distinct_on_keeps_join_columns_and_order,
@@ -1674,6 +1987,19 @@ tri_dialect_test! {
         distinct_on_pages_the_survivors,
         distinct_on_honours_nulls_order,
         reverse_flips_nulls_and_keeps_distinct_on_rows,
+        whole_number_arguments_take_any_integer,
+        sign_of_null_is_null,
+        a_log_in_a_base_takes_a_float,
+        constants_and_time_gaps_have_the_right_value,
+        a_position_and_a_json_length_divide_whole,
+        a_case_condition_keeps_the_column_type,
+        a_whole_decimal_divides_as_a_decimal,
+        the_rest_of_a_decimal_is_right_or_refused,
+        a_cast_to_a_whole_number_rounds,
+        a_cast_gives_the_day_and_the_time_in_utc,
+        round_to_takes_negative_places,
+        position_minds_case,
+        an_expression_filter_keeps_the_column_type,
     ],
 }
 
@@ -1682,17 +2008,17 @@ tri_dialect_test! {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn pg_date_lookups_use_utc() {
-    let _guard = rustango::testkit::matrix::live_lock().lock().await;
-    let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
+    let _guard = matrix::live_lock().lock().await;
+    let Some(pool) = Backend::Postgres.pool().await else {
         eprintln!("DATABASE_URL not set — skipping");
         return;
     };
     setup(&pool).await;
     seed_meas(&pool, 0, "2024-01-06T23:30:00Z").await;
-    let day = chrono::NaiveDate::from_ymd_opt(2024, 1, 6).unwrap();
+    let day = NaiveDate::from_ymd_opt(2024, 1, 6).unwrap();
     // sqlx starts every session in UTC; SET LOCAL ends with the tx.
     let mut tx = pool.as_postgres().expect("pg").begin().await.unwrap();
-    rustango::sql::sqlx::query("SET LOCAL TIME ZONE 'Europe/Kyiv'")
+    sqlx::query("SET LOCAL TIME ZONE 'Europe/Kyiv'")
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -1712,6 +2038,15 @@ async fn pg_date_lookups_use_utc() {
         let n = Reading::objects().filter(&span, v).count_on(&mut *tx).await;
         assert_eq!(n.unwrap(), 1, "{span}");
     }
+    let time = "23:30:00".parse().unwrap();
+    for (ty, v) in [
+        (FieldType::Date, SqlValue::Date(day)),
+        (FieldType::Time, SqlValue::Time(time)),
+    ] {
+        let cast = compare(funcs::cast(F("at"), ty), Op::Eq, v);
+        let n = Meas::objects().where_raw(cast).count_on(&mut *tx).await;
+        assert_eq!(n.unwrap(), 1, "cast to {ty:?}");
+    }
 }
 
 /// A DATE has no zone, so the UTC shift must skip it. On a Tokyo
@@ -1719,15 +2054,15 @@ async fn pg_date_lookups_use_utc() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn pg_date_column_is_not_shifted() {
-    let _guard = rustango::testkit::matrix::live_lock().lock().await;
-    let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
+    let _guard = matrix::live_lock().lock().await;
+    let Some(pool) = Backend::Postgres.pool().await else {
         eprintln!("DATABASE_URL not set — skipping");
         return;
     };
     setup(&pool).await;
     seed_meas(&pool, 0, "2024-01-06T12:00:00Z").await;
     let mut tx = pool.as_postgres().expect("pg").begin().await.unwrap();
-    rustango::sql::sqlx::query("SET LOCAL TIME ZONE 'Asia/Tokyo'")
+    sqlx::query("SET LOCAL TIME ZONE 'Asia/Tokyo'")
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -1748,8 +2083,8 @@ async fn pg_date_column_is_not_shifted() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn pg_values_decode_a_timestamp_without_zone() {
-    let _guard = rustango::testkit::matrix::live_lock().lock().await;
-    let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
+    let _guard = matrix::live_lock().lock().await;
+    let Some(pool) = Backend::Postgres.pool().await else {
         eprintln!("DATABASE_URL not set — skipping");
         return;
     };
@@ -1757,7 +2092,7 @@ async fn pg_values_decode_a_timestamp_without_zone() {
     seed_meas(&pool, 0, "2024-01-06T12:30:00Z").await;
     let pg = pool.as_postgres().expect("pg");
     // The model maps `at` to `timestamptz`; turn it into a zoneless `timestamp`.
-    rustango::sql::sqlx::query(
+    sqlx::query(
         "ALTER TABLE orm_dialect_tri_meas ALTER COLUMN at TYPE timestamp USING at AT TIME ZONE 'UTC'",
     )
     .execute(pg)
@@ -1768,7 +2103,7 @@ async fn pg_values_decode_a_timestamp_without_zone() {
         .fetch(&pool)
         .await
         .expect("values_dict");
-    let at: chrono::DateTime<chrono::Utc> = "2024-01-06T12:30:00Z".parse().unwrap();
+    let at: DateTime<Utc> = "2024-01-06T12:30:00Z".parse().unwrap();
     assert_eq!(dict[0]["at"], SqlValue::DateTime(at));
 }
 
@@ -1810,7 +2145,7 @@ mod upsert_target_pg {
     /// An upsert on a set PK must update that row, not insert a second.
     #[tokio::test]
     async fn upsert_ignores_a_field_unique_index() {
-        let _guard = rustango::testkit::matrix::live_lock().lock().await;
+        let _guard = matrix::live_lock().lock().await;
         let Some(pool) = pg_pool().await else { return };
         fresh_table::<Tagged>(&pool).await;
         let mut t = Tagged {
@@ -1827,7 +2162,7 @@ mod upsert_target_pg {
 
     #[tokio::test]
     async fn upsert_ignores_a_partial_unique_index() {
-        let _guard = rustango::testkit::matrix::live_lock().lock().await;
+        let _guard = matrix::live_lock().lock().await;
         let Some(pool) = pg_pool().await else { return };
         fresh_table::<Partial>(&pool).await;
         let mut p = Partial {
@@ -1851,13 +2186,13 @@ async fn sqlite_whole_decimal_is_not_null() {
     let pool = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite");
-    let row = rustango::sql::sqlx::query("SELECT CAST('7' AS NUMERIC) AS n")
+    let row = sqlx::query("SELECT CAST('7' AS NUMERIC) AS n")
         .fetch_one(&pool)
         .await
         .expect("row");
     let mut f = *Code::SCHEMA.field("n").expect("field");
-    f.ty = rustango::core::FieldType::Decimal;
+    f.ty = FieldType::Decimal;
     let f: &'static _ = Box::leak(Box::new(f));
-    let json = rustango::sql::row_to_json_sqlite(&row, &[f]);
+    let json = sql::row_to_json_sqlite(&row, &[f]);
     assert_eq!(json["n"], "7");
 }

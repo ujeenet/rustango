@@ -10,6 +10,7 @@
     feature = "sqlite"
 ))]
 
+use std::any::Any;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -18,7 +19,7 @@ use rustango::core::tenant::{BackendKind, Org, StorageMode, TenantSlug};
 use rustango::sql::Pool;
 use rustango::tenancy::manage::api::{create_tenant, CreateTenantOpts};
 use rustango::tenancy::TenantPools;
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 #[path = "support/scratch_db.rs"]
@@ -55,14 +56,14 @@ struct Env {
     tmp: tempfile::TempDir,
     // Dropped last: each removes a scratch database.
     #[allow(dead_code)]
-    guards: Vec<Box<dyn std::any::Any>>,
+    guards: Vec<Box<dyn Any>>,
 }
 
 impl Env {
     async fn new(backend: &Pool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         #[cfg_attr(not(any(feature = "postgres", feature = "mysql")), allow(unused_mut))]
-        let mut guards: Vec<Box<dyn std::any::Any>> = Vec::new();
+        let mut guards: Vec<Box<dyn Any>> = Vec::new();
         let url = match backend {
             #[cfg(feature = "postgres")]
             Pool::Postgres(_) => scratch(&mut guards, "DATABASE_URL").await,
@@ -72,7 +73,7 @@ impl Env {
             _ => unreachable!("unhandled variant"),
         };
         let registry = Pool::connect(&url).await.expect("registry");
-        rustango::testkit::migrate_framework(&registry)
+        testkit::migrate_framework(&registry)
             .await
             .expect("framework tables");
         Self {
@@ -121,7 +122,7 @@ impl Env {
     }
 
     async fn create(&self, dir: &Path, slug: &str, opts: CreateTenantOpts) -> Org {
-        let opts = rustango::testkit::routed_opts(slug, opts);
+        let opts = testkit::routed_opts(slug, opts);
         typed!(self.registry, p => create_tenant(&p, &self.url, dir, slug, opts).await)
             .expect("create tenant")
     }
@@ -132,7 +133,7 @@ impl Env {
 }
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-async fn scratch(guards: &mut Vec<Box<dyn std::any::Any>>, var: &str) -> String {
+async fn scratch(guards: &mut Vec<Box<dyn Any>>, var: &str) -> String {
     let db = scratch_db::ScratchDb::create(&std::env::var(var).unwrap(), "rustango_rc").await;
     let url = db.url().to_owned();
     guards.push(Box::new(db));

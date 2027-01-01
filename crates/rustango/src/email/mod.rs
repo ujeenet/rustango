@@ -51,6 +51,13 @@
 //! [`NullMailer`]: crate::email::NullMailer
 //! [`SmtpMailer`]: crate::email::smtp::SmtpMailer
 
+#[cfg(feature = "config")]
+use crate::config::MailSettings;
+#[cfg(feature = "config")]
+use crate::env;
+use crate::weak_store::Weakness;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -147,6 +154,7 @@ impl Attachment {
 /// integer array, so jobs queued by releases before 0.62.0 still send.
 mod base64_bytes {
     use base64::Engine as _;
+    use std::fmt;
 
     pub(super) fn serialize<S: serde::Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {
         if !s.is_human_readable() {
@@ -159,7 +167,7 @@ mod base64_bytes {
         struct V;
         impl<'de> serde::de::Visitor<'de> for V {
             type Value = Vec<u8>;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("base64 text or an array of bytes")
             }
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Vec<u8>, E> {
@@ -442,6 +450,36 @@ fn validate_like_smtp(email: &Email) -> Result<(), MailError> {
     for addr in addrs.chain(&email.from).chain(&email.reply_to) {
         mailbox_parts(addr)?;
     }
+    email
+        .headers
+        .iter()
+        .try_for_each(|(name, _)| check_custom_header(name))
+}
+
+/// Headers the envelope and MIME body own; a custom one would replace them.
+const RESERVED_HEADERS: &[&str] = &[
+    "from",
+    "to",
+    "cc",
+    "bcc",
+    "reply-to",
+    "sender",
+    "subject",
+    "mime-version",
+    "content-type",
+    "content-transfer-encoding",
+];
+
+/// Refuse an `Email.headers` name that is reserved.
+fn check_custom_header(name: &str) -> Result<(), MailError> {
+    if RESERVED_HEADERS
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(name))
+    {
+        return Err(MailError::BadHeader(format!(
+            "`{name}` is set from the Email fields, not a custom header"
+        )));
+    }
     Ok(())
 }
 
@@ -494,9 +532,8 @@ pub trait Mailer: Send + Sync + 'static {
 }
 
 impl crate::weak_store::Backing for dyn Mailer + '_ {
-    fn weakness(&self) -> Option<crate::weak_store::Weakness> {
-        self.is_process_local()
-            .then_some(crate::weak_store::Weakness::ProcessLocal)
+    fn weakness(&self) -> Option<Weakness> {
+        self.is_process_local().then_some(Weakness::ProcessLocal)
     }
 }
 
@@ -635,18 +672,18 @@ impl Mailer for InMemoryMailer {
 /// On unix files are 0600 and a new directory 0700; an existing directory
 /// keeps its mode.
 pub struct FileMailer {
-    dir: std::path::PathBuf,
-    seq: std::sync::atomic::AtomicU64,
+    dir: PathBuf,
+    seq: AtomicU64,
 }
 
 impl FileMailer {
     /// Build a mailer that writes `.eml` files into `dir`. The
     /// directory is auto-created on the first `send` call.
     #[must_use]
-    pub fn new(dir: impl Into<std::path::PathBuf>) -> Self {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
-            seq: std::sync::atomic::AtomicU64::new(0),
+            seq: AtomicU64::new(0),
         }
     }
 
@@ -849,7 +886,7 @@ pub async fn send_many(mailer: &dyn Mailer, emails: &[Email]) -> Result<usize, M
 #[cfg(feature = "config")]
 pub async fn mail_admins(
     mailer: &dyn Mailer,
-    s: &crate::config::MailSettings,
+    s: &MailSettings,
     subject: impl Into<String>,
     body: impl Into<String>,
 ) -> Result<usize, MailError> {
@@ -869,7 +906,7 @@ pub async fn mail_admins(
 #[cfg(feature = "config")]
 pub async fn mail_managers(
     mailer: &dyn Mailer,
-    s: &crate::config::MailSettings,
+    s: &MailSettings,
     subject: impl Into<String>,
     body: impl Into<String>,
 ) -> Result<usize, MailError> {
@@ -888,14 +925,14 @@ pub async fn mail_managers(
 /// (`mail_admins`, `mail_managers`, error notifications). Falls back
 /// to `from_address` when unset.
 #[cfg(feature = "config")]
-fn server_from_address(s: &crate::config::MailSettings) -> Option<&str> {
+fn server_from_address(s: &MailSettings) -> Option<&str> {
     s.server_email.as_deref().or(s.from_address.as_deref())
 }
 
 #[cfg(feature = "config")]
 async fn send_to_list(
     mailer: &dyn Mailer,
-    s: &crate::config::MailSettings,
+    s: &MailSettings,
     list: &[String],
     fallback_prefix: &str,
     subject: String,
@@ -941,16 +978,13 @@ async fn send_to_list(
 /// On the prod tier an unset backend is an error too; `console` must be
 /// named. A bad `allow_recipients` entry is one as well.
 #[cfg(feature = "config")]
-pub fn from_settings(s: &crate::config::MailSettings) -> Result<BoxedMailer, MailError> {
-    from_settings_on_tier(s, &crate::env::tier_from_env())
+pub fn from_settings(s: &MailSettings) -> Result<BoxedMailer, MailError> {
+    from_settings_on_tier(s, &env::tier_from_env())
 }
 
 #[cfg(feature = "config")]
-fn from_settings_on_tier(
-    s: &crate::config::MailSettings,
-    tier: &str,
-) -> Result<BoxedMailer, MailError> {
-    if s.backend.is_none() && crate::env::is_prod_tier(tier) {
+fn from_settings_on_tier(s: &MailSettings, tier: &str) -> Result<BoxedMailer, MailError> {
+    if s.backend.is_none() && env::is_prod_tier(tier) {
         return Err(MailError::Config(
             "[mail].backend is unset on the prod tier; the console default prints \
              password-reset links to the log, so name the backend"
@@ -984,7 +1018,7 @@ fn from_settings_on_tier(
 /// `mailer` behind `[mail] allow_recipients`, when it is set.
 #[cfg(feature = "config")]
 pub(crate) fn limit_recipients(
-    s: &crate::config::MailSettings,
+    s: &MailSettings,
     mailer: BoxedMailer,
 ) -> Result<BoxedMailer, MailError> {
     match &s.allow_recipients {
@@ -995,7 +1029,7 @@ pub(crate) fn limit_recipients(
 
 /// `backend = "smtp"`: an [`SmtpMailer`] or an error, never the console.
 #[cfg(all(feature = "config", feature = "email-smtp"))]
-fn smtp_from_settings(s: &crate::config::MailSettings) -> Result<BoxedMailer, MailError> {
+fn smtp_from_settings(s: &MailSettings) -> Result<BoxedMailer, MailError> {
     match smtp::from_settings(s) {
         Ok(Some(m)) => Ok(m),
         Ok(None) => Err(MailError::Config(
@@ -1008,7 +1042,7 @@ fn smtp_from_settings(s: &crate::config::MailSettings) -> Result<BoxedMailer, Ma
 }
 
 #[cfg(all(feature = "config", not(feature = "email-smtp")))]
-fn smtp_from_settings(_s: &crate::config::MailSettings) -> Result<BoxedMailer, MailError> {
+fn smtp_from_settings(_s: &MailSettings) -> Result<BoxedMailer, MailError> {
     Err(MailError::Config(
         "mail.backend = \"smtp\" but this build has no `email-smtp` feature".into(),
     ))
@@ -1037,6 +1071,9 @@ pub mod templates;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "config")]
+    use crate::config::MailSettings;
+    use std::fs;
 
     #[tokio::test]
     async fn email_builder_chains() {
@@ -1062,7 +1099,7 @@ mod tests {
             a.send(&e).await.unwrap();
             b.send(&e).await.unwrap();
         }
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 10);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 10);
     }
 
     /// Mail files hold reset tokens: owner-only dir and files.
@@ -1074,14 +1111,9 @@ mod tests {
         let dir = root.path().join("mail");
         let e = Email::new().to("a@x.com").subject("s").body("b");
         FileMailer::new(&dir).send(&e).await.unwrap();
-        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&dir), 0o700);
-        let file = std::fs::read_dir(&dir)
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
+        let file = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
         assert_eq!(mode(&file), 0o600);
     }
 
@@ -1211,7 +1243,7 @@ mod tests {
                 }
             }
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The fallback agrees with lettre on every case and their mixes.
@@ -1342,7 +1374,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[tokio::test]
     async fn from_settings_memory_backend_captures_send() {
-        let mut s = crate::config::MailSettings::default();
+        let mut s = MailSettings::default();
         s.backend = Some("memory".into());
         let m = from_settings(&s).expect("mailer");
         let email = Email::new()
@@ -1362,7 +1394,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[tokio::test]
     async fn from_settings_null_backend_drops_send() {
-        let mut s = crate::config::MailSettings::default();
+        let mut s = MailSettings::default();
         s.backend = Some("null".into());
         let m = from_settings(&s).expect("mailer");
         let email = Email::new()
@@ -1380,7 +1412,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn a_file_backend_without_a_dir_or_an_unknown_backend_is_an_error() {
-        let mut s = crate::config::MailSettings::default();
+        let mut s = MailSettings::default();
         s.backend = Some("file".into());
         assert!(matches!(from_settings(&s), Err(MailError::Config(_))));
         s.backend = Some("smtpp".into());
@@ -1393,7 +1425,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[tokio::test]
     async fn from_settings_unset_falls_back_to_console() {
-        let s = crate::config::MailSettings::default();
+        let s = MailSettings::default();
         let m = from_settings_on_tier(&s, "dev").expect("mailer");
         let email = Email::new()
             .to("a@x.com")
@@ -1407,7 +1439,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn prod_refuses_an_unset_backend() {
-        let mut s = crate::config::MailSettings::default();
+        let mut s = MailSettings::default();
         assert!(matches!(
             from_settings_on_tier(&s, "prod"),
             Err(MailError::Config(_))
@@ -1420,7 +1452,7 @@ mod tests {
     #[cfg(all(feature = "config", feature = "email-smtp"))]
     #[tokio::test]
     async fn from_settings_smtp_builds_mailer_when_host_given() {
-        let mut s = crate::config::MailSettings::default();
+        let mut s = MailSettings::default();
         s.backend = Some("smtp".into());
         s.smtp_host = Some("mail.example.com".into());
         s.smtp_tls = Some("starttls".into());
@@ -1432,8 +1464,8 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn a_broken_smtp_section_is_an_error() {
-        let smtp = |f: fn(&mut crate::config::MailSettings)| {
-            let mut s = crate::config::MailSettings::default();
+        let smtp = |f: fn(&mut MailSettings)| {
+            let mut s = MailSettings::default();
             s.backend = Some("smtp".into());
             s.smtp_host = Some("mail.example.com".into());
             f(&mut s);

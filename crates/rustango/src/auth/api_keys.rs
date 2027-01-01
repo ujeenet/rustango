@@ -33,7 +33,10 @@
 // This module owns the sync calls the lint bans elsewhere.
 #![allow(clippy::disallowed_methods)]
 
+use crate::auth::passwords;
+use crate::hex;
 use rand::{rngs::OsRng, RngCore};
+use std::fmt;
 
 use crate::auth::passwords::PasswordError;
 
@@ -73,8 +76,8 @@ pub struct NewApiKey {
 }
 
 /// Redacted: `token` is a live credential.
-impl std::fmt::Debug for NewApiKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for NewApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NewApiKey")
             .field("token", &"<redacted>")
             .field("prefix", &self.prefix)
@@ -123,8 +126,8 @@ fn new_token() -> (String, String) {
     let mut secret_bytes: [u8; 16] = [0; 16];
     OsRng.fill_bytes(&mut secret_bytes);
     (
-        crate::hex::hex_encode(&prefix_bytes),
-        crate::hex::hex_encode(&secret_bytes),
+        hex::hex_encode(&prefix_bytes),
+        hex::hex_encode(&secret_bytes),
     )
 }
 
@@ -135,7 +138,7 @@ fn new_token() -> (String, String) {
 /// # Errors
 /// [`ApiKeyError::Hash`] if argon2 fails.
 pub fn hash_secret(secret: &str) -> Result<String, ApiKeyError> {
-    Ok(crate::auth::passwords::hash(secret)?)
+    Ok(passwords::hash(secret)?)
 }
 
 /// [`hash_secret`] on the blocking pool.
@@ -143,7 +146,7 @@ pub fn hash_secret(secret: &str) -> Result<String, ApiKeyError> {
 /// # Errors
 /// As [`hash_secret`], or [`ApiKeyError::Busy`].
 pub async fn hash_secret_async(secret: &str) -> Result<String, ApiKeyError> {
-    Ok(crate::auth::passwords::hash_async(secret).await?)
+    Ok(passwords::hash_async(secret).await?)
 }
 
 /// Check a plaintext secret against a stored argon2 hash, in constant
@@ -154,7 +157,7 @@ pub async fn hash_secret_async(secret: &str) -> Result<String, ApiKeyError> {
 /// [`ApiKeyError::Verify`] if `stored_hash` is not a valid argon2
 /// PHC string.
 pub fn verify_key(secret: &str, stored_hash: &str) -> Result<bool, ApiKeyError> {
-    Ok(crate::auth::passwords::verify(secret, stored_hash)?)
+    Ok(passwords::verify(secret, stored_hash)?)
 }
 
 /// [`verify_key`] on the blocking pool.
@@ -162,7 +165,7 @@ pub fn verify_key(secret: &str, stored_hash: &str) -> Result<bool, ApiKeyError> 
 /// # Errors
 /// As [`verify_key`], or [`ApiKeyError::Busy`].
 pub async fn verify_key_async(secret: &str, stored_hash: &str) -> Result<bool, ApiKeyError> {
-    Ok(crate::auth::passwords::verify_async(secret, stored_hash).await?)
+    Ok(passwords::verify_async(secret, stored_hash).await?)
 }
 
 /// Split a `{prefix}.{secret}` token, or `None` if it is malformed.
@@ -178,6 +181,7 @@ pub fn split_token(token: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::secrets;
 
     #[test]
     fn generate_returns_well_formed_token() {
@@ -219,7 +223,7 @@ mod tests {
     #[test]
     fn verify_key_fails_for_wrong_secret() {
         let NewApiKey { hash, .. } = generate_key().unwrap();
-        assert!(!verify_key(&crate::testkit::secrets::password("wrong"), &hash).unwrap());
+        assert!(!verify_key(&secrets::password("wrong"), &hash).unwrap());
     }
 
     #[tokio::test]
@@ -228,19 +232,14 @@ mod tests {
         let (_, secret) = split_token(&token).unwrap();
         assert!(verify_key_async(secret, &hash).await.unwrap());
         assert!(verify_key(secret, &hash_secret_async(secret).await.unwrap()).unwrap());
-        assert!(
-            !verify_key_async(&crate::testkit::secrets::password("wrong"), &hash)
-                .await
-                .unwrap()
-        );
+        assert!(!verify_key_async(&secrets::password("wrong"), &hash)
+            .await
+            .unwrap());
     }
 
     #[test]
     fn verify_invalid_hash_returns_error() {
-        let r = verify_key(
-            &crate::testkit::secrets::password("any"),
-            "not-a-valid-hash",
-        );
+        let r = verify_key(&secrets::password("any"), "not-a-valid-hash");
         assert!(r.is_err());
     }
 

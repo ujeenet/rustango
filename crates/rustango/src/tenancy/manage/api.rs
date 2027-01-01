@@ -15,14 +15,14 @@
 use crate::core::TextEnum as _;
 use std::path::Path;
 
-use crate::core::tenant::{Org, StorageMode};
+use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::core::Column as _;
-use crate::sql::{Auto, FetcherPool};
+use crate::sql::{Auto, FetcherPool, Pool};
 use crate::tenancy::auth::{Operator, User};
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::provision::{self, DatabaseSource, TenantStorage};
-use crate::tenancy::TenantDb;
+use crate::tenancy::{password, provision_store, FirstAdmin, TenantDb};
 
 /// Inputs for [`create_tenant`] / [`create_tenant_if_missing`].
 ///
@@ -35,7 +35,7 @@ use crate::tenancy::TenantDb;
 pub struct CreateTenantOpts {
     pub mode: StorageMode,
     /// `None` takes the registry's; anything else must equal it.
-    pub backend: Option<crate::core::tenant::BackendKind>,
+    pub backend: Option<BackendKind>,
     pub display_name: Option<String>,
     pub schema_name: Option<String>,
     /// An existing database. Database mode needs this or `database_server`.
@@ -48,12 +48,12 @@ pub struct CreateTenantOpts {
     pub no_migrate: bool,
     /// A superuser created before the tenant goes live. Issue their
     /// set-password link with [`crate::tenancy::first_admin::hand_over_user`].
-    pub first_admin: Option<crate::tenancy::FirstAdmin>,
+    pub first_admin: Option<FirstAdmin>,
 }
 
 with_setters!(CreateTenantOpts {
     with_mode => mode: StorageMode,
-    with_backend => backend: Option<crate::core::tenant::BackendKind>,
+    with_backend => backend: Option<BackendKind>,
     with_display_name => display_name: Option<String>,
     with_schema_name => schema_name: Option<String>,
     with_database_url => database_url: Option<String>,
@@ -62,7 +62,7 @@ with_setters!(CreateTenantOpts {
     with_port => port: Option<i32>,
     with_path_prefix => path_prefix: Option<String>,
     with_no_migrate => no_migrate: bool,
-    with_first_admin => first_admin: Option<crate::tenancy::FirstAdmin>,
+    with_first_admin => first_admin: Option<FirstAdmin>,
 });
 
 impl Default for CreateTenantOpts {
@@ -117,11 +117,7 @@ pub async fn find_org<DB: TenantDb>(
     pools: &TenantPools<DB>,
     slug: &str,
 ) -> Result<Option<Org>, TenancyError> {
-    let mut rows: Vec<Org> = Org::objects()
-        .where_(Org::slug.eq(slug.to_owned()))
-        .fetch(&pools.registry_pool())
-        .await?;
-    Ok(rows.pop())
+    Ok(Org::by_slug(pools.registry(), slug).await?)
 }
 
 /// Provision a new tenant and run tenant-scoped migrations against it.
@@ -225,9 +221,7 @@ pub async fn create_tenant_if_missing<DB: TenantDb>(
     // Finish a create whose migrations failed; a suspended tenant stays as is.
     let registry = pools.registry_pool();
     let org_id = existing.id.require()?;
-    if existing.active
-        || !crate::tenancy::provision_store::org_left_by_failed_run(&registry, org_id).await?
-    {
+    if existing.active || !provision_store::org_left_by_failed_run(&registry, org_id).await? {
         return Ok(existing);
     }
     // The engine's resume, with the storage the failed create stored.
@@ -243,7 +237,7 @@ pub async fn create_tenant_if_missing<DB: TenantDb>(
         first_admin: opts.first_admin.clone(),
         ..provision::ProvisionRequest::new(slug, storage)
     };
-    let run = crate::tenancy::provision_store::open_run(
+    let run = provision_store::open_run(
         &registry,
         slug,
         existing.storage_mode.as_str(),
@@ -263,10 +257,7 @@ pub async fn create_tenant_if_missing<DB: TenantDb>(
         run_id,
     )
     .await?;
-    let org = created_org(pools, slug, outcome).await?;
-    let forget = crate::tenancy::provision_store::forget_unsucceeded_runs(org_id)?;
-    crate::sql::update_pool(&forget, &registry).await?;
-    Ok(org)
+    created_org(pools, slug, outcome).await
 }
 
 /// Idempotent variant of `create-operator`: creates the operator if
@@ -280,24 +271,25 @@ pub async fn create_operator_if_missing<DB: TenantDb>(
     password: &str,
 ) -> Result<Operator, TenancyError> {
     let registry = pools.registry_pool();
-    let mut existing: Vec<Operator> = Operator::objects()
-        .where_(Operator::username.eq(username.to_owned()))
-        .fetch(&registry)
-        .await?;
-    if let Some(op) = existing.pop() {
+    // Trimmed before the lookup too, or a padded name is found taken.
+    let username =
+        crate::tenancy::operators::clean_username(username).map_err(super::operators::explain)?;
+    let named = Operator::objects().where_(Operator::username.eq(username.to_owned()));
+    if let Some(op) = named.clone().fetch(&registry).await?.pop() {
         return Ok(op);
     }
     let mut op = Operator {
         id: Auto::default(),
         username: username.to_owned(),
-        password_hash: crate::tenancy::password::hash_async(password).await?,
+        password_hash: password::hash_async(password).await?,
         active: true,
         created_at: chrono::Utc::now(),
         password_changed_at: None,
         sessions_revoked_at: None,
     };
-    op.insert(&registry).await?;
-    Ok(op)
+    // Two servers that boot together both get the one row.
+    let create = |on: Pool| async move { op.insert(&on).await.map(|()| op) };
+    Ok(named.get_or_create(create, &registry).await?.0)
 }
 
 /// Idempotent variant of `create-user`: creates a tenant-scoped user
@@ -324,19 +316,17 @@ pub async fn create_user_if_missing<DB: TenantDb>(
     // dialect.
     let scoped = pools.operator_pool_dyn(&org).await?.0;
 
-    let mut existing: Vec<User> = User::objects()
-        .where_(User::username.eq(username.to_owned()))
-        .fetch(&scoped)
-        .await?;
-    if let Some(u) = existing.pop() {
-        return Ok(u);
+    let username = username.trim();
+    let named = User::objects().where_(User::username.eq(username.to_owned()));
+    if let Some(user) = named.clone().fetch(&scoped).await?.pop() {
+        return Ok(user);
     }
-    crate::tenancy::auth::NewUser {
+    let user = crate::tenancy::auth::NewUser {
         username,
-        password_hash: crate::tenancy::password::hash_async(password).await?,
+        password_hash: password::hash_async(password).await?,
         is_superuser: superuser,
         email: None,
-    }
-    .insert(&scoped)
-    .await
+    };
+    let create = |on: Pool| async move { user.insert(&on).await };
+    Ok(named.get_or_create(create, &scoped).await?.0)
 }

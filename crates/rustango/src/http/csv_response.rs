@@ -85,21 +85,19 @@ impl IntoResponse for CsvResponse {
             (None, true) => "attachment".to_owned(),
             (None, false) => "inline".to_owned(),
         };
-        if let Ok(v) = HeaderValue::from_str(&disposition) {
+        // `from_bytes`, not `from_str`: that one refuses a non-ASCII name.
+        if let Ok(v) = HeaderValue::from_bytes(disposition.as_bytes()) {
             h.insert(header::CONTENT_DISPOSITION, v);
         }
         resp
     }
 }
 
-/// Escape `"` and `\` and replace control characters with `_`, so the
-/// name is safe inside the quoted `Content-Disposition` filename.
-/// Non-ASCII names would need the RFC 5987 `filename*=` form, which
-/// this helper does not emit.
+/// [`header_filename`](crate::text::header_filename) with `"` and `\`
+/// escaped, for the quoted `Content-Disposition` filename. Non-ASCII names
+/// go out as UTF-8, not in the RFC 5987 `filename*=` form.
 fn escape_filename(name: &str) -> String {
-    name.chars()
-        .map(|c| if c.is_control() { '_' } else { c })
-        .collect::<String>()
+    crate::text::header_filename(name)
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
 }
@@ -198,6 +196,21 @@ mod tests {
             v.and_then(|v| v.to_str().ok()),
             Some(r#"attachment; filename="a__b__.csv""#)
         );
+    }
+
+    #[tokio::test]
+    async fn filename_outside_ascii_keeps_the_header() {
+        for (name, sent) in [
+            ("звіт.csv", "звіт.csv"),
+            ("invoice\u{202e}vsc.exe", "invoice_vsc.exe"),
+        ] {
+            let resp = CsvResponse::new(writer()).filename(name).into_response();
+            let v = resp.headers().get(header::CONTENT_DISPOSITION).unwrap();
+            assert_eq!(
+                v.as_bytes(),
+                format!("attachment; filename=\"{sent}\"").as_bytes()
+            );
+        }
     }
 
     #[tokio::test]

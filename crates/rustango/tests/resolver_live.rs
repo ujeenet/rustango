@@ -7,13 +7,13 @@
 
 use http::request::Parts;
 use http::{HeaderName, HeaderValue, Request};
-use rustango::core::tenant::StorageMode;
-use rustango::migrate;
-use rustango::sql::Auto;
+use rustango::core::tenant::{BackendKind, StorageMode};
+use rustango::sql::{Auto, PgPool, Pool};
 use rustango::tenancy::{
     ChainResolver, HeaderResolver, ListenerPort, OrgResolver, PathPrefixResolver, PortResolver,
     SubdomainResolver,
 };
+use rustango::{migrate, testkit};
 
 use tokio::sync::Mutex;
 
@@ -28,27 +28,27 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .expect("connect to DATABASE_URL"),
     )
 }
 
 /// Insert three orgs in different routing modes.
-async fn seed_orgs(pool: &rustango::sql::PgPool) {
+async fn seed_orgs(pool: &PgPool) {
     // `SubdomainResolver` caches hostname -> Org. Every test here
     // re-seeds the same schema, so a leftover entry from the previous
     // one would be served instead of the rows just written.
-    rustango::testkit::reset_org_cache();
-    let mut acme = rustango::testkit::org_with(|o| {
+    testkit::reset_org_cache();
+    let mut acme = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = "acme".into();
         o.display_name = "ACME".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("acme".into());
         o.host_pattern = Some("acme.app.test".into());
@@ -58,12 +58,12 @@ async fn seed_orgs(pool: &rustango::sql::PgPool) {
     acme.insert(&pool.clone().into()).await.unwrap();
 
     // Header-only: no host_pattern, just the slug.
-    let mut globex = rustango::testkit::org_with(|o| {
+    let mut globex = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = "globex".into();
         o.display_name = "Globex".into();
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = Some("env://TENANT_GLOBEX_DB_URL".into());
         o.schema_name = None;
         o.host_pattern = None;
@@ -73,12 +73,12 @@ async fn seed_orgs(pool: &rustango::sql::PgPool) {
     globex.insert(&pool.clone().into()).await.unwrap();
 
     // Port-based: dedicated port 9001, no host or path.
-    let mut initech = rustango::testkit::org_with(|o| {
+    let mut initech = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = "initech".into();
         o.display_name = "Initech".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("initech".into());
         o.host_pattern = None;
@@ -88,12 +88,12 @@ async fn seed_orgs(pool: &rustango::sql::PgPool) {
     initech.insert(&pool.clone().into()).await.unwrap();
 
     // Inactive — every resolver should skip.
-    let mut frozen = rustango::testkit::org_with(|o| {
+    let mut frozen = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = "frozen".into();
         o.display_name = "Frozen".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("frozen".into());
         o.host_pattern = Some("frozen.app.test".into());
@@ -143,7 +143,7 @@ async fn subdomain_resolver_matches_host_pattern() {
     let r = SubdomainResolver::new("app.test");
     let parts = parts_with_host("acme.app.test");
     let org = r
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap();
     assert!(org.is_some(), "acme.app.test should resolve to acme");
@@ -167,7 +167,7 @@ async fn subdomain_resolver_apex_returns_none() {
     // v0.5 design — resolver returns Ok(None).
     let parts = parts_with_host("app.test");
     let org = r
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap();
     assert!(org.is_none(), "apex must NEVER resolve to a tenant");
@@ -188,7 +188,7 @@ async fn subdomain_resolver_unknown_subdomain_returns_none() {
     let r = SubdomainResolver::new("app.test");
     let parts = parts_with_host("ghost.app.test");
     let org = r
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap();
     assert!(org.is_none(), "unknown subdomain → no match");
@@ -211,7 +211,7 @@ async fn subdomain_resolver_strips_port_from_host_header() {
     let r = SubdomainResolver::new("app.test");
     let parts = parts_with_host("acme.app.test:8080");
     let org = r
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap();
     assert_eq!(org.unwrap().slug, "acme");
@@ -233,7 +233,7 @@ async fn subdomain_resolver_skips_inactive_orgs() {
     // `frozen` has host_pattern set but active=false.
     let parts = parts_with_host("frozen.app.test");
     let org = r
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap();
     assert!(org.is_none(), "inactive orgs must not resolve");
@@ -254,21 +254,21 @@ async fn path_prefix_resolver_matches_first_segment() {
     let r = PathPrefixResolver;
     let parts = parts_with_uri("http://app.test/acme/dashboard");
     let org = r
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap();
     assert_eq!(org.unwrap().slug, "acme");
 
     let parts = parts_with_uri("http://app.test/");
     assert!(r
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap()
         .is_none());
 
     let parts = parts_with_uri("http://app.test/unknown/x");
     assert!(r
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap()
         .is_none());
@@ -289,7 +289,7 @@ async fn header_resolver_matches_x_org() {
     let r = HeaderResolver::default();
     let parts = parts_with_header("x-org", "globex");
     let org = r
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap();
     assert_eq!(org.unwrap().slug, "globex");
@@ -297,7 +297,7 @@ async fn header_resolver_matches_x_org() {
     // Unknown slug.
     let parts = parts_with_header("x-org", "ghost");
     assert!(r
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap()
         .is_none());
@@ -305,7 +305,7 @@ async fn header_resolver_matches_x_org() {
     // Empty value.
     let parts = parts_with_header("x-org", "");
     assert!(r
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap()
         .is_none());
@@ -313,7 +313,7 @@ async fn header_resolver_matches_x_org() {
     // No header at all.
     let parts = parts_with_uri("http://app.test/");
     assert!(r
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap()
         .is_none());
@@ -335,7 +335,7 @@ async fn port_resolver_matches_org_port() {
     // The port in an absolute-form request line is the client's choice.
     let parts = parts_with_uri("http://example.test:9001/x");
     assert!(
-        r.resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        r.resolve(&parts, &Pool::Postgres(pool.clone()))
             .await
             .unwrap()
             .is_none(),
@@ -345,7 +345,7 @@ async fn port_resolver_matches_org_port() {
     let mut parts = parts_with_uri("http://example.test/x");
     parts.extensions.insert(ListenerPort(9001));
     let org = r
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap();
     assert_eq!(org.unwrap().slug, "initech");
@@ -353,7 +353,7 @@ async fn port_resolver_matches_org_port() {
     let mut parts = parts_with_uri("http://example.test:9001/x");
     parts.extensions.insert(ListenerPort(8080));
     assert!(r
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap()
         .is_none());
@@ -388,7 +388,7 @@ async fn chain_resolver_subdomain_first_then_header() {
     );
     let (parts, _) = req.into_parts();
     let org = chain
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap();
     assert_eq!(
@@ -401,7 +401,7 @@ async fn chain_resolver_subdomain_first_then_header() {
     let parts = parts_with_header("x-org", "globex");
     assert!(
         chain
-            .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+            .resolve(&parts, &Pool::Postgres(pool.clone()))
             .await
             .unwrap()
             .is_none(),
@@ -411,7 +411,7 @@ async fn chain_resolver_subdomain_first_then_header() {
     // Opting in restores it.
     let opted = ChainResolver::standard("app.test").push(HeaderResolver::default());
     let org = opted
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap();
     assert_eq!(org.unwrap().slug, "globex");
@@ -421,7 +421,7 @@ async fn chain_resolver_subdomain_first_then_header() {
     let parts = parts_with_uri("http://app.test/acme/x");
     assert!(
         chain
-            .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+            .resolve(&parts, &Pool::Postgres(pool.clone()))
             .await
             .unwrap()
             .is_none(),
@@ -448,7 +448,7 @@ async fn chain_resolver_with_explicit_path_prefix_opt_in() {
     // No subdomain match → falls through to path-prefix.
     let parts = parts_with_uri("http://app.test/acme/dashboard");
     let org = chain
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap();
     assert_eq!(org.unwrap().slug, "acme");
@@ -469,7 +469,7 @@ async fn chain_resolver_returns_none_when_no_resolver_matches() {
     let chain = ChainResolver::standard("app.test");
     let parts = parts_with_uri("http://app.test/");
     assert!(chain
-        .resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
+        .resolve(&parts, &Pool::Postgres(pool.clone()))
         .await
         .unwrap()
         .is_none());

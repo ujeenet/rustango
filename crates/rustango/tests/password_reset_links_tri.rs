@@ -10,31 +10,34 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use chrono::Utc;
+use std::env;
 use std::time::Duration;
 
 use rustango::auth::flows::{
-    confirm_password_reset, AuthFlowError, LinkScope, LinkTarget, PasswordReset, SingleDb,
+    confirm_password_reset, confirm_password_reset_into, AuthFlowError, LinkScope, LinkTarget,
+    PasswordReset, SingleDb,
 };
 use rustango::auth::User;
 use rustango::sql::{DialectKind, FetcherPool as _, Pool};
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 
 const SECRET: &[u8] = b"a-strong-32-byte-secret-key-here";
 
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
 }
 
 /// A fresh user, `password_changed_at` as given.
-async fn user(pool: &Pool, changed: Option<chrono::DateTime<chrono::Utc>>) -> i64 {
+async fn user(pool: &Pool, changed: Option<chrono::DateTime<Utc>>) -> i64 {
     let n = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = format!("reset{n}");
     u.password_hash = "OLD-HASH".into();
     u.password_changed_at = changed;
@@ -60,6 +63,32 @@ async fn hash(pool: &Pool, id: i64) -> String {
         .unwrap()
         .remove(0)
         .password_hash
+}
+
+/// A reset for a user who is gone wrote nothing, so it does not say OK.
+async fn a_reset_of_a_deleted_user_is_refused(pool: &Pool) {
+    let id = user(pool, None).await;
+    let (first, second) = (link(pool, id), link(pool, id));
+    let password = secrets::password("brand-new-strong-password-7!");
+    let reset = |url: String| {
+        let password = password.clone();
+        async move {
+            confirm_password_reset_into(
+                LinkTarget::audience(SingleDb::new(pool), "app"),
+                &url,
+                &password,
+                SECRET,
+                "rustango_users",
+                "id",
+                "password_hash",
+            )
+            .await
+        }
+    };
+    assert_eq!(reset(first).await, Ok(id));
+    let gone = User::objects().filter("id", id).fetch(pool).await.unwrap();
+    gone.into_iter().next().unwrap().delete(pool).await.unwrap();
+    assert_eq!(reset(second).await, Err(AuthFlowError::Expired));
 }
 
 async fn using_a_newer_link_ends_an_older_one(pool: &Pool) {
@@ -109,7 +138,7 @@ async fn a_used_link_cannot_be_replayed(pool: &Pool) {
 }
 
 async fn a_link_issued_after_the_last_change_works(pool: &Pool) {
-    let earlier = chrono::Utc::now() - chrono::Duration::seconds(60);
+    let earlier = Utc::now() - chrono::Duration::seconds(60);
     let id = user(pool, Some(earlier)).await;
     confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
@@ -123,7 +152,7 @@ async fn a_link_issued_after_the_last_change_works(pool: &Pool) {
 }
 
 async fn a_link_asked_for_just_after_a_change_works(pool: &Pool) {
-    let id = user(pool, Some(chrono::Utc::now())).await;
+    let id = user(pool, Some(Utc::now())).await;
     confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &link(pool, id),
@@ -154,8 +183,8 @@ async fn an_outage_keeps_the_link(pool: &Pool) {
     let id = user(pool, None).await;
     let url = link(pool, id);
     let own = match pool.dialect().kind() {
-        DialectKind::Postgres => std::env::var("DATABASE_URL").unwrap(),
-        DialectKind::Mysql => std::env::var("MYSQL_TEST_URL").unwrap(),
+        DialectKind::Postgres => env::var("DATABASE_URL").unwrap(),
+        DialectKind::Mysql => env::var("MYSQL_TEST_URL").unwrap(),
         _ => "sqlite::memory:".to_owned(),
     };
     let away = Pool::connect(&own).await.expect("a pool of its own");
@@ -189,5 +218,6 @@ tri_dialect_test! {
         a_link_asked_for_just_after_a_change_works,
         a_link_without_an_issue_time_is_refused,
         an_outage_keeps_the_link,
+        a_reset_of_a_deleted_user_is_refused,
     ],
 }

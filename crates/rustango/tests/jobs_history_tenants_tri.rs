@@ -6,6 +6,7 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit", feature = "jobs-postgres"))]
 
+use rustango::sql;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -76,7 +77,7 @@ async fn recording() -> TenantJobs {
 
 async fn count(pool: &Pool, from: &str) -> i64 {
     let sql = format!("SELECT COUNT(*) FROM {from}");
-    let got: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, vec![], pool)
+    let got: Vec<(i64,)> = sql::raw_query_pool(&sql, vec![], pool)
         .await
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
     got[0].0
@@ -100,9 +101,7 @@ async fn wait_count(pool: &Pool, from: &str, want: i64) {
 /// `(outcome, source)` of the runs in `pool`.
 async fn runs(pool: &Pool) -> Vec<(String, Option<String>)> {
     let sql = "SELECT outcome, source FROM rustango_job_runs ORDER BY id";
-    rustango::sql::raw_query_pool(sql, vec![], pool)
-        .await
-        .expect("runs")
+    sql::raw_query_pool(sql, vec![], pool).await.expect("runs")
 }
 
 /// A good run that ended 30 days ago.
@@ -115,7 +114,7 @@ async fn old_run(pool: &Pool) {
         d.placeholder(2)
     );
     let at = SqlValue::DateTime(chrono::Utc::now() - chrono::Duration::days(30));
-    rustango::sql::raw_execute_pool(&sql, vec![at.clone(), at], pool)
+    sql::raw_execute_pool(&sql, vec![at.clone(), at], pool)
         .await
         .expect("an old run");
 }
@@ -239,7 +238,7 @@ async fn a_missing_table_never_means_the_shared_one<DB: TenantDb>(tt: &TwoTenant
     DatabaseJobQueue::ensure_table(&registry).await.unwrap();
     old_run(&registry).await;
     let drop = format!("DROP TABLE \"{schema}\".rustango_job_runs");
-    rustango::sql::raw_execute_pool(&drop, vec![], &registry)
+    sql::raw_execute_pool(&drop, vec![], &registry)
         .await
         .unwrap();
     let a = tt.pool(Side::A).await.unwrap();
@@ -254,7 +253,7 @@ async fn a_missing_table_never_means_the_shared_one<DB: TenantDb>(tt: &TwoTenant
     tokio::time::sleep(Duration::from_millis(600)).await;
     workers.shutdown().await;
     let shared: Vec<(String,)> =
-        rustango::sql::raw_query_pool("SELECT name FROM rustango_job_runs", vec![], &registry)
+        sql::raw_query_pool("SELECT name FROM rustango_job_runs", vec![], &registry)
             .await
             .unwrap();
     assert_eq!(shared, [("old".to_owned(),)], "public's history changed");

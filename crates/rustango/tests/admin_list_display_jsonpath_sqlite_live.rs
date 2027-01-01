@@ -6,8 +6,10 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
+use rustango::core::SqlValue;
 use rustango::sql::Pool;
-use rustango::Model;
+use rustango::{sql, Model};
+use serde_json::json;
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -26,7 +28,7 @@ pub struct JpPost {
 
 async fn build_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE IF NOT EXISTS "jp_post" (
             "id"    INTEGER PRIMARY KEY AUTOINCREMENT,
             "title" TEXT NOT NULL,
@@ -37,11 +39,11 @@ async fn build_pool() -> Pool {
     )
     .await
     .expect("create");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"INSERT INTO "jp_post" ("title", "data") VALUES (?, ?)"#,
         vec![
-            rustango::core::SqlValue::String("First".into()),
-            rustango::core::SqlValue::Json(serde_json::json!({
+            SqlValue::String("First".into()),
+            SqlValue::Json(json!({
                 "headline": "Breaking news",
                 "featured": true,
             })),
@@ -92,7 +94,7 @@ async fn list_renders_json_subkey_value() {
 #[tokio::test]
 async fn list_renders_null_for_missing_key() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE IF NOT EXISTS "jp_post" (
             "id"    INTEGER PRIMARY KEY AUTOINCREMENT,
             "title" TEXT NOT NULL,
@@ -104,12 +106,9 @@ async fn list_renders_null_for_missing_key() {
     .await
     .expect("create");
     // Row with empty data — no headline key.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"INSERT INTO "jp_post" ("title", "data") VALUES (?, ?)"#,
-        vec![
-            rustango::core::SqlValue::String("Empty".into()),
-            rustango::core::SqlValue::Json(serde_json::json!({})),
-        ],
+        vec![SqlValue::String("Empty".into()), SqlValue::Json(json!({}))],
         &pool,
     )
     .await

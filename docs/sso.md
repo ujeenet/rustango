@@ -49,11 +49,15 @@ unknown email; that is off by default.)
 ## Callback URLs
 
 The callback is built per request from the host and the `slug`:
-`https://<host><login>/sso/<slug>/callback`. On the admin surfaces the
-scheme is `https` unless a trusted proxy sends `X-Forwarded-Proto`; the
-member flow also uses `http` on a loopback host (see
-[Member SSO](#member-end-user-sso)). Register one URL per host the provider
-is used on.
+`https://<host><login>/sso/<slug>/callback`. Every sign-in surface builds it
+the same way:
+
+- **Host:** `X-Forwarded-Host` from a trusted proxy, else the request's `Host`.
+- **Scheme:** `X-Forwarded-Proto` from a trusted proxy, else `http` on a
+  loopback host (`localhost`, `*.localhost`, a loopback IP) and `https`
+  everywhere else, so `localhost.example.com` gets `https`.
+
+Register one URL per host the provider is used on.
 
 | Sign-in surface | Tenant on its own host | Tenant under a path prefix |
 |---|---|---|
@@ -406,11 +410,6 @@ A path-prefix tenant gets the same two routes under its prefix.
 
 Differences from the admin flow:
 
-- **Callback scheme.** The member `redirect_uri` takes its scheme from a
-  trusted proxy's `X-Forwarded-Proto` (and its host from
-  `X-Forwarded-Host`), else `http` on a loopback host
-  (`localhost`, `*.localhost`, a loopback IP) and `https` everywhere else,
-  so `localhost.example.com` gets `https`.
 - **Auto-provisioning.** A provider's `signup_mode` ([Who may sign up](#who-may-sign-up)) wins; with none set, `auto_provision = true` (opt-in; the default is `false`) works as `open`: a
   verified IdP email with no matching `rustango_users` row **creates**
   one — username from the email local-part (deduped on a clash), a real
@@ -683,7 +682,8 @@ The sign-up fields are `signup_mode`, `default_roles`, `role_map`,
 login is closed and the member flow follows
 `MemberAuthConfig::auto_provision`; the bare admin never signs anyone up.
 A new user gets the invite's roles or `default_roles`, plus the roles
-`role_map` gives. A provider with a JWKS (OIDC discovery, Microsoft, Google) takes role
+`role_map` gives. In a `role_map` list one item is one role; a comma in it is
+refused. A provider with a JWKS (OIDC discovery, Microsoft, Google) takes role
 claims only from a verified id_token; a userinfo-only provider takes them
 from userinfo. `sync_roles_on_login` adds or removes only roles named in
 `role_map`; roles granted by hand stay, and a sign-in without any of the
@@ -856,7 +856,10 @@ claims refuse. `check --deploy` warns about a row that sets `role_map` or
 `required_claims` without `allowed_idp_tenants`.
 
 **Throttle and audit.** SSO callbacks have their own per-IP limit (a 429
-past it), apart from the password one. Email links, sign-ups, re-links and
+past it), apart from the password one. Only a refused sign-in counts; one that
+failed because the provider was away does not. A callback answered with 429 can
+be loaded again later. An error the provider sends back, such as
+`invalid_scope`, is in the log. Email links, sign-ups, re-links and
 role changes are audited (`sso_linked`, `sso_signup`, `sso_relinked`,
 `sso_roles_synced`); refusals at most five times per subject in ten minutes.
 

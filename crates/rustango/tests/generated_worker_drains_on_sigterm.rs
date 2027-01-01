@@ -15,8 +15,10 @@
 
 #![cfg(feature = "manage")]
 
+use rustango::manage::migrate;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::{env, fs, process};
 
 /// `make:worker` writes to `src/bin/` relative to the *process* working
 /// directory, so these tests have to chdir — which is global state. One
@@ -28,34 +30,29 @@ static CWD: Mutex<()> = Mutex::new(());
 fn generate(tag: &str) -> String {
     let _guard = CWD.lock().unwrap_or_else(|e| e.into_inner());
 
-    let tmp: PathBuf =
-        std::env::temp_dir().join(format!("rustango-mkworker-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(tmp.join("src")).expect("mkdir src");
+    let tmp: PathBuf = env::temp_dir().join(format!("rustango-mkworker-{}-{tag}", process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(tmp.join("src")).expect("mkdir src");
 
-    let original = std::env::current_dir().expect("cwd");
-    std::env::set_current_dir(&tmp).expect("chdir to scratch");
+    let original = env::current_dir().expect("cwd");
+    env::set_current_dir(&tmp).expect("chdir to scratch");
 
     let args = vec!["make:worker".to_owned(), "JobsWorker".to_owned()];
     let mut out = Vec::new();
-    let dispatched = rustango::manage::migrate::run_pool_free(
-        &args,
-        std::path::Path::new("migrations"),
-        &mut out,
-    );
+    let dispatched = migrate::run_pool_free(&args, Path::new("migrations"), &mut out);
 
     // Restore before asserting, so a failure does not strand the whole
     // test binary in a deleted directory.
-    std::env::set_current_dir(&original).expect("chdir back");
+    env::set_current_dir(&original).expect("chdir back");
 
     dispatched
         .expect("`make:worker` must be dispatchable without a pool")
         .expect("`make:worker` must succeed");
 
-    let written = std::fs::read_to_string(tmp.join("src/bin/jobs_worker.rs"))
+    let written = fs::read_to_string(tmp.join("src/bin/jobs_worker.rs"))
         .expect("make:worker must write src/bin/jobs_worker.rs");
     let stdout = String::from_utf8_lossy(&out).into_owned();
-    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = fs::remove_dir_all(&tmp);
 
     // It is a binary, not a module: cargo auto-discovers `src/bin/*.rs`,
     // so telling the reader to add `mod ...` would be wrong advice.
@@ -199,24 +196,20 @@ fn the_generated_worker_names_the_env_var_it_is_missing() {
 #[test]
 fn it_lands_in_src_bin() {
     let _guard = CWD.lock().unwrap_or_else(|e| e.into_inner());
-    let tmp = std::env::temp_dir().join(format!("rustango-mkworker-path-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(tmp.join("src")).expect("mkdir src");
+    let tmp = env::temp_dir().join(format!("rustango-mkworker-path-{}", process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(tmp.join("src")).expect("mkdir src");
 
-    let original = std::env::current_dir().expect("cwd");
-    std::env::set_current_dir(&tmp).expect("chdir");
+    let original = env::current_dir().expect("cwd");
+    env::set_current_dir(&tmp).expect("chdir");
     let args = vec!["make:worker".to_owned(), "JobsWorker".to_owned()];
-    let _ = rustango::manage::migrate::run_pool_free(
-        &args,
-        std::path::Path::new("migrations"),
-        &mut Vec::new(),
-    );
-    std::env::set_current_dir(&original).expect("chdir back");
+    let _ = migrate::run_pool_free(&args, Path::new("migrations"), &mut Vec::new());
+    env::set_current_dir(&original).expect("chdir back");
 
     assert!(
         Path::new(&tmp).join("src/bin/jobs_worker.rs").is_file(),
         "make:worker must write src/bin/<snake>.rs — cargo auto-discovers binaries \
          only there"
     );
-    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = fs::remove_dir_all(&tmp);
 }

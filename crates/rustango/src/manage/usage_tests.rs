@@ -1,10 +1,13 @@
 //! Every built-in verb: an unknown flag exits 65, `--help` exits 0.
 
 use super::exit::class;
-use super::{Cli, CommandError};
+use super::{migrate, Cli, CommandError};
 use crate::cli_verbs::SINGLE_DB_VERBS;
 use crate::migrate::MigrateExit;
 use crate::sql::Pool;
+#[cfg(feature = "tenancy")]
+use crate::tenancy::{manage, TenantPools};
+use std::fs;
 
 /// `Cli` handles these before any dispatcher; the rest are help itself.
 const CLI_VERBS: &[&str] = &["run-server", "runserver", "run-workers", "dbshell"];
@@ -67,7 +70,7 @@ impl Report {
 async fn every_single_database_verb_agrees_on_usage() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
     let mut report = Report::default();
     for verb in SINGLE_DB_VERBS {
@@ -77,9 +80,9 @@ async fn every_single_database_verb_agrees_on_usage() {
         for arg in ["--no-such-flag", "--help"] {
             let args = argv(&[verb, arg]);
             let mut out = Vec::new();
-            let done = match super::migrate::run_pool_free(&args, &dir, &mut out) {
+            let done = match migrate::run_pool_free(&args, &dir, &mut out) {
                 Some(done) => done,
-                None => super::migrate::run_with_writer(&pool, &dir, args, &mut out).await,
+                None => migrate::run_with_writer(&pool, &dir, args, &mut out).await,
             };
             report.check(verb, arg, done.map_err(Into::into));
         }
@@ -92,9 +95,9 @@ async fn every_single_database_verb_agrees_on_usage() {
 async fn every_tenancy_verb_agrees_on_usage() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pools = crate::tenancy::TenantPools::new(Pool::connect_sqlite(&url).await.unwrap());
+    let pools = TenantPools::new(Pool::connect_sqlite(&url).await.unwrap());
     let mut report = Report::default();
     for verb in crate::cli_verbs::TENANCY_VERBS
         .iter()
@@ -105,13 +108,7 @@ async fn every_tenancy_verb_agrees_on_usage() {
         }
         for arg in ["--no-such-flag", "--help"] {
             let mut out = Vec::new();
-            let run = crate::tenancy::manage::run_with_writer(
-                &pools,
-                &url,
-                &dir,
-                argv(&[verb, arg]),
-                &mut out,
-            );
+            let run = manage::run_with_writer(&pools, &url, &dir, argv(&[verb, arg]), &mut out);
             let done = Box::pin(run).await;
             report.check(verb, arg, done.map_err(Into::into));
         }
@@ -148,9 +145,9 @@ async fn the_verbs_cli_runs_itself_agree_on_usage() {
 async fn a_tenancy_refusal_is_not_a_usage_mistake() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pools = crate::tenancy::TenantPools::new(Pool::connect_sqlite(&url).await.unwrap());
+    let pools = TenantPools::new(Pool::connect_sqlite(&url).await.unwrap());
     for (args, want) in [
         (&["migrate-registry"][..], MigrateExit::Done),
         (&["create-tenant", "a", "--port", "x"], MigrateExit::Refused),
@@ -159,14 +156,7 @@ async fn a_tenancy_refusal_is_not_a_usage_mistake() {
         (&["drop-tenant", "a", "--confirm", "b"], MigrateExit::Failed),
         (&["show-run", "7"], MigrateExit::Failed),
     ] {
-        let run = crate::tenancy::manage::run_with_writer(
-            &pools,
-            &url,
-            &dir,
-            argv(args),
-            &mut Vec::new(),
-        )
-        .await;
+        let run = manage::run_with_writer(&pools, &url, &dir, argv(args), &mut Vec::new()).await;
         let got = match run {
             Ok(()) => MigrateExit::Done,
             Err(e) => class(&e),

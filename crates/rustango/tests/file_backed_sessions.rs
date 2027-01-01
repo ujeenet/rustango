@@ -10,6 +10,7 @@
 
 #![cfg(all(feature = "sessions", feature = "cache"))]
 
+use std::fs;
 use std::sync::Arc;
 
 use rustango::auth::session_store::{Session, SessionStore};
@@ -48,7 +49,7 @@ async fn save_then_load_round_trips_through_disk() {
     assert_eq!(loaded.get::<String>("flash"), Some("welcome".into()));
     assert!(!loaded.is_dirty(), "freshly-loaded session is clean");
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -73,7 +74,7 @@ async fn session_survives_fresh_store_on_same_dir() {
         .expect("session should survive into the second store");
     assert_eq!(loaded.get::<bool>("flag"), Some(true));
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -91,7 +92,7 @@ async fn destroy_removes_session_from_disk() {
         "destroyed session should be gone"
     );
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -103,5 +104,5 @@ async fn unknown_id_loads_as_none() {
         .await
         .expect("load ok — missing returns Ok(None)");
     assert!(loaded.is_none());
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }

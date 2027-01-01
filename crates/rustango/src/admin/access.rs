@@ -1,6 +1,11 @@
 //! Who may enter an admin and what one request may do there: one rule and
 //! one resolver for the tenant admin and the bare admin.
 
+use crate::auth::grants;
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+use crate::auth::grants::Holder;
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::auth::grants::Effective;
@@ -30,11 +35,11 @@ pub enum ConsoleAccess {
 /// The codenames of the tables `serves` admits: each model's permissions
 /// and its custom views'.
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-pub(crate) fn table_codenames(serves: impl Fn(&str) -> bool) -> std::collections::BTreeSet<String> {
-    let mut out = std::collections::BTreeSet::new();
+pub(crate) fn table_codenames(serves: impl Fn(&str) -> bool) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
     for e in crate::core::inventory::iter::<crate::core::ModelEntry> {
         if serves(e.schema.table) {
-            let codenames = crate::auth::grants::model_codenames(e.schema);
+            let codenames = grants::model_codenames(e.schema);
             out.extend(codenames.into_iter().map(|(c, _)| c));
         }
     }
@@ -202,7 +207,7 @@ pub(crate) fn grants_from_source() -> bool {
     REQUEST_USERS
         .try_with(|u| *u == AdminRequest::TenantUsers)
         .unwrap_or(false)
-        && crate::auth::grants::tenant_grants_replaced()
+        && grants::tenant_grants_replaced()
 }
 
 /// Who a session says is signed in, after the live row check.
@@ -213,7 +218,7 @@ pub(crate) enum SignedIn {
     Operator,
     /// A non-superuser, held to the rule and their own grants.
     #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-    Staff(crate::auth::grants::Holder),
+    Staff(Holder),
 }
 
 /// Why [`resolve`] kept a user out.
@@ -285,9 +290,9 @@ pub(crate) async fn resolve(
             match (needs, holder) {
                 (Some(c), _) if !held.has(c) => Err(AccessRefused::NoAccess { missing: Some(c) }),
                 #[cfg(feature = "admin-staff")]
-                (_, crate::auth::grants::Holder::AdminUser(_)) => Ok(AdminGrant::Staff(held)),
+                (_, Holder::AdminUser(_)) => Ok(AdminGrant::Staff(held)),
                 #[cfg(feature = "tenancy")]
-                (_, crate::auth::grants::Holder::TenantUser(_)) => Ok(AdminGrant::Scoped(held)),
+                (_, Holder::TenantUser(_)) => Ok(AdminGrant::Scoped(held)),
             }
         }
     }

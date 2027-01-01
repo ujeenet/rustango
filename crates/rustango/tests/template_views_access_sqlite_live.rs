@@ -4,6 +4,7 @@
 #![cfg(all(feature = "sqlite", feature = "template_views"))]
 #![allow(irrefutable_let_patterns)] // `Pool` is single-variant in a sqlite-only build.
 
+use axum::Router;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -56,7 +57,7 @@ fn tera() -> Arc<tera::Tera> {
 }
 
 /// The panic message of a mount, or `None` when it mounted.
-fn refusal(mount: impl FnOnce() -> axum::Router) -> Option<String> {
+fn refusal(mount: impl FnOnce() -> Router) -> Option<String> {
     let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _ = mount();
     }))
@@ -93,7 +94,7 @@ fn delete_post() -> Request<Body> {
 #[tokio::test]
 async fn every_view_refuses_to_mount_undecided() {
     let (p, t) = (pool().await, tera());
-    let mounts: Vec<(&str, Box<dyn FnOnce() -> axum::Router>)> = vec![
+    let mounts: Vec<(&str, Box<dyn FnOnce() -> Router>)> = vec![
         ("ListView", {
             let (p, t) = (p.clone(), t.clone());
             Box::new(move || ListView::for_model(Post::SCHEMA).router("/posts", t, p))
@@ -154,7 +155,7 @@ async fn allow_anonymous_serves_anyone() {
 #[tokio::test]
 async fn list_view_refuses_a_page_past_the_offset_cap() {
     let max = rustango::query::list_params::DEFAULT_MAX_OFFSET;
-    let status = |app: axum::Router, page: usize| async move {
+    let status = |app: Router, page: usize| async move {
         let req = Request::get(format!("/posts?page={page}"))
             .body(Body::empty())
             .unwrap();
@@ -176,14 +177,17 @@ async fn list_view_refuses_a_page_past_the_offset_cap() {
 #[cfg(feature = "tenancy")]
 mod gated {
     use super::*;
-    use rustango::auth::AuthenticatedUser;
+    use rustango::auth::permissions::{Grantor, UserId};
+    use rustango::auth::{permissions, AuthenticatedUser};
+    use rustango::core::tenant::TenantSlug;
+    use rustango::testkit;
 
     async fn framework_pool() -> Pool {
         let p = pool().await;
-        rustango::testkit::create_tables_for::<rustango::auth::User>(&p)
+        testkit::create_tables_for::<rustango::auth::User>(&p)
             .await
             .unwrap();
-        rustango::testkit::migrate_framework(&p).await.unwrap();
+        testkit::migrate_framework(&p).await.unwrap();
         let Pool::Sqlite(sq) = &p else { unreachable!() };
         sqlx::query(
             "INSERT INTO rustango_users (id, username, password_hash, is_superuser, active, \
@@ -209,23 +213,16 @@ mod gated {
     /// As `require_auth` leaves it: the user, bound to tenant `acme` (id 1).
     pub(super) fn of_acme(req: Request<Body>, id: i64, is_superuser: bool) -> Request<Body> {
         let mut req = signed_in(req, id, is_superuser);
-        req.extensions_mut()
-            .insert(rustango::core::tenant::TenantSlug::new(1, "acme"));
+        req.extensions_mut().insert(TenantSlug::new(1, "acme"));
         req
     }
 
     async fn grant(p: &Pool, actions: &[&str]) {
         for a in actions {
             let cn = format!("tv_access_post.{a}");
-            rustango::auth::permissions::set_user_perm(
-                rustango::auth::permissions::Grantor::System,
-                rustango::auth::permissions::UserId::new(5),
-                &cn,
-                true,
-                p,
-            )
-            .await
-            .unwrap();
+            permissions::set_user_perm(Grantor::System, UserId::new(5), &cn, true, p)
+                .await
+                .unwrap();
         }
     }
 
@@ -260,7 +257,7 @@ mod gated {
         let mut req = signed_in(delete_post(), 5, true);
         req.extensions_mut()
             .insert(rustango::core::tenant::RequestTenant::Tenant(
-                rustango::core::tenant::TenantSlug::new(1, "acme"),
+                TenantSlug::new(1, "acme"),
             ));
         let res = app.oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
@@ -326,9 +323,9 @@ mod gated {
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
         assert_eq!(rows(&p).await, 1, "no denied request may delete");
 
-        rustango::auth::permissions::set_user_perm(
-            rustango::auth::permissions::Grantor::System,
-            rustango::auth::permissions::UserId::new(5),
+        permissions::set_user_perm(
+            Grantor::System,
+            UserId::new(5),
             "tv_access_post.delete",
             true,
             &p,
@@ -380,9 +377,9 @@ mod gated {
     #[tokio::test]
     async fn bulk_actions_need_the_write_codenames() {
         let p = framework_pool().await;
-        rustango::auth::permissions::set_user_perm(
-            rustango::auth::permissions::Grantor::System,
-            rustango::auth::permissions::UserId::new(5),
+        permissions::set_user_perm(
+            Grantor::System,
+            UserId::new(5),
             "tv_access_post.view",
             true,
             &p,
@@ -433,11 +430,14 @@ mod gated {
 mod tenant {
     use super::gated::{of_acme, signed_in};
     use super::*;
+    use axum::Extension;
     use rustango::core::tenant::Org;
+    use rustango::sql::SqlitePool;
     use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::{
         session::SessionSecret, ChainResolver, OrgResolver, TenancyError, TenantPools,
     };
+    use rustango::testkit;
 
     #[derive(Clone)]
     struct Acme(Org);
@@ -454,9 +454,7 @@ mod tenant {
     }
 
     async fn context(org: Org) -> Arc<TenantContext<sqlx::Sqlite>> {
-        let registry = rustango::sql::SqlitePool::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let registry = SqlitePool::connect("sqlite::memory:").await.unwrap();
         Arc::new(TenantContext::<sqlx::Sqlite>::new(
             Arc::new(TenantPools::new(registry)),
             ChainResolver::new().push(Acme(org)),
@@ -470,11 +468,11 @@ mod tenant {
     #[tokio::test]
     async fn a_fixed_pool_view_under_a_tenant_context_refuses_users() {
         let p = pool().await;
-        let ctx = context(rustango::testkit::org_with(|o| o.id = Auto::Set(1))).await;
+        let ctx = context(testkit::org_with(|o| o.id = Auto::Set(1))).await;
         let app = DeleteView::for_model(Post::SCHEMA)
             .permissions_for_model()
             .router("/posts", tera(), p.clone())
-            .layer(axum::Extension(ctx));
+            .layer(Extension(ctx));
         let res = app
             .oneshot(signed_in(delete_post(), 5, true))
             .await
@@ -484,12 +482,12 @@ mod tenant {
     }
 
     /// A gated tenant DeleteView over acme's own file database, user 5 in it.
-    async fn app() -> (axum::Router, Pool) {
+    async fn app() -> (Router, Pool) {
         let path =
             std::env::temp_dir().join(format!("rustango_tv_access_{}.sqlite", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let url = format!("sqlite://{}?mode=rwc", path.display());
-        let sq = rustango::sql::SqlitePool::connect(&url).await.unwrap();
+        let sq = SqlitePool::connect(&url).await.unwrap();
         for sql in [
             "CREATE TABLE tv_access_post (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)",
             "INSERT INTO tv_access_post (id, title) VALUES (7, 'seven')",
@@ -497,10 +495,10 @@ mod tenant {
             sqlx::query(sql).execute(&sq).await.unwrap();
         }
         let pool = Pool::Sqlite(sq.clone());
-        rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
+        testkit::create_tables_for::<rustango::auth::User>(&pool)
             .await
             .unwrap();
-        rustango::testkit::migrate_framework(&pool).await.unwrap();
+        testkit::migrate_framework(&pool).await.unwrap();
         sqlx::query(
             "INSERT INTO rustango_users (id, username, password_hash, is_superuser, active, \
              created_at) VALUES (5, 'ada', '', 0, 1, datetime('now'))",
@@ -508,7 +506,7 @@ mod tenant {
         .execute(&sq)
         .await
         .unwrap();
-        let org = rustango::testkit::org_with(|o| {
+        let org = testkit::org_with(|o| {
             o.id = Auto::Set(1);
             o.slug = "acme".into();
             o.storage_mode = rustango::core::tenant::StorageMode::Database;
@@ -519,7 +517,7 @@ mod tenant {
         let router = DeleteView::for_model(Post::SCHEMA)
             .permissions_for_model()
             .tenant_router("/posts", tera())
-            .layer(axum::Extension(ctx));
+            .layer(Extension(ctx));
         (router, pool)
     }
 

@@ -8,8 +8,8 @@
 
 #![cfg(feature = "sqlite")]
 
-use rustango::sql::{Auto, CounterPool, FetcherPool, Pool};
-use rustango::Model;
+use rustango::sql::{Auto, CounterPool, FetcherPool, Pool, SqlitePoolOptions};
+use rustango::{sql, Model};
 
 #[derive(Model, Debug)]
 #[rustango(table = "live_users_sqlite")]
@@ -40,7 +40,7 @@ async fn fresh_pool() -> Pool {
     // Anonymous in-memory database — each connection sees its own DB
     // unless `cache=shared` is passed. We force max_connections=1 so
     // tests run on a single connection (and thus a single DB).
-    let sqlite = rustango::sql::SqlitePoolOptions::new()
+    let sqlite = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
@@ -55,11 +55,11 @@ async fn fresh_pool() -> Pool {
     let dialect = pool.dialect();
     assert_eq!(dialect.kind(), rustango::sql::DialectKind::Sqlite);
     let create = ddl::create_table_sql_with_dialect(dialect, LiveUser::SCHEMA);
-    rustango::sql::raw_execute_pool(&create, vec![], &pool)
+    sql::raw_execute_pool(&create, vec![], &pool)
         .await
         .expect("CREATE TABLE");
     for sql in ddl::create_constraints_sql_with_dialect(dialect, LiveUser::SCHEMA) {
-        rustango::sql::raw_execute_pool(&sql, vec![], &pool)
+        sql::raw_execute_pool(&sql, vec![], &pool)
             .await
             .expect("CREATE constraint");
     }
@@ -151,7 +151,7 @@ async fn pool_connect_sqlite_in_memory() {
 /// The bootstrap walk creates `unique_together` indexes too.
 #[tokio::test]
 async fn apply_all_pool_creates_unique_together() {
-    let sqlite = rustango::sql::SqlitePoolOptions::new()
+    let sqlite = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

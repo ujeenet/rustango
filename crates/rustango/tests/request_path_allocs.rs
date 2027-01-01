@@ -1,8 +1,40 @@
 //! Allocation guards for helpers that run on every request or render.
 //! The counter is process-wide, so each test holds `SERIAL` while it counts.
 
+#[cfg(all(feature = "config", feature = "manage", feature = "sqlite"))]
+use axum::extract::Request;
+#[cfg(all(feature = "config", feature = "manage", feature = "sqlite"))]
+use axum::routing;
+#[cfg(all(feature = "config", feature = "manage", feature = "sqlite"))]
+use rustango::config::Settings;
+#[cfg(all(feature = "config", feature = "manage", feature = "sqlite"))]
+use rustango::manage::Cli;
+#[cfg(all(
+    feature = "config",
+    feature = "manage",
+    feature = "sqlite",
+    feature = "tenancy"
+))]
+use rustango::server::Builder;
+#[cfg(all(
+    feature = "config",
+    feature = "manage",
+    feature = "sqlite",
+    feature = "tenancy"
+))]
+use rustango::sql::sqlx::Sqlite;
+#[cfg(all(feature = "config", feature = "manage", feature = "sqlite"))]
+use rustango::sql::Pool;
 use std::collections::HashMap;
+#[cfg(all(feature = "config", feature = "manage", feature = "sqlite"))]
+use std::convert::Infallible;
+#[cfg(feature = "jobs")]
+use std::sync::atomic;
+#[cfg(feature = "jobs")]
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+#[cfg(all(feature = "config", feature = "manage", feature = "sqlite"))]
+use tokio::runtime::Runtime;
 
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 
@@ -204,21 +236,13 @@ fn the_access_log_allocates_only_its_tenant_slot() {
 
 #[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
 trait ServedApp:
-    tower::Service<
-        axum::extract::Request,
-        Response = axum::response::Response,
-        Error = std::convert::Infallible,
-    > + Clone
+    tower::Service<Request, Response = axum::response::Response, Error = Infallible> + Clone
 {
 }
 
 #[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
 impl<S> ServedApp for S where
-    S: tower::Service<
-            axum::extract::Request,
-            Response = axum::response::Response,
-            Error = std::convert::Infallible,
-        > + Clone
+    S: tower::Service<Request, Response = axum::response::Response, Error = Infallible> + Clone
 {
 }
 
@@ -226,7 +250,7 @@ impl<S> ServedApp for S where
 #[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
 fn request_cost(
     app: &impl ServedApp,
-    rt: &tokio::runtime::Runtime,
+    rt: &Runtime,
     uri: &str,
     headers: &[(&str, &str)],
 ) -> (usize, usize) {
@@ -250,21 +274,13 @@ fn request_cost(
 
 #[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
 fn plaintext_routes() -> axum::Router {
-    axum::Router::new().route(
-        "/plaintext",
-        axum::routing::get(|| async { "Hello, World!" }),
-    )
+    axum::Router::new().route("/plaintext", routing::get(|| async { "Hello, World!" }))
 }
 
 /// The served `Cli` router for `settings`, and the cost of a bare router.
 #[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
-fn cli_and_bare(
-    rt: &tokio::runtime::Runtime,
-    cli: rustango::manage::Cli,
-) -> (impl ServedApp, (usize, usize)) {
-    let pool = rt
-        .block_on(rustango::sql::Pool::connect("sqlite::memory:"))
-        .unwrap();
+fn cli_and_bare(rt: &Runtime, cli: Cli) -> (impl ServedApp, (usize, usize)) {
+    let pool = rt.block_on(Pool::connect("sqlite::memory:")).unwrap();
     let served = cli.api(plaintext_routes()).__served_app(pool).unwrap();
     let bare = request_cost(
         &plaintext_routes(),
@@ -276,7 +292,7 @@ fn cli_and_bare(
 }
 
 #[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
-fn current_thread() -> tokio::runtime::Runtime {
+fn current_thread() -> Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -290,11 +306,11 @@ fn current_thread() -> tokio::runtime::Runtime {
 fn the_cli_stack_with_gates_allocation_budget() {
     let _serial = serial();
     let rt = current_thread();
-    let mut s = rustango::config::Settings::default();
+    let mut s = Settings::default();
     s.security.allowed_hosts = vec!["localhost".into()];
     s.security.secure_ssl_redirect = Some(true);
     s.security.secure_proxy_ssl_header = vec!["x-forwarded-proto".into(), "https".into()];
-    let cli = rustango::manage::Cli::new()
+    let cli = Cli::new()
         .with_settings(&s)
         .with_trusted_proxies(["127.0.0.1/32"])
         .unwrap();
@@ -324,8 +340,8 @@ fn the_cli_stack_with_gates_allocation_budget() {
 fn the_default_error_pages_cost_a_success_nothing() {
     let _serial = serial();
     let rt = current_thread();
-    let s = rustango::config::Settings::default();
-    let cli = || rustango::manage::Cli::new().with_settings(&s);
+    let s = Settings::default();
+    let cli = || Cli::new().with_settings(&s);
     let (on, _) = cli_and_bare(&rt, cli());
     let (off, _) = cli_and_bare(&rt, cli().error_pages(None));
     for accept in ["*/*", "text/html"] {
@@ -342,13 +358,13 @@ fn the_default_error_pages_cost_a_success_nothing() {
 fn the_cli_stack_with_settings_allocation_budget() {
     let _serial = serial();
     let rt = current_thread();
-    let mut s = rustango::config::Settings::default();
+    let mut s = Settings::default();
     s.security.allowed_hosts = vec!["localhost".into()];
     s.security.cors_allowed_origins = vec!["https://app.example".into()];
     s.server.request_timeout_secs = Some(30);
     s.server.max_body_bytes = Some(1 << 20);
     s.errors.enabled = Some(true);
-    let cli = rustango::manage::Cli::new().with_settings(&s);
+    let cli = Cli::new().with_settings(&s);
     let (served, (bare, bare_bytes)) = cli_and_bare(&rt, cli);
     let headers = [("host", "localhost"), ("origin", "https://app.example")];
     let (stack, stack_bytes) = request_cost(&served, &rt, "/plaintext", &headers);
@@ -379,7 +395,7 @@ fn the_tenancy_stack_allocation_budget() {
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
     let app = rt.block_on(async {
         let pool = rustango::sql::SqlitePool::connect(&url).await.unwrap();
-        rustango::server::Builder::<rustango::sql::sqlx::Sqlite>::from_pool(pool, url, "localhost")
+        Builder::<Sqlite>::from_pool(pool, url, "localhost")
             .api(plaintext_routes())
             .with_health()
             .observability(None)
@@ -409,14 +425,13 @@ fn the_tenancy_stack_allocation_budget() {
 #[test]
 fn a_cached_tenant_pool_is_cheap_to_extract() {
     use rustango::core::tenant::{BackendKind, Org};
-    use rustango::sql::Pool;
     let _serial = serial();
     let rt = current_thread();
     let tmp = tempfile::tempdir().unwrap();
     let url = |name: &str| format!("sqlite://{}?mode=rwc", tmp.path().join(name).display());
     let routes = plaintext_routes().route(
         "/tenant",
-        axum::routing::get(|t: rustango::tenancy::extractors::TenantScope| async move {
+        routing::get(|t: rustango::tenancy::extractors::TenantScope| async move {
             assert_eq!(t.org.slug, "acme");
             "Hello, World!"
         }),
@@ -435,15 +450,11 @@ fn a_cached_tenant_pool_is_cheap_to_extract() {
         org.database_url = Some(url("acme.db"));
         org.host_pattern = Some("acme.localhost".into());
         org.insert(&pool).await.unwrap();
-        rustango::server::Builder::<rustango::sql::sqlx::Sqlite>::from_pool(
-            registry,
-            url("reg.db"),
-            "localhost",
-        )
-        .api(routes)
-        .into_router()
-        .await
-        .unwrap()
+        Builder::<Sqlite>::from_pool(registry, url("reg.db"), "localhost")
+            .api(routes)
+            .into_router()
+            .await
+            .unwrap()
     });
     let host = [("host", "acme.localhost")];
     let (_, plain) = request_cost(&app, &rt, "/plaintext", &host);
@@ -457,7 +468,7 @@ fn a_cached_tenant_pool_is_cheap_to_extract() {
 
 /// Allocations and bytes of one `GET /plaintext` through `app`, after a warm-up.
 #[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
-fn plaintext_cost(app: impl ServedApp, rt: &tokio::runtime::Runtime) -> (usize, usize) {
+fn plaintext_cost(app: impl ServedApp, rt: &Runtime) -> (usize, usize) {
     use tower::ServiceExt as _;
     let call = || {
         let req = axum::http::Request::builder()
@@ -484,11 +495,9 @@ fn the_cli_stack_allocation_budget() {
         .build()
         .unwrap();
     let routes = || axum::Router::new().route("/plaintext", get(|| async { "Hello, World!" }));
-    let pool = rt
-        .block_on(rustango::sql::Pool::connect("sqlite::memory:"))
-        .unwrap();
-    let served = rustango::manage::Cli::new()
-        .with_settings(&rustango::config::Settings::default())
+    let pool = rt.block_on(Pool::connect("sqlite::memory:")).unwrap();
+    let served = Cli::new()
+        .with_settings(&Settings::default())
         .api(routes())
         .__served_app(pool)
         .unwrap();
@@ -510,13 +519,13 @@ fn a_job_without_an_observer_allocation_budget() {
     use rustango::jobs::{
         InMemoryJobQueue, Job, JobError, JobQueue as _, JobRegistry as _, JobSink as _,
     };
-    static RAN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static RAN: AtomicUsize = AtomicUsize::new(0);
     #[derive(serde::Serialize, serde::Deserialize)]
     struct Small;
     impl Job for Small {
         const NAME: &'static str = "small";
         async fn run(&self) -> Result<(), JobError> {
-            RAN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            RAN.fetch_add(1, atomic::Ordering::SeqCst);
             Ok(())
         }
     }
@@ -533,8 +542,8 @@ fn a_job_without_an_observer_allocation_budget() {
     let job = || {
         rt.block_on(async {
             queue.dispatch(&Small).await.unwrap();
-            let before = RAN.load(std::sync::atomic::Ordering::SeqCst);
-            while RAN.load(std::sync::atomic::Ordering::SeqCst) == before {
+            let before = RAN.load(atomic::Ordering::SeqCst);
+            while RAN.load(atomic::Ordering::SeqCst) == before {
                 tokio::task::yield_now().await;
             }
         });

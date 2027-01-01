@@ -1,6 +1,7 @@
 //! `dumpdata` / `loaddata` in a tenancy project: registry models on the
 //! registry, tenant models on the `--tenant` pool.
 
+use crate::manage::migrate;
 use std::io::Write;
 
 use crate::manage::migrate::DataScope;
@@ -8,7 +9,7 @@ use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
-use super::args::next_value;
+use super::args::take_valued_flag;
 
 /// Which of the two verbs to run.
 #[derive(Clone, Copy)]
@@ -23,15 +24,7 @@ pub(super) async fn data_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let mut slug: Option<String> = None;
-    let mut rest: Vec<String> = Vec::new();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--tenant" => slug = Some(next_value(&mut iter, "--tenant")?),
-            _ => rest.push(arg.clone()),
-        }
-    }
+    let (slug, rest) = take_valued_flag(args, "--tenant")?;
     let org = match slug {
         Some(slug) => Some(
             super::api::find_org(pools, &slug)
@@ -50,8 +43,8 @@ pub(super) async fn data_cmd<W: Write + Send, DB: TenantDb>(
         None => (pools.registry_pool(), DataScope::Registry),
     };
     let run = match verb {
-        Verb::Dump => crate::manage::migrate::dumpdata_cmd(&pool, &rest, scope, w).await,
-        Verb::Load => crate::manage::migrate::loaddata_cmd(&pool, &rest, scope, w).await,
+        Verb::Dump => migrate::dumpdata_cmd(&pool, &rest, scope, w).await,
+        Verb::Load => migrate::loaddata_cmd(&pool, &rest, scope, w).await,
     };
     if rest.iter().any(|a| a == "--help" || a == "-h") {
         writeln!(

@@ -8,6 +8,8 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::response::Response;
+use axum::Router;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -32,8 +34,8 @@ fn unique(prefix: &str) -> String {
 }
 
 struct Booted {
-    app: axum::Router,
-    direct: axum::Router,
+    app: Router,
+    direct: Router,
     cookie: String,
     registry: rustango::sql::Pool,
     username: String,
@@ -116,23 +118,23 @@ async fn boot() -> Booted {
     }
 }
 
-async fn body_of(resp: axum::response::Response) -> String {
+async fn body_of(resp: Response) -> String {
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
 impl Booted {
-    async fn post(&self, uri: &str, body: &str) -> axum::response::Response {
+    async fn post(&self, uri: &str, body: &str) -> Response {
         self.post_to(&self.app, uri, body).await
     }
 
     /// A purge on the console without a provisioner: inline, not a run.
-    async fn purge(&self, slug: &str, body: &str) -> axum::response::Response {
+    async fn purge(&self, slug: &str, body: &str) -> Response {
         self.post_to(&self.direct, &format!("/orgs/{slug}/purge"), body)
             .await
     }
 
-    async fn post_to(&self, app: &axum::Router, uri: &str, body: &str) -> axum::response::Response {
+    async fn post_to(&self, app: &Router, uri: &str, body: &str) -> Response {
         app.clone()
             .oneshot(
                 Request::builder()
@@ -149,7 +151,7 @@ impl Booted {
             .unwrap()
     }
 
-    async fn get(&self, uri: &str) -> axum::response::Response {
+    async fn get(&self, uri: &str) -> Response {
         self.app
             .clone()
             .oneshot(

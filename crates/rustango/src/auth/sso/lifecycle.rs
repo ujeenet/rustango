@@ -4,6 +4,12 @@
 //! `sso_only` covers password logins only. API keys and MCP agent secrets
 //! are separate credentials and keep working.
 
+#[cfg(feature = "tenancy")]
+use super::policy::TenantSettings;
+#[cfg(feature = "tenancy")]
+use crate::auth::User;
+use crate::migrate;
+use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 
 use crate::core::SqlValue;
@@ -33,11 +39,7 @@ const GONE: Lifecycle = Lifecycle {
 /// or deleted one) refuses. `registry` reads shared providers; without it a
 /// user linked through one is refused. Any other unreadable rule refuses.
 #[cfg(feature = "tenancy")]
-pub async fn password_login_allowed(
-    pool: &Pool,
-    registry: Option<&Pool>,
-    user: &crate::auth::User,
-) -> bool {
+pub async fn password_login_allowed(pool: &Pool, registry: Option<&Pool>, user: &User) -> bool {
     // Already logged by `unread`.
     password_rules(pool, registry, user).await.unwrap_or(false)
 }
@@ -48,9 +50,9 @@ pub async fn password_login_allowed(
 pub(crate) async fn password_rules(
     pool: &Pool,
     registry: Option<&Pool>,
-    user: &crate::auth::User,
+    user: &User,
 ) -> Result<bool, ExecError> {
-    let settings = match super::policy::TenantSettings::load(pool).await {
+    let settings = match TenantSettings::load(pool).await {
         Ok(s) => s,
         Err(e) if user.is_superuser => {
             tracing::error!(target: "rustango::sso", "tenant SSO settings unreadable, only superusers use a password: {e}");
@@ -116,7 +118,7 @@ async fn links_of(pool: &Pool, user_id: i64) -> Result<Vec<(String, i64)>, Strin
     {
         Ok(rows) => rows,
         Err(e) => {
-            return match crate::migrate::try_table_exists_here(pool, "rustango_sso_links").await {
+            return match migrate::try_table_exists_here(pool, "rustango_sso_links").await {
                 Ok(false) => Ok(Vec::new()),
                 _ => Err(format!("links: {e}")),
             }
@@ -249,10 +251,7 @@ pub struct IdleSweep {
 
 /// `days` before `now`; `None` when that falls outside the calendar.
 #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-fn idle_cutoff(
-    now: chrono::DateTime<chrono::Utc>,
-    days: i32,
-) -> Option<chrono::DateTime<chrono::Utc>> {
+fn idle_cutoff(now: DateTime<Utc>, days: i32) -> Option<DateTime<Utc>> {
     chrono::TimeDelta::try_days(i64::from(days)).and_then(|d| now.checked_sub_signed(d))
 }
 
@@ -268,30 +267,29 @@ fn idle_cutoff(
 /// The links or the tenant settings could not be read.
 #[cfg(feature = "tenancy")]
 pub async fn deactivate_idle(pool: &Pool, registry: Option<&Pool>) -> Result<IdleSweep, String> {
-    use crate::auth::User;
     use crate::sql::FetcherPool as _;
     let links = match SsoLink::objects().fetch(pool).await {
         Ok(l) => l,
         Err(e) => {
-            return match crate::migrate::try_table_exists_here(pool, "rustango_sso_links").await {
+            return match migrate::try_table_exists_here(pool, "rustango_sso_links").await {
                 Ok(false) => Ok(IdleSweep::default()),
                 _ => Err(format!("links: {e}")),
             }
         }
     };
     // An unreadable settings row would read as "no passwords": stop instead.
-    let settings = super::policy::TenantSettings::load(pool)
+    let settings = TenantSettings::load(pool)
         .await
         .map_err(|e| format!("settings: {e}"))?;
     let mut by_user: HashMap<i64, Vec<&SsoLink>> = HashMap::new();
     for l in &links {
         by_user.entry(l.user_id).or_default().push(l);
     }
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     let mut rules: HashMap<(String, i64), Option<Lifecycle>> = HashMap::new();
     // Each idle user with the earliest cutoff among its links, and whether
     // a provider it is linked through is `sso_only`.
-    let mut idle: HashMap<i64, (chrono::DateTime<chrono::Utc>, bool)> = HashMap::new();
+    let mut idle: HashMap<i64, (DateTime<Utc>, bool)> = HashMap::new();
     'users: for (user_id, links) in by_user {
         let mut earliest = now;
         let mut sso_only = false;
@@ -383,10 +381,9 @@ pub async fn deactivate_idle(pool: &Pool, registry: Option<&Pool>) -> Result<Idl
 async fn deactivate(
     pool: &Pool,
     user_id: i64,
-    cutoff: chrono::DateTime<chrono::Utc>,
-    now: chrono::DateTime<chrono::Utc>,
+    cutoff: DateTime<Utc>,
+    now: DateTime<Utc>,
 ) -> Result<bool, String> {
-    use crate::auth::User;
     use crate::sql::UpdaterPool as _;
     let used_since = SsoLink::objects()
         .filter("user_id", user_id)
@@ -446,9 +443,10 @@ mod tests {
         use super::{password_login_allowed, Pool, SsoLink};
         use crate::auth::sso::link::{create_link, ProviderKey};
         use crate::auth::sso::LinkSource;
+        use crate::crypto::aead;
         use crate::tenancy::sso::SharedSsoProvider;
         use crate::testkit::create_tables_for;
-        std::env::set_var("RUSTANGO_SECRET_KEY", "sso-lifecycle-test-key");
+        aead::set_test_key();
         let (dir, pools) = (tempfile::tempdir().unwrap(), ["tenant", "registry"]);
         let [tenant, registry] =
             pools.map(|name| format!("sqlite://{}?mode=rwc", dir.path().join(name).display()));

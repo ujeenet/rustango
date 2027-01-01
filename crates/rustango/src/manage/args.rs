@@ -200,7 +200,7 @@ mod tests {
     fn a_wrong_argument_is_refused() {
         for (args, why) in [
             (&["--dry-rnu"][..], "send: unknown flag `--dry-rnu`"),
-            (&["--nope=1"], "send: unknown flag `--nope=1`"),
+            (&["--nope=1"], "send: unknown flag `--nope`"),
             (&["bob", "eve"], "send does not take `eve`"),
             (&["--note"], "--note requires a value"),
             (&["--note", "--dry-run"], "`--note` needs a value"),

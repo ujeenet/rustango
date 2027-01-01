@@ -5,8 +5,8 @@
 //! emission across PG / MySQL / SQLite (only placeholder + ident
 //! quote differ).
 
-use rustango::core::aggregates::{count_all, sum};
-use rustango::core::Op;
+use rustango::core::aggregates::{count_all, max, sum};
+use rustango::core::{Op, QueryError, SqlValue};
 use rustango::sql::{Dialect, MySql, Postgres, Sqlite};
 use rustango::Model;
 
@@ -160,7 +160,7 @@ fn filter_before_annotate_routes_to_where_not_having() {
     assert!(
         matches!(
             r,
-            Err(rustango::core::QueryError::UnknownField { ref field, .. }) if field == "post_count"
+            Err(QueryError::UnknownField { ref field, .. }) if field == "post_count"
         ),
         "filter-before-annotate should surface UnknownField at compile, got: {r:?}",
     );
@@ -209,7 +209,6 @@ fn sqlite_emits_having_with_double_quotes() {
 ///
 #[test]
 fn op_in_against_alias_emits_having_in() {
-    use rustango::core::SqlValue;
     let q = Post::objects()
         .aggregate()
         .group_by("author_id")
@@ -232,7 +231,6 @@ fn op_in_against_alias_emits_having_in() {
 
 #[test]
 fn op_not_in_against_alias_emits_having_not_in() {
-    use rustango::core::SqlValue;
     let q = Post::objects()
         .aggregate()
         .group_by("author_id")
@@ -254,7 +252,6 @@ fn op_not_in_against_alias_emits_having_not_in() {
 
 #[test]
 fn op_between_against_alias_emits_having_between() {
-    use rustango::core::SqlValue;
     let q = Post::objects()
         .aggregate()
         .group_by("author_id")
@@ -277,7 +274,6 @@ fn op_between_against_alias_emits_having_between() {
 
 #[test]
 fn op_isnull_against_alias_emits_having_is_null() {
-    use rustango::core::SqlValue;
     let q = Post::objects()
         .aggregate()
         .group_by("author_id")
@@ -297,7 +293,6 @@ fn op_isnull_against_alias_emits_having_is_null() {
 
 #[test]
 fn op_isnull_false_against_alias_emits_having_is_not_null() {
-    use rustango::core::SqlValue;
     let q = Post::objects()
         .aggregate()
         .group_by("author_id")
@@ -315,7 +310,6 @@ fn op_isnull_false_against_alias_emits_having_is_not_null() {
 
 #[test]
 fn op_like_against_alias_emits_having_like() {
-    use rustango::core::aggregates::max;
     // MAX(name) returns a string — LIKE pattern makes sense.
     let q = Post::objects()
         .aggregate()
@@ -334,7 +328,6 @@ fn op_like_against_alias_emits_having_like() {
 
 #[test]
 fn op_not_like_against_alias_emits_having_not_like() {
-    use rustango::core::aggregates::max;
     let q = Post::objects()
         .aggregate()
         .group_by("author_id")
@@ -352,7 +345,6 @@ fn op_not_like_against_alias_emits_having_not_like() {
 
 #[test]
 fn op_ilike_against_alias_emits_pg_native_ilike() {
-    use rustango::core::aggregates::max;
     // PG: native ILIKE — `MAX("status") ILIKE $1`.
     let q = Post::objects()
         .aggregate()
@@ -371,7 +363,6 @@ fn op_ilike_against_alias_emits_pg_native_ilike() {
 
 #[test]
 fn op_ilike_against_alias_falls_back_to_lower_on_mysql() {
-    use rustango::core::aggregates::max;
     // MySQL has no ILIKE; the writer falls back to LOWER(...) LIKE LOWER(?).
     let q = Post::objects()
         .aggregate()
@@ -391,7 +382,6 @@ fn op_ilike_against_alias_falls_back_to_lower_on_mysql() {
 
 #[test]
 fn op_ilike_against_alias_falls_back_to_lower_on_sqlite() {
-    use rustango::core::aggregates::max;
     let q = Post::objects()
         .aggregate()
         .group_by("author_id")
@@ -414,7 +404,6 @@ fn op_ilike_against_alias_falls_back_to_lower_on_sqlite() {
 /// param vector textually.
 #[test]
 fn ilike_alias_param_order_preserved_for_positional_dialects() {
-    use rustango::core::aggregates::max;
     let q = Post::objects()
         .aggregate()
         .group_by("author_id")
@@ -437,8 +426,6 @@ fn ilike_alias_param_order_preserved_for_positional_dialects() {
 /// specific writers that take a `&str` for the LHS.
 #[test]
 fn json_op_against_alias_still_rejected_at_compile() {
-    use rustango::core::aggregates::max;
-    use rustango::core::SqlValue;
     let r = Post::objects()
         .aggregate()
         .group_by("author_id")
@@ -450,7 +437,7 @@ fn json_op_against_alias_still_rejected_at_compile() {
         )
         .compile();
     match r {
-        Err(rustango::core::QueryError::HavingOpNotSupported { alias, op, .. }) => {
+        Err(QueryError::HavingOpNotSupported { alias, op, .. }) => {
             assert_eq!(alias, "max_status");
             assert_eq!(op, Op::JsonContains);
         }
@@ -468,7 +455,7 @@ fn is_distinct_from_against_alias_still_rejected_at_compile() {
         .compile();
     assert!(matches!(
         r,
-        Err(rustango::core::QueryError::HavingOpNotSupported {
+        Err(QueryError::HavingOpNotSupported {
             op: Op::IsDistinctFrom,
             ..
         })
@@ -507,7 +494,7 @@ fn deferred_error_swallows_subsequent_builder_calls() {
         .filter("post_count", Op::Gt, 10_i64) // should NOT overwrite
         .compile();
     match r {
-        Err(rustango::core::QueryError::HavingOpNotSupported {
+        Err(QueryError::HavingOpNotSupported {
             op: Op::IsDistinctFrom,
             ..
         }) => {}

@@ -1,11 +1,14 @@
 //! A write may only point an FK at a target row the writer can see.
 //! Shared by the ViewSet, the admin and the template views; each brings its own scope.
 
+use crate::sql;
 use std::collections::HashSet;
 
 use serde_json::Value;
 
-use crate::core::{FieldSchema, Filter, ModelSchema, Op, SelectQuery, SqlValue, WhereExpr};
+use crate::core::{
+    FieldSchema, Filter, ModelSchema, Op, Relation, SelectQuery, SqlValue, WhereExpr,
+};
 use crate::sql::{ExecError, Pool, PoolTx};
 
 /// The rows of a table one writer may point at.
@@ -82,8 +85,7 @@ impl FkTarget {
         field: &'static FieldSchema,
         scope: impl FnOnce(&'static ModelSchema) -> (Vec<WhereExpr>, bool),
     ) -> Option<Self> {
-        let (crate::core::Relation::Fk { to, on } | crate::core::Relation::O2O { to, on }) =
-            field.relation?;
+        let (Relation::Fk { to, on } | Relation::O2O { to, on }) = field.relation?;
         let model = crate::core::ModelEntry::for_table(to)?.schema;
         let on = model.field_by_column(on)?;
         let (scope, gated) = scope(model);
@@ -258,8 +260,8 @@ async fn read_all(
     fields: &[&'static FieldSchema],
 ) -> Result<Vec<Value>, ExecError> {
     match tx {
-        Some(tx) => crate::sql::select_rows_as_json_tx(tx, q, fields).await,
-        None => crate::sql::select_rows_as_json(q, fields, pool).await,
+        Some(tx) => sql::select_rows_as_json_tx(tx, q, fields).await,
+        None => sql::select_rows_as_json(q, fields, pool).await,
     }
 }
 
@@ -270,7 +272,7 @@ async fn read_one(
     fields: &[&'static FieldSchema],
 ) -> Result<Option<Value>, ExecError> {
     match tx {
-        Some(tx) => crate::sql::select_one_row_as_json_tx(tx, q, fields).await,
-        None => crate::sql::select_one_row_as_json(q, fields, pool).await,
+        Some(tx) => sql::select_one_row_as_json_tx(tx, q, fields).await,
+        None => sql::select_one_row_as_json(q, fields, pool).await,
     }
 }

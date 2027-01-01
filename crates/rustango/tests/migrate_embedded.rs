@@ -2,10 +2,13 @@
 //! Tests for `migrate::migrate_embedded` and the `embed_migrations!`
 //! proc-macro.
 
+use serde_json::json;
+use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use rustango::migrate::{
-    self, file, MigrateError, Migration, Operation, SchemaChange, SchemaSnapshot, TableSnapshot,
+    self, file, MigrateError, Migration, MigrationScope, Operation, SchemaChange, SchemaSnapshot,
+    TableSnapshot,
 };
 use rustango::sql::sqlx::{self, Row};
 use rustango::sql::PgPool;
@@ -36,18 +39,18 @@ async fn pool() -> Option<PgPool> {
 
 fn unique_table(prefix: &str) -> String {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     format!("emb_{prefix}_{pid}_{n}")
 }
 
 fn unique_migration(prefix: &str) -> String {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     format!("0001_{prefix}_{pid}_{n}")
 }
 
 fn snapshot_with_table(table_name: &str) -> SchemaSnapshot {
-    let table: TableSnapshot = serde_json::from_value(serde_json::json!({
+    let table: TableSnapshot = serde_json::from_value(json!({
         "name": table_name,
         "model": "T",
         "fields": [
@@ -82,7 +85,7 @@ fn make_migration_json(table: &str, name: &str) -> String {
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: None,
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: snapshot_with_table(table),
@@ -175,7 +178,7 @@ async fn migrate_embedded_validates_inconsistent_data_op() {
     };
     // reversible=true with no reverse_sql is a contradiction — `parse`
     // should reject it.
-    let raw = serde_json::json!({
+    let raw = json!({
         "name": "0001_bad_data",
         "created_at": "2026-04-28T00:00:00Z",
         "snapshot": {"tables": []},
@@ -198,7 +201,7 @@ async fn migrate_embedded_sorts_entries_lexicographically() {
         return;
     };
     let suffix = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     let parent = format!("emb_sort_parent_{pid}_{suffix}");
     let child = format!("emb_sort_child_{pid}_{suffix}");
     let mig_a = format!("0001_{pid}_{suffix}_a");
@@ -236,7 +239,7 @@ async fn migrate_embedded_rejects_broken_prev_chain() {
         return;
     };
     let suffix = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     let table = format!("emb_chain_{pid}_{suffix}");
     let orphan = format!("0002_orphan_{pid}_{suffix}");
 
@@ -245,7 +248,7 @@ async fn migrate_embedded_rejects_broken_prev_chain() {
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: Some("0001_missing_predecessor".into()),
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: snapshot_with_table(&table),

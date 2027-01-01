@@ -26,23 +26,25 @@
 //!     cargo test -p rustango --test media_live -- --test-threads=1
 //! ```
 
+use serde_json::json;
+use std::env;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rustango::media::{MediaManager, MediaStatus, SaveOpts, UploadIntent};
-use rustango::sql::PgPool;
+use rustango::sql::{Auto, PgPool};
 use rustango::storage::s3::{S3Config, S3Credentials, S3Storage};
 use rustango::storage::{BoxedStorage, StorageRegistry};
 
 const DISK_NAME: &str = "media-live";
 
 async fn maybe_setup() -> Option<MediaManager> {
-    let url = std::env::var("DATABASE_URL").ok()?;
-    let key = std::env::var("RUSTANGO_S3_TEST_KEY").ok()?;
-    let secret = std::env::var("RUSTANGO_S3_TEST_SECRET").ok()?;
-    let bucket = std::env::var("RUSTANGO_S3_TEST_BUCKET").ok()?;
-    let endpoint = std::env::var("RUSTANGO_S3_TEST_ENDPOINT").ok();
-    let region = std::env::var("RUSTANGO_S3_TEST_REGION").unwrap_or_else(|_| "us-east-1".into());
+    let url = env::var("DATABASE_URL").ok()?;
+    let key = env::var("RUSTANGO_S3_TEST_KEY").ok()?;
+    let secret = env::var("RUSTANGO_S3_TEST_SECRET").ok()?;
+    let bucket = env::var("RUSTANGO_S3_TEST_BUCKET").ok()?;
+    let endpoint = env::var("RUSTANGO_S3_TEST_ENDPOINT").ok();
+    let region = env::var("RUSTANGO_S3_TEST_REGION").unwrap_or_else(|_| "us-east-1".into());
 
     let pool = PgPool::connect(&url).await.expect("connect Postgres");
     rustango::testkit::migrate_framework(&rustango::sql::Pool::Postgres(pool.clone()))
@@ -77,7 +79,7 @@ async fn save_bytes_inserts_row_and_uploads_object() {
                 .with_key_prefix("media-live/save-bytes".into())
                 .with_uploaded_by_id(Some(99))
                 .with_collection_id(None)
-                .with_metadata(serde_json::json!({"alt": "test fixture"})),
+                .with_metadata(json!({"alt": "test fixture"})),
         )
         .await
         .expect("save_bytes");
@@ -284,13 +286,13 @@ async fn delete_soft_then_get_returns_none() {
                 .with_key_prefix("media-live/delete".into())
                 .with_uploaded_by_id(None)
                 .with_collection_id(None)
-                .with_metadata(serde_json::json!({})),
+                .with_metadata(json!({})),
         )
         .await
         .expect("save");
 
     let id = match media.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     manager.delete(&media).await.expect("soft delete");
@@ -344,12 +346,12 @@ async fn purge_orphans_clears_old_soft_deleted_rows_and_storage() {
                 .with_key_prefix(format!("media-live/orphan-{i}"))
                 .with_uploaded_by_id(None)
                 .with_collection_id(None)
-                .with_metadata(serde_json::json!({})),
+                .with_metadata(json!({})),
             )
             .await
             .expect("save");
         let id = match m.id {
-            rustango::sql::Auto::Set(v) => v,
+            Auto::Set(v) => v,
             _ => unreachable!(),
         };
         ids.push(id);

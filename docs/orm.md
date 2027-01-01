@@ -234,12 +234,16 @@ Post::objects()
 | Dialect | ASC default | DESC default |
 |---|---|---|
 | PostgreSQL | NULLS LAST | NULLS FIRST |
-| SQLite | NULLS LAST | NULLS FIRST |
+| SQLite | NULLs first (smallest-value semantics) | NULLs last |
 | MySQL | NULLs first (smallest-value semantics) | NULLs last |
+
+The `ORDER BY` inside a window follows the same table. A window takes no `NullsOrder`, so `lag`, `row_number` or `first_value` over a column with NULLs may pick another row on PostgreSQL.
 
 Use `.nulls_first()` / `.nulls_last()` on a typed key, or `.order_by_with_nulls(...)` / `.order_by_expr_with_nulls(...)`, to pin the placement; otherwise the database's native default applies. On MySQL the writer emits `<col> IS NULL <asc|desc>` ahead of the actual sort to emulate; the emitted SQL has two ORDER BY terms per pinned column but the semantic matches PG/SQLite.
 
 **Chain composition.** `.order_by(...)`, `.order_by_with_nulls(...)`, and `.order_by_expr(...)` accumulate into one unified list in **registration order**. `.reorder(...)` takes the same keys and clears every prior order-by call. `.flip_order_by()` inverts every direction AND swaps `NullsOrder::First` ↔ `NullsOrder::Last` so the "NULLs at the same end" semantic survives an inversion (for explicit `First` / `Last`; the dialect-default behavior under `Default` still tracks direction).
+
+**Before totals.** An order set before `.aggregate()`, `.annotate(...)` or `.values(...).annotate(...)` sorts the result when its column is part of the result. When it is not, the call fails with `QueryError::OrderNotInResult`: the rows of a group may differ in that column, so there is no value to sort by. An order given after the totals replaces it. With a `limit` or an `offset`, the order chooses which rows are counted, so it may name any column.
 
 ### Field names and column names
 
@@ -300,6 +304,8 @@ let next = Post::objects()
 For HTTP-side cursor pagination, use `ViewSet::cursor_pagination("id")` instead.
 
 A negative limit or offset is a mistake, so it fails with `QueryError::NegativeSlice` before the query runs. This also covers `paginate`, `for_page`, `take` and `chunk` with a negative page size. `limit(0)` is fine: it returns no rows. If the number comes from a request, clean it first: `n.clamp(1, 100)`.
+
+`paginate` stays inside a limit and offset you set before it. With `limit(100)`, pages of 20 end after page 5, and the total is at most 100.
 
 ### Fetching rows into a map
 
@@ -476,7 +482,7 @@ let mixed = qs_a
 
 **Tri-dialect**: PostgreSQL + SQLite support all four operators on every version **Rustango** supports. MySQL 8.0+ supports `UNION`/`UNION ALL`; `INTERSECT`/`EXCEPT` landed in MySQL 8.0.31. Older MySQL versions surface the driver's syntax error at fetch time. There is no client-side gate.
 
-**Filter each queryset before you combine them.** After a set operation you can still sort, limit, skip, lock, or call `.none()`: these work on the merged rows. A filter, a join, `.distinct()`, `.select_related(..)`, `.with_trashed()` or a scope change is an error, `QueryError::AfterSetOperation`, because it would reach only the first queryset. `.find(..)`, `.contains_pk(..)` and `.in_bulk(..)` add a filter themselves, so they fail too. So does a prefetch whose child queryset is a set operation. `.earliest(..)` and `.latest(..)` work on a column that cannot be NULL.
+**Filter each queryset before you combine them.** After a set operation you can still sort, limit, skip, lock, or call `.none()`: these work on the merged rows. A filter, a join, `.distinct()`, `.select_related(..)`, `.with_trashed()` or a scope change is an error, `QueryError::AfterSetOperation`, because it would reach only the first queryset. `.find(..)`, `.contains_pk(..)` and `.in_bulk(..)` add a filter themselves, so they fail too. So does a prefetch whose child queryset is a set operation. `.earliest(..)` and `.latest(..)` work on a column that cannot be NULL. Sort the merged rows by the model's own columns: `.order_by("author__name")` there is `QueryError::RelatedOrderAfterSetOperation`, because the merged rows have no author to look at.
 
 ```rust
 let mine = Post::objects().where_(Post::author_id.eq(42));
@@ -638,6 +644,8 @@ let rows: Vec<HashMap<String, SqlValue>> = Post::objects()
 **Semantics**: `.only(&[cols])` is a synonym for `.values_dict(cols)`: same IR, same return shape, separate entry point that reads better at the call site. `.defer(&[cols])` computes the complement against the model schema (every scalar column on the model EXCEPT the listed ones) and routes to the same path.
 
 **Caveat: you do not get model structs back.** `.only()` / `.defer()` return `Vec<HashMap<String, SqlValue>>` (or `Vec<Vec<SqlValue>>` if you swap in `.values_list(...)` instead), not partially-filled `Post` values, and nothing lazy-loads the columns you left out. Typed partial-row decode is queued for a future slice.
+
+**PostgreSQL column types.** A range comes back as `SqlValue::RangeLiteral` (`[1,10)`), an hstore, a vector and a point as `SqlValue::HStore`, `Vector` and `Geometry`, and an array as a JSON array in `SqlValue::Json`.
 
 **Typo-safety**: `.defer(&["nope_col"])` surfaces `QueryError::UnknownField` at `.compile()` time. The typo doesn't silently turn into "project all columns." `.only(&[])` surfaces `QueryError::EmptyValuesProjection`; `.defer(&[])` is a semantic no-op (projects every column).
 
@@ -810,7 +818,7 @@ Most functions emit identical SQL across PG / MySQL / SQLite. The divergent shap
 
 | Builder | PG | MySQL | SQLite |
 |---|---|---|---|
-| `concat([a, b])` | `CONCAT(a, b)` | `CONCAT(a, b)` | `(a \|\| b)` |
+| `concat([a, b])` | `(CAST(a AS TEXT) \|\| CAST(b AS TEXT))` | `CONCAT(a, b)` | `(a \|\| b)` |
 | `substr(s, 1, 3)` | `SUBSTRING(s FROM 1 FOR 3)` | `SUBSTRING(s, 1, 3)` | `SUBSTR(s, 1, 3)` |
 | `greatest([a, b])` | `GREATEST(a, b)` | `GREATEST(a, b)` | `MAX(a, b)` scalar |
 | `least([a, b])` | `LEAST(a, b)` | `LEAST(a, b)` | `MIN(a, b)` scalar |
@@ -856,7 +864,12 @@ Or build a `Vec<Expr>` and pass it directly. The shape and result are the same.
 ### Caveats
 
 - **`length` counts characters** on every backend: `LENGTH` on PG and SQLite, `CHAR_LENGTH` on MySQL.
-- **`round(x, n)` on PG**: PG's 2-arg form requires `numeric`, not `double`. Either pass an integer column or cast the float first; MySQL and SQLite accept either type.
+- **`round` and a half**: a decimal rounds away from zero on every backend (2.5 gives 3). In `round(x)` a float goes to the even number on PG and MySQL (2.5 gives 2), away from zero on SQLite. PG has `round_to` only for `numeric`: a float column or literal goes there and back for you, and any other float expression (`sqrt(…)`) needs a `cast` to `Decimal` first.
+- **`greatest` / `least` and NULL**: PG skips a NULL argument. MySQL and SQLite give NULL as soon as one argument is NULL. Wrap the arguments in `coalesce` when a column may be NULL.
+- **Lengths and places** (`lpad`, `rpad`, `repeat`, `substr`, `round_to`) take any integer type. On PG they must fit an `i32`.
+- **`cast` to a whole number rounds**: 3.7 is 4, and -3.7 is -4. A half goes the way it does in `round`.
+- **`cast` of a `DateTime` to `Date` or `Time`** gives the day or the time in UTC. SQLite keeps the time to the millisecond.
+- **`round_to` with negative places** rounds to tens and hundreds: 1234.56 at -2 is 1200. On SQLite write the number itself: negative places that come from a column count as 0.
 - **`greatest([single_arg])` / `least([single_arg])` on SQLite**: not supported. SQLite's `MAX(x)` with one arg is the *aggregate*, not the scalar, form. The writer returns `OpNotSupportedInDialect`. PG and MySQL accept the single-arg form as a no-op returning `x`. Wrap with at least one literal to stay portable.
 - **`substr` with negative start**: PG treats negative as "start from char position N" (effectively clamps to 0); MySQL and SQLite treat negative as "count from end". Avoid negative starts in portable code.
 
@@ -1186,10 +1199,10 @@ Good to know:
 - **Decimals keep their digits.** Two places times three places gives five. SQLite stores decimals as floats, so there about 15 digits are exact.
 - **`floor` and `ceil` keep the kind of number**: a `Decimal` stays a `Decimal`, a float is an `F64`, a whole number is an `I64`. `&`, `|`, `<<` and `>>` on whole numbers give an `I64`.
 - **A constant may be a `Decimal`**: `sum(Sale::price.f() * Sale::qty * dec!(1.2))` adds the tax and loses no cent. `* 1.2` is a float, so it is refused.
-- **`%` takes only whole numbers** in a total or a group key, else it is refused. Want the cents of a price? `cast(round(F("price") * 100), FieldType::I64) % 100`.
+- **`%` takes only whole numbers** in a total or a group key, else it is refused. SQLite takes only whole numbers everywhere. Want the cents of a price? `cast(round(F("price") * 100), FieldType::I64) % 100`.
 - **A `Decimal` with a float is refused** (`SqlError::Arithmetic`), because it loses cents. Turn one of them into the other first: `cast(F("weight"), FieldType::Decimal)`.
 
-**Dividing.** `/` on two whole numbers drops the rest: `7 / 2` is `3`. PostgreSQL also fails when you divide by zero. `decimal_div(a, b)` is the friendly one: `7` by `2` is `3.5`, with 10 digits after the point, and dividing by zero gives `NULL`. In a total or a group key, `/` on a `Decimal` is refused and the error names `decimal_div`.
+**Dividing.** `/` on two whole numbers drops the rest: `7 / 2` is `3`. With a `Decimal` on one side it keeps the rest: `7.00 / 2` is `3.5`. PostgreSQL also fails when you divide by zero. `decimal_div(a, b)` is the friendly one: `7` by `2` is `3.5`, with 10 digits after the point, and dividing by zero gives `NULL`. In a total or a group key, `/` on a `Decimal` is refused and the error names `decimal_div`.
 
 ### Sales per month (date buckets)
 
@@ -2030,7 +2043,7 @@ let all = Post::objects().with_trashed().fetch(&pool).await?;    // every row
 let trash = Post::objects().only_trashed().fetch(&pool).await?;  // soft-deleted rows only
 ```
 
-These take the `&Pool` and run on all three backends; `soft_delete_on` / `restore_on` are the executor forms, on every backend (pass a transaction). The admin's "Delete" button soft-deletes any model that has the column.
+These take the `&Pool` and run on all three backends; `soft_delete_on` / `restore_on` are the executor forms, on every backend (pass a transaction). The admin's "Delete" button soft-deletes any model that has the column. Forms never write the column: `ModelForm`, the admin and the HTML views leave it to a delete and `restore`.
 
 A soft-delete model hides its soft-deleted rows from every query by default. The column adds an implicit global scope named `"soft_delete"` (`GlobalScope::SOFT_DELETE`), so the rule is the global-scope rule: it applies to every `QuerySet` (fetch, `count`, `exists`, aggregates, bulk `update` and `delete`), to the `Model` shortcuts built on one (`all`, `find`, `count`, `destroy`, `delete_where`, …), and to relation filters and counts into the model (`where_has`, `annotate_count`, a reverse-relation accessor, prefetched children). `.with_trashed()` lifts it, `.only_trashed()` keeps only soft-deleted rows, and `.active()` brings the filter back even after `.without_global_scopes()`; the last of the three wins. `.without_global_scope("soft_delete")` and `.without_global_scopes()` lift it too.
 
@@ -2263,7 +2276,7 @@ Post::objects().where_(Post::author_id.eq(42));
 | `__between` / `__range` | `BETWEEN … AND …` | 2-elt `SqlValue::List` | inclusive on both ends |
 | `__regex` / `__iregex` | PG `~` / `~*`, MySQL/SQLite `REGEXP` | string | case flag inline as `(?i)` / `(?-i)` on MySQL/SQLite; SQLite needs a `regexp` user-function |
 
-> **LIKE metacharacters are escaped.** `__contains` / `__startswith` / `__endswith` (and their `i` variants) treat the value as a **literal** substring: a `%` or `_` in it matches itself, not as a wildcard. The framework escapes them and emits `ESCAPE '!'`, honored on all three dialects. For a raw pattern where you place your own `%` / `_`, use `__like` / `__ilike`, which bind the value verbatim.
+> **LIKE metacharacters are escaped.** `__contains` / `__startswith` / `__endswith` (and their `i` variants) treat the value as a **literal** substring: a `%` or `_` in it matches itself, not as a wildcard. The framework escapes them and emits `ESCAPE '!'`, honored on all three dialects. For a raw pattern where you place your own `%` / `_`, use `__like` / `__ilike`, which bind the value verbatim. In such a raw pattern a backslash is the database's own business: `100\%` finds `100%` on PostgreSQL and MySQL, but SQLite looks for the backslash itself. To find text as it is, on every database, use `__contains` and its friends.
 
 **Errors surface at `.compile()`, not at `.filter()` call time**: value-shape mismatches (e.g. `__in` with a scalar, `__isnull` with a non-bool, `__between` with the wrong arity) and unknown suffixes (`status__nope`) return `QueryError::UnknownLookup` / `QueryError::InvalidLookupValue` from `.compile()` so the fluent chain stays type-clean. Relation-spanning keys (`author__name__icontains`) work on the SELECT path: `compile()` adds the FK-chain JOINs for you. Update, delete and aggregate paths do not support them and return an error.
 

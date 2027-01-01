@@ -11,12 +11,14 @@
 //! cache and a stale read reports success while the next request still
 //! uses the old row.
 
+use rustango::testkit;
+use std::fs;
 use std::sync::Arc;
 
 use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
-use rustango::tenancy::TenantPools;
+use rustango::tenancy::{manage, TenantPools};
 
 struct Booted {
     pools: Arc<TenantPools<sqlx::Sqlite>>,
@@ -36,7 +38,7 @@ async fn boot() -> Booted {
     let migrations = tempfile::tempdir().expect("migrations dir");
 
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
+    manage::run_with_writer(
         pools.as_ref(),
         &url,
         migrations.path(),
@@ -59,8 +61,8 @@ async fn boot() -> Booted {
 impl Booted {
     async fn run(&self, args: &[&str]) -> Result<String, String> {
         let mut buf: Vec<u8> = Vec::new();
-        let argv = rustango::testkit::routed_args(args);
-        rustango::tenancy::manage::run_with_writer(
+        let argv = testkit::routed_args(args);
+        manage::run_with_writer(
             self.pools.as_ref(),
             &self.url,
             self.migrations.path(),
@@ -500,7 +502,7 @@ async fn no_path_points_a_tenant_at_the_registry_database() {
         &b.url,
         b.migrations.path(),
         "globex",
-        rustango::testkit::routed_opts(
+        testkit::routed_opts(
             "globex",
             CreateTenantOpts::default()
                 .with_mode(StorageMode::Database)
@@ -544,7 +546,7 @@ async fn no_path_points_a_tenant_at_the_registry_database() {
 async fn purge_closes_the_tenant_pool() {
     let b = boot().await;
     let dir = b._tmp.path().join("srv");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     b.run(&[
         "add-db-server",
         "files",
@@ -568,7 +570,7 @@ async fn purge_closes_the_tenant_pool() {
     .expect("create");
     let org = b.org("acme").await;
     let pool = b.pools.scoped_pool(&org).await.expect("pool");
-    let files = || std::fs::read_dir(&dir).unwrap().count();
+    let files = || fs::read_dir(&dir).unwrap().count();
     assert!(files() > 0, "the tenant has a file");
     b.run(&[
         "purge-tenant",
@@ -592,7 +594,7 @@ async fn purge_closes_the_tenant_pool() {
 async fn purge_finishes_while_a_connection_is_held() {
     let b = boot().await;
     let dir = b._tmp.path().join("srv");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     b.run(&[
         "add-db-server",
         "files",

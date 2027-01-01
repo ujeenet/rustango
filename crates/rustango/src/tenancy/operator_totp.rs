@@ -8,8 +8,11 @@
 
 use crate::admin::totp_store::{self as store, DeviceTable, Stored};
 use crate::auth::totp::TotpSecret;
+use crate::migrate::SchemaSnapshot;
 use crate::sql::{ExecError, Pool};
+use crate::tenancy::auth::Operator;
 use crate::Model;
+use std::fmt;
 
 /// One operator's TOTP device. `confirmed = false` is an enrollment not
 /// yet finished; only a confirmed device gates sign-in.
@@ -51,8 +54,8 @@ pub struct OperatorTotp {
     pending_secret: Option<String>,
 }
 
-impl std::fmt::Debug for OperatorTotp {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for OperatorTotp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OperatorTotp")
             .field("operator_id", &self.operator_id)
             .field("confirmed", &self.confirmed)
@@ -82,9 +85,7 @@ impl DeviceTable for OperatorTotp {
         store::sealed::open(&aad(owner), stored)
     }
 
-    fn upgrade(
-        pool: &Pool,
-    ) -> impl std::future::Future<Output = Result<(), crate::sql::ExecError>> + Send {
+    fn upgrade(pool: &Pool) -> impl std::future::Future<Output = Result<(), ExecError>> + Send {
         ensure_table(pool)
     }
 }
@@ -99,14 +100,14 @@ pub(crate) fn reseal(operator_id: i64, stored: &str) -> Result<String, String> {
 ///
 /// # Errors
 /// Driver or SQL failures.
-pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+pub async fn ensure_table(pool: &Pool) -> Result<(), ExecError> {
     Ok(crate::migrate::apply_idempotent(pool, &bootstrap_snapshot()).await?)
 }
 
 /// The table as [`ensure_table`] creates it.
-pub(crate) fn bootstrap_snapshot() -> crate::migrate::SchemaSnapshot {
+pub(crate) fn bootstrap_snapshot() -> SchemaSnapshot {
     use crate::core::Model as _;
-    crate::migrate::SchemaSnapshot::from_models_forced(&[OperatorTotp::SCHEMA])
+    SchemaSnapshot::from_models_forced(&[OperatorTotp::SCHEMA])
 }
 
 // The console's sign-in reads it, and fails closed on a read error.
@@ -171,13 +172,10 @@ pub(crate) async fn remove(
 
 /// End `operator`'s sessions and drop their device, for a lost one, so a
 /// session opened with it does not outlive it. The number of devices dropped.
-pub(crate) async fn reset(
-    pool: &Pool,
-    operator: &crate::tenancy::auth::Operator,
-) -> Result<u64, ExecError> {
+pub(crate) async fn reset(pool: &Pool, operator: &Operator) -> Result<u64, ExecError> {
     let id = operator.id.require()?;
     // Sessions end first, so a retry after a failed write still ends them.
-    crate::auth::signed_cookie::revoke_sessions::<crate::tenancy::auth::Operator>(
+    crate::auth::signed_cookie::revoke_sessions::<Operator>(
         pool,
         id,
         operator.sessions_revoked_at,

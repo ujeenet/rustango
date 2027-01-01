@@ -1,6 +1,7 @@
 use super::*;
+use crate::migrate::v2::ledger::Ledger;
 use crate::sql::server::{LoginName, ServerHost, SiblingName};
-use crate::sql::{MySql, Postgres};
+use crate::sql::{DialectKind, MySql, Postgres};
 use crate::tenancy::logins::{Migrates, OwnSibling, SharedSibling};
 
 fn row(kind: &str, object: &str, privilege: &str) -> Held {
@@ -39,7 +40,7 @@ fn objects(rows: &[Held]) -> Vec<String> {
 /// A schema-mode login holding exactly its plan is isolated.
 #[test]
 fn a_login_holding_its_plan_is_isolated() {
-    let ledger = crate::migrate::v2::ledger::Ledger::default_names().table;
+    let ledger = Ledger::default_names().table;
     let held = vec![
         row("schema", "acme", "USAGE"),
         row("table", "acme.posts", "INSERT"),
@@ -80,7 +81,6 @@ fn a_read_sibling_holding_writes_is_extra() {
 /// Under a migrator the ledgers are read-only: their writes are extra.
 #[test]
 fn ledger_writes_are_extra_under_a_migrator() {
-    use crate::migrate::v2::ledger::Ledger;
     let (ledger, system) = (Ledger::default_names(), Ledger::system());
     let held = vec![
         row("schema", "acme", "USAGE"),
@@ -158,7 +158,7 @@ fn rows_beyond_the_plan_are_extra_missing_or_reach() {
 fn a_mysql_grant_in_the_wrong_spelling_is_extra() {
     let scope = LoginScope::database(
         ServerHost::new("h", 3306).unwrap(),
-        DbIdent::new("acme", crate::sql::DialectKind::Mysql).unwrap(),
+        DbIdent::new("acme", DialectKind::Mysql).unwrap(),
     );
     let plan = GrantPlan::for_tenant(
         &TenantAuth::Derived(scope),
@@ -223,7 +223,7 @@ fn a_shared_login_cannot_be_dropped() {
     }
     let scope = LoginScope::database(
         ServerHost::new("h", 1).unwrap(),
-        DbIdent::new("acme", crate::sql::DialectKind::Mysql).unwrap(),
+        DbIdent::new("acme", DialectKind::Mysql).unwrap(),
     );
     let own = OwnLogin::of(&TenantAuth::Derived(scope), derived).unwrap();
     assert_eq!(own.0.name().as_str(), "rgo_t_x");
@@ -274,7 +274,7 @@ fn the_fleet_never_touches_the_plan() {
 /// A fleet database's schema `public` is not the tenant's own.
 #[test]
 fn a_fleet_database_is_another_place() {
-    let kind = crate::sql::DialectKind::Postgres;
+    let kind = DialectKind::Postgres;
     let db = |n: &str| {
         GrantTarget::Own(LoginScope::database(
             ServerHost::new("h", 5432).unwrap(),
@@ -454,7 +454,7 @@ fn a_kept_drop_revokes_grants_only() {
 fn a_registry_migrated_schema_plan() {
     let plan = schema_plan(Migrates::Registry).with_extension_schemas(&["extensions".into()]);
     assert_eq!(plan.own_rights(), Rights::Rows);
-    let ledger = crate::migrate::v2::ledger::Ledger::default_names();
+    let ledger = Ledger::default_names();
     assert!(ledger_tables(&plan).contains(&ledger.table));
     let report = compare(
         &pg_rules(&plan),
@@ -481,7 +481,7 @@ fn a_registry_migrated_schema_plan() {
     // Database mode has no search path to add.
     let db = LoginScope::database(
         ServerHost::new("h", 5432).unwrap(),
-        DbIdent::new("acme", crate::sql::DialectKind::Postgres).unwrap(),
+        DbIdent::new("acme", DialectKind::Postgres).unwrap(),
     );
     let plan = GrantPlan::for_tenant(&TenantAuth::Derived(db), &[], &[], Migrates::Registry)
         .unwrap()

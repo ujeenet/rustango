@@ -1,4 +1,23 @@
 use super::*;
+#[cfg(all(feature = "admin", feature = "sqlite"))]
+use crate::admin;
+#[cfg(all(feature = "admin", feature = "sqlite"))]
+use crate::admin::Builder;
+#[cfg(feature = "cache")]
+use crate::cache::{CacheError, InMemoryCache, NullCache, ScopedCache};
+#[cfg(feature = "config")]
+use crate::config::{ConfigError, Settings};
+use crate::core::{FieldSchema, FieldType, SqlValue};
+use crate::migrate::scaffold::{self, StartAppOptions};
+#[cfg(feature = "sqlite")]
+use crate::migrate::{MigrationScope, SchemaChange};
+#[cfg(feature = "sqlite")]
+use crate::sql;
+use crate::testkit::cwd::Cwd;
+use serde_json::{json, Value};
+#[cfg(feature = "cache")]
+use std::time::Duration;
+use std::{fs, io};
 
 /// `start` reads its first quoted argument as a title: the URL must not be it.
 #[test]
@@ -299,9 +318,9 @@ fn pool_templates_import_their_model() {
 fn model_ref_finds_an_app_model() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("src");
-    std::fs::create_dir_all(src.join("blog")).unwrap();
-    std::fs::write(src.join("models.rs"), "pub struct Author;\n").unwrap();
-    std::fs::write(
+    fs::create_dir_all(src.join("blog")).unwrap();
+    fs::write(src.join("models.rs"), "pub struct Author;\n").unwrap();
+    fs::write(
         src.join("blog/models.rs"),
         "#[derive(Model)]\npub struct Post {\n    pub id: i64,\n}\n",
     )
@@ -403,14 +422,14 @@ fn viewset_fields_leave_out_secrets() {
 fn a_viewset_is_nested_in_main_once() {
     use crate::migrate::scaffold::add_cli_nest;
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
     let main = dir.path().join("src/main.rs");
     assert!(!add_cli_nest(dir.path(), "/api", "x").unwrap());
-    std::fs::write(&main, "    Cli::new()\n        .with_health() // probes\n").unwrap();
+    fs::write(&main, "    Cli::new()\n        .with_health() // probes\n").unwrap();
     let call = pool_mount("shop", "post", "Posts", "/posts");
     assert!(add_cli_nest(dir.path(), "/api", &call).unwrap());
     assert!(!add_cli_nest(dir.path(), "/api", &call).unwrap());
-    let body = std::fs::read_to_string(&main).unwrap();
+    let body = fs::read_to_string(&main).unwrap();
     assert_eq!(
         body,
         format!("    Cli::new()\n        {call}\n        .with_health() // probes\n")
@@ -505,7 +524,34 @@ fn notification_template_names_the_notification_trait() {
         body.contains("rustango::notifications::Notification"),
         "{body}"
     );
+    // The sender is the project's own, from its settings.
+    assert!(!body.contains(".from("), "{body}");
     assert!(!body.contains("ships"), "{body}");
+}
+
+/// `startapp` names the fix for the second binary it writes, once.
+#[test]
+fn startapp_notes_the_default_run_a_second_binary_needs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let told = |app: &str, manage_bin| {
+        let opts = StartAppOptions {
+            app_name: app.into(),
+            manage_bin,
+            base_dir: None,
+            crate_root: None,
+        };
+        let report = scaffold::startapp(tmp.path(), &opts).unwrap();
+        let mut out = Vec::new();
+        write_startapp_report(&mut out, app, &report, &[], tmp.path()).unwrap();
+        String::from_utf8(out).unwrap().contains("default-run")
+    };
+    let bin = Some(scaffold::SINGLE_TENANT_MANAGE_BIN);
+    assert!(!told("shop", None));
+    assert!(told("blog", bin));
+    fs::remove_file(tmp.path().join("src/bin/manage.rs")).unwrap();
+    let toml = "[package]\nname = \"x\"\ndefault-run = \"x\"\n";
+    fs::write(tmp.path().join("Cargo.toml"), toml).unwrap();
+    assert!(!told("news", bin));
 }
 
 /// A `make:*` verb whose output needs a feature the build lacks says so.
@@ -538,24 +584,22 @@ fn make_verbs_name_the_feature_their_output_needs() {
 /// In a project that renamed the dependency to `rgo`, `make:*` writes `rgo::`.
 #[test]
 fn make_verbs_follow_a_renamed_dependency() {
-    let _guard = cwd_lock().lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
+    fs::write(
         dir.path().join("Cargo.toml"),
         "[package]\nname = \"short\"\n\n[dependencies]\n\
              rgo = { package = \"rustango\", version = \"0.61\" }\n",
     )
     .unwrap();
-    let prev = std::env::current_dir().unwrap();
-    std::env::set_current_dir(dir.path()).unwrap();
+    let cwd = Cwd::change(dir.path());
     let run = make_cmd(
         "make:job",
         &["SendMail".to_owned()],
         &mut Vec::new(),
         |_| true,
     );
-    let body = std::fs::read_to_string("src/send_mail.rs");
-    let _ = std::env::set_current_dir(&prev);
+    let body = fs::read_to_string("src/send_mail.rs");
+    drop(cwd);
     run.unwrap();
     let body = body.unwrap();
     assert!(
@@ -623,16 +667,16 @@ fn a_dockerfile_gets_the_templates_once() {
     let file = dir.path().join("Dockerfile");
     let copy = || copy_dir_in_dockerfile(dir.path(), "templates").unwrap();
     assert_eq!(copy(), DockerCopy::NoDockerfile);
-    std::fs::write(&file, "FROM scratch\n").unwrap();
+    fs::write(&file, "FROM scratch\n").unwrap();
     assert_eq!(copy(), DockerCopy::NoPlace);
-    std::fs::write(
+    fs::write(
         &file,
         "FROM a\nCOPY . .\nFROM b\nCOPY migrations /app/migrations\nUSER app\n",
     )
     .unwrap();
     assert_eq!(copy(), DockerCopy::Added);
     assert_eq!(copy(), DockerCopy::AlreadyThere);
-    let body = std::fs::read_to_string(&file).unwrap();
+    let body = fs::read_to_string(&file).unwrap();
     assert_eq!(body.matches("COPY templates /app/templates\n").count(), 1);
     assert!(
         body.contains("/app/migrations\nCOPY templates /app/templates\nUSER app"),
@@ -759,27 +803,25 @@ fn worker_records_its_runs() {
 
 /// Run `make:*` in a fresh project named `shop`; returns (output, files).
 fn run_make(cmd: &str, args: &[&str], dirs: &[&str], read: &[&str]) -> (String, Vec<String>) {
-    let _guard = cwd_lock().lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
+    fs::write(
         dir.path().join("Cargo.toml"),
         "[package]\nname = \"shop\"\n\n[dependencies]\nrustango = \"0.61\"\n",
     )
     .unwrap();
     for d in dirs {
-        std::fs::create_dir_all(dir.path().join(d)).unwrap();
+        fs::create_dir_all(dir.path().join(d)).unwrap();
     }
-    std::fs::write(dir.path().join("src/lib.rs"), "pub mod urls;\n").unwrap();
-    let prev = std::env::current_dir().unwrap();
-    std::env::set_current_dir(dir.path()).unwrap();
+    fs::write(dir.path().join("src/lib.rs"), "pub mod urls;\n").unwrap();
+    let cwd = Cwd::change(dir.path());
     let mut out = Vec::new();
     let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
     let run = make_cmd(cmd, &args, &mut out, |_| true);
     let files: Vec<String> = read
         .iter()
-        .map(|f| std::fs::read_to_string(f).unwrap_or_default())
+        .map(|f| fs::read_to_string(f).unwrap_or_default())
         .collect();
-    let _ = std::env::set_current_dir(&prev);
+    drop(cwd);
     run.unwrap();
     (String::from_utf8(out).unwrap(), files)
 }
@@ -875,20 +917,20 @@ fn startapp_report_does_not_ask_for_the_mod_it_added() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let mut out = Vec::new();
-    write_startapp_report(&mut out, "shop", &report, tmp.path()).unwrap();
+    write_startapp_report(&mut out, "shop", &report, &[], tmp.path()).unwrap();
     let out = String::from_utf8(out).unwrap();
     assert!(!out.contains("add `mod"), "{out}");
     assert!(out.contains("makemigrations"), "{out}");
     // An engine v2 project is told the v2 verbs.
     let dir = tmp.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
         dir.join("0001_a.json"),
         r#"{"engine": 2, "format": 1, "id": "0001_a", "app": "project", "target": "tenant", "operations": []}"#,
     )
     .unwrap();
     let mut out = Vec::new();
-    write_startapp_report(&mut out, "shop", &report, tmp.path()).unwrap();
+    write_startapp_report(&mut out, "shop", &report, &[], tmp.path()).unwrap();
     let out = String::from_utf8(out).unwrap();
     assert!(out.contains("cargo run -- dbmigrate make\n"), "{out}");
     assert!(out.contains("cargo run -- dbmigrate apply"), "{out}");
@@ -998,8 +1040,8 @@ fn parse_loaddata_args_rejects_unknown_flag() {
 
 // -------- json_to_sql_value --------
 
-fn field(name: &'static str, ty: crate::core::FieldType) -> crate::core::FieldSchema {
-    crate::core::FieldSchema {
+fn field(name: &'static str, ty: FieldType) -> FieldSchema {
+    FieldSchema {
         name,
         column: name,
         ty,
@@ -1033,8 +1075,8 @@ fn field(name: &'static str, ty: crate::core::FieldType) -> crate::core::FieldSc
 #[test]
 fn fixture_writer_matches_serde_json() {
     let entries = vec![
-        serde_json::json!({"model": "a.B", "pk": 1, "fields": {"s": "x\ny", "l": [1, 2]}}),
-        serde_json::json!({"model": "a.B", "pk": 2, "fields": {}}),
+        json!({"model": "a.B", "pk": 1, "fields": {"s": "x\ny", "l": [1, 2]}}),
+        json!({"model": "a.B", "pk": 2, "fields": {}}),
     ];
     for n in 0..=entries.len() {
         let some = &entries[..n];
@@ -1060,8 +1102,6 @@ fn fixture_writer_matches_serde_json() {
 /// `{"$json": 1}` and a `null` stay as written.
 #[test]
 fn only_loaddata_reads_the_json_tag() {
-    use crate::core::{FieldType, SqlValue};
-    use serde_json::{json, Value};
     let mut f = field("j", FieldType::Json);
     f.nullable = false;
     let tagged = json!({"$json": 1});
@@ -1087,95 +1127,92 @@ fn only_loaddata_reads_the_json_tag() {
 
 #[test]
 fn json_to_sql_value_null_passes_through() {
-    let f = field("x", crate::core::FieldType::I64);
-    let v = json_to_sql_value(&serde_json::Value::Null, &f).unwrap();
-    assert!(matches!(v, crate::core::SqlValue::Null));
+    let f = field("x", FieldType::I64);
+    let v = json_to_sql_value(&Value::Null, &f).unwrap();
+    assert!(matches!(v, SqlValue::Null));
 }
 
 #[test]
 fn json_to_sql_value_i32_range_check() {
-    let f = field("x", crate::core::FieldType::I32);
-    let v = json_to_sql_value(&serde_json::json!(42), &f).unwrap();
-    assert!(matches!(v, crate::core::SqlValue::I32(42)));
+    let f = field("x", FieldType::I32);
+    let v = json_to_sql_value(&json!(42), &f).unwrap();
+    assert!(matches!(v, SqlValue::I32(42)));
     // Out of range → Err.
-    let r = json_to_sql_value(&serde_json::json!(99999999999_i64), &f);
+    let r = json_to_sql_value(&json!(99999999999_i64), &f);
     assert!(r.is_err());
 }
 
 /// Both arms the I64 docs promise, and the fractional time dumpdata writes.
 #[test]
 fn json_to_sql_value_reads_what_dumpdata_writes() {
-    let f = field("x", crate::core::FieldType::I64);
-    let v = json_to_sql_value(&serde_json::json!("42"), &f).unwrap();
-    assert!(matches!(v, crate::core::SqlValue::I64(42)), "{v:?}");
-    assert!(json_to_sql_value(&serde_json::json!("4x"), &f).is_err());
+    let f = field("x", FieldType::I64);
+    let v = json_to_sql_value(&json!("42"), &f).unwrap();
+    assert!(matches!(v, SqlValue::I64(42)), "{v:?}");
+    assert!(json_to_sql_value(&json!("4x"), &f).is_err());
 
-    let t = field("t", crate::core::FieldType::Time);
-    let v = json_to_sql_value(&serde_json::json!("12:34:56.789"), &t).unwrap();
+    let t = field("t", FieldType::Time);
+    let v = json_to_sql_value(&json!("12:34:56.789"), &t).unwrap();
     let want = chrono::NaiveTime::from_hms_milli_opt(12, 34, 56, 789).unwrap();
-    assert!(
-        matches!(v, crate::core::SqlValue::Time(x) if x == want),
-        "{v:?}"
-    );
+    assert!(matches!(v, SqlValue::Time(x) if x == want), "{v:?}");
 }
 
 #[test]
 fn json_to_sql_value_string_passes_through() {
-    let f = field("x", crate::core::FieldType::String);
-    let v = json_to_sql_value(&serde_json::json!("hello"), &f).unwrap();
+    let f = field("x", FieldType::String);
+    let v = json_to_sql_value(&json!("hello"), &f).unwrap();
     match v {
-        crate::core::SqlValue::String(s) => assert_eq!(s, "hello"),
+        SqlValue::String(s) => assert_eq!(s, "hello"),
         other => panic!("expected SqlValue::String, got {other:?}"),
     }
 }
 
 #[test]
 fn json_to_sql_value_date_parses_iso() {
-    let f = field("x", crate::core::FieldType::Date);
-    let v = json_to_sql_value(&serde_json::json!("2025-01-02"), &f).unwrap();
-    assert!(matches!(v, crate::core::SqlValue::Date(_)));
+    let f = field("x", FieldType::Date);
+    let v = json_to_sql_value(&json!("2025-01-02"), &f).unwrap();
+    assert!(matches!(v, SqlValue::Date(_)));
     // Malformed → Err.
-    let r = json_to_sql_value(&serde_json::json!("not a date"), &f);
+    let r = json_to_sql_value(&json!("not a date"), &f);
     assert!(r.is_err());
 }
 
 #[test]
 fn json_to_sql_value_datetime_parses_rfc3339() {
-    let f = field("x", crate::core::FieldType::DateTime);
-    let v = json_to_sql_value(&serde_json::json!("2025-01-02T12:00:00+00:00"), &f).unwrap();
-    assert!(matches!(v, crate::core::SqlValue::DateTime(_)));
+    let f = field("x", FieldType::DateTime);
+    let v = json_to_sql_value(&json!("2025-01-02T12:00:00+00:00"), &f).unwrap();
+    assert!(matches!(v, SqlValue::DateTime(_)));
 }
 
 #[test]
 fn json_to_sql_value_decimal_parses_string_and_number() {
-    let f = field("x", crate::core::FieldType::Decimal);
+    let f = field("x", FieldType::Decimal);
     // From string.
-    let v = json_to_sql_value(&serde_json::json!("123.45"), &f).unwrap();
-    assert!(matches!(v, crate::core::SqlValue::Decimal(_)));
+    let v = json_to_sql_value(&json!("123.45"), &f).unwrap();
+    assert!(matches!(v, SqlValue::Decimal(_)));
     // From number (dumpdata emits a string, but be forgiving).
-    let v = json_to_sql_value(&serde_json::json!(42), &f).unwrap();
-    assert!(matches!(v, crate::core::SqlValue::Decimal(_)));
+    let v = json_to_sql_value(&json!(42), &f).unwrap();
+    assert!(matches!(v, SqlValue::Decimal(_)));
 }
 
 #[test]
 fn json_to_sql_value_binary_hex_round_trip() {
-    let f = field("x", crate::core::FieldType::Binary);
-    let v = json_to_sql_value(&serde_json::json!("deadbeef"), &f).unwrap();
+    let f = field("x", FieldType::Binary);
+    let v = json_to_sql_value(&json!("deadbeef"), &f).unwrap();
     match v {
-        crate::core::SqlValue::Binary(b) => assert_eq!(b, vec![0xde, 0xad, 0xbe, 0xef]),
+        SqlValue::Binary(b) => assert_eq!(b, vec![0xde, 0xad, 0xbe, 0xef]),
         other => panic!("expected Binary, got {other:?}"),
     }
     // Malformed (odd length).
-    let r = json_to_sql_value(&serde_json::json!("abc"), &f);
+    let r = json_to_sql_value(&json!("abc"), &f);
     assert!(r.is_err());
 }
 
 #[test]
 fn json_to_sql_value_json_field_stays_value() {
-    let f = field("x", crate::core::FieldType::Json);
-    let v = json_to_sql_value(&serde_json::json!({"k": "v"}), &f).unwrap();
+    let f = field("x", FieldType::Json);
+    let v = json_to_sql_value(&json!({"k": "v"}), &f).unwrap();
     match v {
-        crate::core::SqlValue::Json(j) => assert_eq!(j, serde_json::json!({"k": "v"})),
+        SqlValue::Json(j) => assert_eq!(j, json!({"k": "v"})),
         other => panic!("expected Json, got {other:?}"),
     }
 }
@@ -1235,7 +1272,7 @@ fn showurls_json_format_emits_json_array() {
     assert!(r.is_ok());
     let s = String::from_utf8(buf).unwrap();
     // Must be valid JSON.
-    let parsed: serde_json::Value = serde_json::from_str(s.trim()).unwrap();
+    let parsed: Value = serde_json::from_str(s.trim()).unwrap();
     assert!(parsed.is_array(), "expected JSON array, got: {s}");
 }
 
@@ -1296,7 +1333,7 @@ fn showmodels_json_emits_parseable_array() {
     let r = showmodels_cmd(&["--format".into(), "json".into()], &mut buf);
     assert!(r.is_ok());
     let s = String::from_utf8(buf).unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(s.trim()).unwrap();
+    let parsed: Value = serde_json::from_str(s.trim()).unwrap();
     assert!(parsed.is_array());
 }
 
@@ -1343,7 +1380,8 @@ fn parse_flush_args_help_short_circuits() {
 /// A cycle is broken at a nullable link; with none, its tables are named.
 #[test]
 fn flush_plan_breaks_cycles_at_nullable_links() {
-    use crate::core::{FieldSchema, FieldType, ModelSchema, Relation};
+    use crate::core::ModelSchema;
+    use crate::core::Relation;
     fn table(name: &'static str, to: &'static str, nullable: bool) -> &'static ModelSchema {
         let mut f = FieldSchema::new("link", "link", FieldType::I64);
         f.relation = Some(Relation::fk(to, "id"));
@@ -1684,16 +1722,6 @@ fn viewset_template_tenant_uses_tenant_router() {
     }
 }
 
-/// CWD is process-global; tests that chdir must be serialized
-/// or `cargo test`'s default thread-pool will race them and
-/// trip "No such file or directory" when one test's tempdir
-/// drop runs while another is restoring CWD. This static
-/// mutex serializes every chdir-based test in this module.
-fn cwd_lock() -> &'static std::sync::Mutex<()> {
-    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| std::sync::Mutex::new(()))
-}
-
 /// `make:worker` puts this name into the generated binary, so a
 /// wrong answer is a path that cannot compile.
 #[test]
@@ -1736,10 +1764,9 @@ fn package_name_tolerates_spacing_and_missing_tables() {
 /// asserting the result.
 #[test]
 fn project_uses_tenancy_detects_inline_features_array() {
-    let _guard = cwd_lock().lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let cargo = dir.path().join("Cargo.toml");
-    std::fs::write(
+    fs::write(
         &cargo,
         r#"[package]
 name = "demo"
@@ -1751,10 +1778,9 @@ rustango = { version = "0.30", features = ["tenancy", "manage"] }
 "#,
     )
     .unwrap();
-    let prev = std::env::current_dir().unwrap();
-    std::env::set_current_dir(dir.path()).unwrap();
+    let cwd = Cwd::change(dir.path());
     let detected = project_uses_tenancy();
-    let _ = std::env::set_current_dir(&prev);
+    drop(cwd);
     assert!(
         detected,
         "inline-table dep with `tenancy` in features should auto-detect"
@@ -1765,10 +1791,9 @@ rustango = { version = "0.30", features = ["tenancy", "manage"] }
 /// table form when `tenancy` isn't listed.
 #[test]
 fn project_uses_tenancy_false_when_feature_absent() {
-    let _guard = cwd_lock().lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let cargo = dir.path().join("Cargo.toml");
-    std::fs::write(
+    fs::write(
         &cargo,
         r#"[package]
 name = "demo"
@@ -1780,10 +1805,9 @@ rustango = { version = "0.30", features = ["postgres", "manage"] }
 "#,
     )
     .unwrap();
-    let prev = std::env::current_dir().unwrap();
-    std::env::set_current_dir(dir.path()).unwrap();
+    let cwd = Cwd::change(dir.path());
     let detected = project_uses_tenancy();
-    let _ = std::env::set_current_dir(&prev);
+    drop(cwd);
     assert!(
         !detected,
         "no tenancy feature → must default to single-tenant scaffold"
@@ -1793,17 +1817,15 @@ rustango = { version = "0.30", features = ["postgres", "manage"] }
 /// A relative `migrations` still finds the app folders beside it.
 #[test]
 fn check_dirs_scans_apps_beside_a_bare_migrations_dir() {
-    let _guard = cwd_lock().lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("migrations")).unwrap();
-    std::fs::create_dir_all(dir.path().join("blog/migrations")).unwrap();
-    let prev = std::env::current_dir().unwrap();
-    std::env::set_current_dir(dir.path()).unwrap();
+    fs::create_dir_all(dir.path().join("migrations")).unwrap();
+    fs::create_dir_all(dir.path().join("blog/migrations")).unwrap();
+    let cwd = Cwd::change(dir.path());
     let labels: Vec<String> = check_dirs(Path::new("migrations"), true)
         .into_iter()
         .map(|(app, _)| app)
         .collect();
-    let _ = std::env::set_current_dir(&prev);
+    drop(cwd);
     assert_eq!(labels, ["", "blog/"]);
 }
 
@@ -1812,12 +1834,10 @@ fn check_dirs_scans_apps_beside_a_bare_migrations_dir() {
 /// the safer single-tenant default.
 #[test]
 fn project_uses_tenancy_false_when_cargo_toml_missing() {
-    let _guard = cwd_lock().lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    let prev = std::env::current_dir().unwrap();
-    std::env::set_current_dir(dir.path()).unwrap();
+    let cwd = Cwd::change(dir.path());
     let detected = project_uses_tenancy();
-    let _ = std::env::set_current_dir(&prev);
+    drop(cwd);
     assert!(!detected);
 }
 
@@ -1938,10 +1958,7 @@ fn deploy_audit_flags_a_process_local_lockout_only() {
     use crate::auth::account_lockout::Lockout;
     use std::sync::Arc;
     let mut out = DeployAuditFindings::default();
-    login_store_audit(
-        &Lockout::new(Arc::new(crate::cache::InMemoryCache::new())),
-        &mut out,
-    );
+    login_store_audit(&Lockout::new(Arc::new(InMemoryCache::new())), &mut out);
     // Advice, not a warning: the app may install a shared lockout at startup.
     assert!(
         out.info.iter().any(|w| w.contains("account lockout")),
@@ -1951,8 +1968,7 @@ fn deploy_audit_flags_a_process_local_lockout_only() {
         !out.warnings.iter().any(|w| w.contains("account lockout")),
         "{out:?}"
     );
-    let scoped =
-        crate::cache::ScopedCache::new(Arc::new(crate::cache::InMemoryCache::new()), "tenant:acme");
+    let scoped = ScopedCache::new(Arc::new(InMemoryCache::new()), "tenant:acme");
     assert!(Lockout::new(Arc::new(scoped)).is_process_local());
     // A store shared across replicas: nothing to say.
     let mut out = DeployAuditFindings::default();
@@ -1963,13 +1979,19 @@ fn deploy_audit_flags_a_process_local_lockout_only() {
     );
     // NullCache never locks: a warning, not advice.
     let mut out = DeployAuditFindings::default();
-    login_store_audit(&Lockout::new(Arc::new(crate::cache::NullCache)), &mut out);
+    login_store_audit(&Lockout::new(Arc::new(NullCache)), &mut out);
     assert!(
         out.warnings.iter().any(|w| w.contains("stores nothing")),
         "{out:?}"
     );
+    // A lock of no length never locks either.
+    let mut out = DeployAuditFindings::default();
+    let zero = Lockout::new(Arc::new(SharedStandIn)).lockout_duration(Duration::ZERO);
+    login_store_audit(&zero, &mut out);
+    let named = |w: &String| w.contains("lockout_duration_secs = 0");
+    assert!(out.warnings.iter().any(named), "{out:?}");
     // Also behind a tenant scope.
-    let scoped = crate::cache::ScopedCache::new(Arc::new(crate::cache::NullCache), "tenant:acme");
+    let scoped = ScopedCache::new(Arc::new(NullCache), "tenant:acme");
     let mut out = DeployAuditFindings::default();
     login_store_audit(&Lockout::new(Arc::new(scoped)), &mut out);
     assert!(
@@ -1985,31 +2007,22 @@ struct SharedStandIn;
 #[cfg(feature = "cache")]
 #[async_trait::async_trait]
 impl crate::cache::Cache for SharedStandIn {
-    async fn touch(
-        &self,
-        _: &str,
-        _: Option<std::time::Duration>,
-    ) -> Result<bool, crate::cache::CacheError> {
+    async fn touch(&self, _: &str, _: Option<Duration>) -> Result<bool, CacheError> {
         Ok(false)
     }
-    async fn get(&self, _: &str) -> Result<Option<String>, crate::cache::CacheError> {
+    async fn get(&self, _: &str) -> Result<Option<String>, CacheError> {
         Ok(None)
     }
-    async fn set(
-        &self,
-        _: &str,
-        _: &str,
-        _: Option<std::time::Duration>,
-    ) -> Result<(), crate::cache::CacheError> {
+    async fn set(&self, _: &str, _: &str, _: Option<Duration>) -> Result<(), CacheError> {
         Ok(())
     }
-    async fn delete(&self, _: &str) -> Result<(), crate::cache::CacheError> {
+    async fn delete(&self, _: &str) -> Result<(), CacheError> {
         Ok(())
     }
-    async fn exists(&self, _: &str) -> Result<bool, crate::cache::CacheError> {
+    async fn exists(&self, _: &str) -> Result<bool, CacheError> {
         Ok(false)
     }
-    async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+    async fn clear(&self) -> Result<(), CacheError> {
         Ok(())
     }
 }
@@ -2072,18 +2085,16 @@ fn create_mig(name: &str, prev: Option<&str>, table: &str) -> Migration {
         created_at: "2026-10-14T00:00:00Z".into(),
         prev: prev.map(str::to_owned),
         atomic: true,
-        scope: crate::migrate::MigrationScope::Tenant,
+        scope: MigrationScope::Tenant,
         replaces: Vec::new(),
         merges: Vec::new(),
-        snapshot: serde_json::from_value(serde_json::json!({
+        snapshot: serde_json::from_value(json!({
             "tables": [{"name": table, "model": "T",
                 "fields": [{"name": "id", "column": "id", "ty": "i64",
                             "nullable": false, "primary_key": true}]}]
         }))
         .unwrap(),
-        forward: vec![Operation::Schema(
-            crate::migrate::SchemaChange::CreateTable(table.into()),
-        )],
+        forward: vec![Operation::Schema(SchemaChange::CreateTable(table.into()))],
     }
 }
 
@@ -2103,7 +2114,7 @@ async fn previews_cover_the_system_chain() {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let out = manage_out(&pool, &dir, &["migrate", "--dry-run"]).await;
     let out = out.unwrap();
     assert!(out.contains("not on disk yet"), "{out}");
@@ -2114,11 +2125,11 @@ async fn previews_cover_the_system_chain() {
     let step = file::list_dir(&root.path().join("system").join("migrations"))
         .unwrap()
         .into_iter()
-        .find(|m| m.scope == crate::migrate::MigrationScope::Tenant)
+        .find(|m| m.scope == MigrationScope::Tenant)
         .expect("a system step");
-    crate::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "DELETE FROM __rustango_system_migrations__ WHERE name = ?",
-        vec![crate::core::SqlValue::String(step.name.clone())],
+        vec![SqlValue::String(step.name.clone())],
         &pool,
     )
     .await
@@ -2140,7 +2151,7 @@ async fn previews_cover_the_system_chain() {
 async fn dry_run_leaves_project_owned_tables_to_the_project() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let scratch = Pool::connect("sqlite::memory:").await.unwrap();
     manage_out(&scratch, &dir, &["migrate"])
         .await
@@ -2148,10 +2159,10 @@ async fn dry_run_leaves_project_owned_tables_to_the_project() {
     let table = file::list_dir(&root.path().join("system").join("migrations"))
         .unwrap()
         .into_iter()
-        .filter(|m| m.scope == crate::migrate::MigrationScope::Tenant)
+        .filter(|m| m.scope == MigrationScope::Tenant)
         .find_map(|m| {
             m.forward.iter().find_map(|op| match op {
-                Operation::Schema(crate::migrate::SchemaChange::CreateTable(t)) => Some(t.clone()),
+                Operation::Schema(SchemaChange::CreateTable(t)) => Some(t.clone()),
                 _ => None,
             })
         })
@@ -2180,7 +2191,7 @@ async fn dry_run_shows_bootstrap_ddl() {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     // No chain creates translations, so only the bootstrap shows it.
     let creates_translations = |out: &str| {
         out.lines()
@@ -2192,7 +2203,7 @@ async fn dry_run_shows_bootstrap_ddl() {
     assert!(creates_translations(&out), "{out}");
     // A preview creates nothing: no table, no ledger.
     let tables: Vec<(i64,)> =
-        crate::sql::raw_query_pool("SELECT COUNT(*) FROM sqlite_master", Vec::new(), &pool)
+        sql::raw_query_pool("SELECT COUNT(*) FROM sqlite_master", Vec::new(), &pool)
             .await
             .unwrap();
     assert_eq!(tables[0].0, 0, "the dry run wrote to the database");
@@ -2213,7 +2224,7 @@ async fn dry_run_shows_the_system_step_migrate_generates() {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let out = manage_out(&pool, &dir, &["migrate", "--dry-run"])
         .await
         .unwrap();
@@ -2231,7 +2242,7 @@ async fn dry_run_shows_the_system_step_migrate_generates() {
 async fn dry_run_shows_the_converge_of_project_owned_tables() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let scratch = Pool::connect("sqlite::memory:").await.unwrap();
     manage_out(&scratch, &dir, &["migrate"])
         .await
@@ -2239,10 +2250,10 @@ async fn dry_run_shows_the_converge_of_project_owned_tables() {
     let (table, column) = file::list_dir(&root.path().join("system").join("migrations"))
         .unwrap()
         .into_iter()
-        .filter(|m| m.scope == crate::migrate::MigrationScope::Tenant)
+        .filter(|m| m.scope == MigrationScope::Tenant)
         .find_map(|m| {
             m.forward.iter().find_map(|op| match op {
-                Operation::Schema(crate::migrate::SchemaChange::CreateTable(t)) => {
+                Operation::Schema(SchemaChange::CreateTable(t)) => {
                     let fields = &m.snapshot.table(t)?.fields;
                     let id = fields.iter().find(|f| f.primary_key)?;
                     let other = fields.iter().find(|f| !f.primary_key)?;
@@ -2272,26 +2283,23 @@ async fn dry_run_shows_the_converge_of_project_owned_tables() {
 fn fixture_writer_buffers() {
     struct Counting(usize, Vec<u8>);
     impl Write for Counting {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
             self.0 += 1;
             self.1.extend_from_slice(b);
             Ok(b.len())
         }
-        fn flush(&mut self) -> std::io::Result<()> {
+        fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
     let mut sink = Counting(0, Vec::new());
     let mut out = FixtureWriter::new(&mut sink, 2);
     for pk in 0..100 {
-        out.entry(&serde_json::json!({"pk": pk})).unwrap();
+        out.entry(&json!({"pk": pk})).unwrap();
     }
     out.finish().unwrap();
     let text = String::from_utf8(sink.1).unwrap();
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&text).unwrap()[99]["pk"],
-        99
-    );
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap()[99]["pk"], 99);
     assert!(sink.0 < 10, "{} writes for 100 entries", sink.0);
 }
 
@@ -2300,16 +2308,16 @@ fn fixture_writer_buffers() {
 fn fixture_writer_reports_a_failed_flush() {
     struct Full;
     impl Write for Full {
-        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::other("disk full"))
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("disk full"))
         }
-        fn flush(&mut self) -> std::io::Result<()> {
+        fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
     let mut sink = Full;
     let mut out = FixtureWriter::new(&mut sink, 0);
-    out.entry(&serde_json::json!({"pk": 1})).unwrap();
+    out.entry(&json!({"pk": 1})).unwrap();
     let err = out.finish().expect_err("lost write error");
     assert!(err.to_string().contains("disk full"), "{err}");
 }
@@ -2349,11 +2357,9 @@ async fn m2m_links_reads_only_the_page() {
         "CREATE TABLE dl1399_post_tags (post_id BIGINT NOT NULL, tag_id BIGINT NOT NULL)",
         "INSERT INTO dl1399_post_tags VALUES (1, 10), (2, 20)",
     ] {
-        crate::sql::raw_execute_pool(sql, Vec::new(), &pool)
-            .await
-            .unwrap();
+        sql::raw_execute_pool(sql, Vec::new(), &pool).await.unwrap();
     }
-    let page = [crate::core::SqlValue::I64(1)];
+    let page = [SqlValue::I64(1)];
     let links = m2m_links(&pool, DlPost::SCHEMA, &page).await.unwrap();
     let [(_, by_src)] = links.as_slice() else {
         panic!("one relation: {links:?}");
@@ -2369,7 +2375,7 @@ async fn a_squashed_file_is_not_pending() {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let first = create_mig("0001_a", None, "sq1311_a");
     file::write(&dir.join("0001_a.json"), &first).unwrap();
     manage_out(&pool, &dir, &["migrate"])
@@ -2393,7 +2399,7 @@ async fn a_squashed_file_is_not_pending() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn squash_refuses_hand_written_ops() {
-    use crate::migrate::{CallbackOp, SchemaChange};
+    use crate::migrate::CallbackOp;
     let hand = [
         Operation::Data(crate::migrate::file::DataOp {
             sql: "UPDATE t SET x = 1".into(),
@@ -2418,7 +2424,7 @@ async fn squash_refuses_hand_written_ops() {
         let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         file::write(
             &dir.join("0001_a.json"),
             &create_mig("0001_a", None, "sq_a"),
@@ -2487,6 +2493,7 @@ fn good_prod_env() -> DeployAuditEnv {
         database_style_conflict: None,
         apex_domain: ApexDomain::Tenancy(Some("app.example.com".into())),
         bind: Some("0.0.0.0:8080".into()),
+        role_secret_problem: None,
         ungated_admin: false,
         disclose_errors: false,
         template_debug: false,
@@ -2532,6 +2539,47 @@ fn the_deploy_env_reads_the_disclosure_switches() {
     assert!(!off.disclose_errors && !off.template_debug);
 }
 
+/// A tenancy start on prod needs the secret of the tenants' database logins.
+#[cfg(feature = "tenancy")]
+#[test]
+fn deploy_audit_names_a_missing_tenant_login_secret() {
+    const VAR: &str = "RUSTANGO_TENANT_ROLE_SECRET";
+    let mut g = crate::error::test_env::lock();
+    let problem = |tenancy| deploy_audit_env(tenancy).role_secret_problem;
+    g.remove(VAR);
+    let missing = problem(true).expect("a missing secret");
+    assert_eq!(problem(false), None, "a single-database app needs none");
+    g.set(VAR, "c2hvcnQ=");
+    assert!(problem(true).is_some(), "a short secret passed");
+    g.set(VAR, "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY=");
+    assert_eq!(problem(true), None);
+    g.remove(VAR);
+    let r = run(&DeployAuditEnv {
+        role_secret_problem: Some(missing),
+        ..good_prod_env()
+    });
+    assert!(
+        r.warnings.iter().any(|w| w.contains(VAR)),
+        "{:?}",
+        r.warnings
+    );
+}
+
+/// `[database] backend` that is not the database in use is named.
+#[cfg(feature = "config")]
+#[test]
+fn deploy_audit_compares_the_expected_backend() {
+    let errors = |expected: Option<&str>| {
+        let mut out = DeployAuditFindings::default();
+        super::deploy_audit::backend_audit(expected, "postgres", &mut out);
+        out.errors
+    };
+    assert!(errors(None).is_empty());
+    assert!(errors(Some("postgres")).is_empty());
+    assert!(errors(Some("mysql"))[0].contains("`postgres`"));
+    assert!(!errors(Some("oracle")).is_empty());
+}
+
 /// The tenant-scheme warning is the tenancy dispatcher's, so a
 /// single-database deploy never sees it.
 #[test]
@@ -2566,22 +2614,18 @@ fn deploy_audit_warns_on_an_ungated_admin() {
 #[cfg(all(feature = "admin", feature = "sqlite"))]
 #[tokio::test]
 async fn only_an_ungated_admin_reaches_the_deploy_audit() {
-    let _g = crate::admin::ungated_flag_lock().lock().await;
-    crate::admin::reset_ungated_admin_built();
+    let _g = admin::ungated_flag_lock().lock().await;
+    admin::reset_ungated_admin_built();
     let pool = crate::sql::Pool::connect("sqlite::memory:")
         .await
         .expect("sqlite");
     let secret = crate::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]);
-    let _gated = crate::admin::Builder::new(pool.clone())
-        .with_session_auth(secret)
-        .build();
+    let _gated = Builder::new(pool.clone()).with_session_auth(secret).build();
     // The public `tenant_mode` hides models; it gates nothing.
     let gated_clear = !deploy_audit_env(false).ungated_admin;
-    let _open = crate::admin::Builder::new(pool.clone())
-        .tenant_mode()
-        .build();
+    let _open = Builder::new(pool.clone()).tenant_mode().build();
     let flagged = deploy_audit_env(false).ungated_admin;
-    crate::admin::reset_ungated_admin_built();
+    admin::reset_ungated_admin_built();
     assert!(gated_clear, "a gated admin set the ungated flag");
     assert!(
         flagged,
@@ -2893,7 +2937,7 @@ fn deploy_audit_loopback_bind_warns() {
 #[test]
 fn check_settings_names_sources_and_hides_secrets() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
+    fs::write(
         dir.path().join("default.toml"),
         "[database]\nurl = \"postgres://app:DBSECRET@db/app\"\npool_max_size = 7\n\
              [server]\nbind = \"127.0.0.1:9\"\n[mail]\nsmtp_host = \"smtp.x\"\n",
@@ -2945,6 +2989,25 @@ fn check_settings_names_sources_and_hides_secrets() {
     let env_db = |name: &str| (name == "DATABASE_URL").then(|| "sqlite::memory:".to_owned());
     assert!(line(&report(&env_db), "database.url").contains("env DATABASE_URL = <hidden>"));
 
+    // The environment's address replaces every part a file gives.
+    let parts = tempfile::tempdir().unwrap();
+    fs::write(
+        parts.path().join("default.toml"),
+        "[database]\ndriver = \"postgres\"\nhost = \"old-db\"\nname = \"app\"\nuser = \"u\"\n",
+    )
+    .unwrap();
+    let host = |get: &dyn Fn(&str) -> Option<String>| {
+        let loaded = crate::config::report_from(parts.path(), "dev", Vec::new());
+        let mut out = Vec::new();
+        write_settings_report(&mut out, "dev", loaded, get).unwrap();
+        line(&String::from_utf8(out).unwrap(), "database.host")
+    };
+    assert!(host(&env_db).contains("not used"), "{}", host(&env_db));
+    assert!(!host(&|_| None).contains("not used"));
+    let rust_log = |name: &str| (name == "RUST_LOG").then(|| "debug".to_owned());
+    let level = line(&report(&rust_log), "logging.level");
+    assert!(level.contains("env RUST_LOG = debug"), "{level}");
+
     // No URL anywhere: required and missing.
     let none = |_: &str| None;
     let mut out = Vec::new();
@@ -2966,17 +3029,17 @@ fn check_settings_names_sources_and_hides_secrets() {
 }
 
 #[cfg(feature = "config")]
-fn missing_config() -> crate::config::ConfigError {
-    crate::config::ConfigError::Io {
+fn missing_config() -> ConfigError {
+    ConfigError::Io {
         path: "config/default.toml".into(),
-        source: std::io::Error::from(std::io::ErrorKind::NotFound),
+        source: io::Error::from(io::ErrorKind::NotFound),
     }
 }
 
 // -------- settings_audit_check --------
 
 #[cfg(feature = "config")]
-fn settings_run(env_tier: &str, s: &crate::config::Settings) -> DeployAuditFindings {
+fn settings_run(env_tier: &str, s: &Settings) -> DeployAuditFindings {
     let mut out = DeployAuditFindings::default();
     settings_audit_check(env_tier, s, &mut out);
     out
@@ -2987,7 +3050,7 @@ fn settings_run(env_tier: &str, s: &crate::config::Settings) -> DeployAuditFindi
 #[cfg(feature = "config")]
 #[test]
 fn settings_audit_dev_tier_is_quiet() {
-    let mut s = crate::config::Settings::default();
+    let mut s = Settings::default();
     s.security.headers_preset = Some("dev".into());
     s.security.hsts_max_age_secs = Some(0);
     s.auth.argon2_memory_kib = Some(1024); // dev-fast
@@ -3009,7 +3072,7 @@ fn settings_audit_dev_tier_is_quiet() {
 #[cfg(feature = "config")]
 #[test]
 fn settings_audit_reports_insecure_cookies_presets_and_missing_config() {
-    let mut s = crate::config::Settings::default();
+    let mut s = Settings::default();
     s.security.secure_cookies = Some(false);
     let r = settings_run("prod", &s);
     assert!(
@@ -3018,7 +3081,7 @@ fn settings_audit_reports_insecure_cookies_presets_and_missing_config() {
         r.warnings
     );
     for preset in ["empty", "strixt"] {
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.security.headers_preset = Some(preset.into());
         let r = settings_run("prod", &s);
         assert!(
@@ -3029,7 +3092,7 @@ fn settings_audit_reports_insecure_cookies_presets_and_missing_config() {
             r.warnings
         );
     }
-    let mut s = crate::config::Settings::default();
+    let mut s = Settings::default();
     s.security.headers_preset = Some("relaxed".into());
     let r = settings_run("prod", &s);
     assert!(
@@ -3039,7 +3102,7 @@ fn settings_audit_reports_insecure_cookies_presets_and_missing_config() {
     );
 
     let empty = tempfile::tempdir().unwrap();
-    let missing = crate::config::Settings::load_from(empty.path(), "prod");
+    let missing = Settings::load_from(empty.path(), "prod");
     let mut out = DeployAuditFindings::default();
     settings_audit_loaded("prod", missing, &mut out);
     assert!(
@@ -3047,7 +3110,7 @@ fn settings_audit_reports_insecure_cookies_presets_and_missing_config() {
         "{:?}",
         out.warnings
     );
-    let missing = crate::config::Settings::load_from(empty.path(), "dev");
+    let missing = Settings::load_from(empty.path(), "dev");
     let mut out = DeployAuditFindings::default();
     settings_audit_loaded("dev", missing, &mut out);
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
@@ -3057,7 +3120,7 @@ fn settings_audit_reports_insecure_cookies_presets_and_missing_config() {
 #[cfg(feature = "config")]
 #[test]
 fn deploy_audit_treats_every_prod_spelling_as_prod() {
-    let mut s = crate::config::Settings::default();
+    let mut s = Settings::default();
     s.security.hsts_max_age_secs = Some(0);
     for tier in ["PROD", "Production", " prod "] {
         let r = settings_run(tier, &s);
@@ -3078,7 +3141,7 @@ fn deploy_audit_treats_every_prod_spelling_as_prod() {
 #[cfg(feature = "config")]
 #[test]
 fn settings_audit_prod_with_dev_headers_preset_warns() {
-    let mut s = crate::config::Settings::default();
+    let mut s = Settings::default();
     s.security.headers_preset = Some("dev".into());
     let r = settings_run("prod", &s);
     assert!(
@@ -3094,7 +3157,7 @@ fn settings_audit_prod_with_dev_headers_preset_warns() {
 #[cfg(feature = "config")]
 #[test]
 fn settings_audit_prod_with_zero_hsts_warns() {
-    let mut s = crate::config::Settings::default();
+    let mut s = Settings::default();
     s.security.hsts_max_age_secs = Some(0);
     let r = settings_run("prod", &s);
     assert!(
@@ -3110,7 +3173,7 @@ fn settings_audit_prod_with_zero_hsts_warns() {
 #[cfg(feature = "config")]
 #[test]
 fn settings_audit_prod_low_argon2_warns_but_unset_is_quiet() {
-    let mut s = crate::config::Settings::default();
+    let mut s = Settings::default();
     s.auth.argon2_memory_kib = Some(4096); // way below 19456
     let r = settings_run("prod", &s);
     assert!(
@@ -3122,7 +3185,7 @@ fn settings_audit_prod_low_argon2_warns_but_unset_is_quiet() {
     );
 
     // Unset = framework default. Quiet.
-    let s_default = crate::config::Settings::default();
+    let s_default = Settings::default();
     let r = settings_run("prod", &s_default);
     assert!(
         !r.warnings.iter().any(|w| w.contains("argon2")),
@@ -3135,7 +3198,7 @@ fn settings_audit_prod_low_argon2_warns_but_unset_is_quiet() {
 #[cfg(feature = "config")]
 #[test]
 fn settings_audit_prod_long_jwt_access_ttl_warns() {
-    let mut s = crate::config::Settings::default();
+    let mut s = Settings::default();
     s.auth.jwt.access_ttl_secs = Some(86400); // 24h
     let r = settings_run("prod", &s);
     assert!(
@@ -3152,7 +3215,7 @@ fn settings_audit_prod_long_jwt_access_ttl_warns() {
 #[cfg(feature = "config")]
 #[test]
 fn settings_audit_prod_loopback_bind_warns() {
-    let mut s = crate::config::Settings::default();
+    let mut s = Settings::default();
     s.server.bind = Some("127.0.0.1:8080".into());
     let r = settings_run("prod", &s);
     assert!(
@@ -3169,7 +3232,7 @@ fn settings_audit_prod_loopback_bind_warns() {
 #[cfg(feature = "config")]
 #[test]
 fn settings_audit_legacy_preset_and_unset_retention_are_info() {
-    let mut s = crate::config::Settings::default();
+    let mut s = Settings::default();
     s.routes.legacy_preset = Some(true);
     // Empty allowed_hosts on prod warns, so
     // populate it here so this test stays focused on its
@@ -3203,7 +3266,7 @@ fn settings_audit_legacy_preset_and_unset_retention_are_info() {
 #[cfg(feature = "config")]
 #[test]
 fn settings_audit_empty_trusted_origins_does_not_claim_check_disabled() {
-    let s = crate::config::Settings::default();
+    let s = Settings::default();
     let r = settings_run("prod", &s);
     let line = r
         .info
@@ -3220,7 +3283,7 @@ fn settings_audit_empty_trusted_origins_does_not_claim_check_disabled() {
 #[cfg(feature = "config")]
 #[test]
 fn settings_audit_admin_unknown_theme_mode_warns() {
-    let mut s = crate::config::Settings::default();
+    let mut s = Settings::default();
     s.admin.theme_mode = Some("midnight".into());
     let r = settings_run("prod", &s);
     assert!(
@@ -3237,7 +3300,7 @@ fn settings_audit_admin_unknown_theme_mode_warns() {
 #[cfg(feature = "config")]
 #[test]
 fn settings_audit_admin_trailing_slash_url_prefix_warns() {
-    let mut s = crate::config::Settings::default();
+    let mut s = Settings::default();
     s.admin.url_prefix = Some("/admin/".into());
     let r = settings_run("prod", &s);
     assert!(
@@ -3253,7 +3316,7 @@ fn settings_audit_admin_trailing_slash_url_prefix_warns() {
 #[cfg(feature = "config")]
 #[test]
 fn settings_audit_admin_empty_url_prefix_is_quiet() {
-    let mut s = crate::config::Settings::default();
+    let mut s = Settings::default();
     s.admin.url_prefix = Some("".into());
     let r = settings_run("prod", &s);
     assert!(
@@ -3265,27 +3328,148 @@ fn settings_audit_admin_empty_url_prefix_is_quiet() {
     );
 }
 
-/// Pairing `tenancy` feature with a non-PG backend
-/// is a misconfiguration: schema-mode tenancy needs Postgres.
-/// This test only runs when the test profile has tenancy on AND
-/// postgres is the active backend — every other feature combo
-/// makes the assertion logically unreachable.
-#[cfg(all(
-    feature = "config",
-    feature = "tenancy",
-    feature = "postgres",
-    any(feature = "sqlite", feature = "mysql"),
-))]
+/// A tenancy project whose registry is not on PostgreSQL is told what that
+/// means, from the address the server resolved; other projects are not.
 #[test]
-fn settings_audit_sqlite_backend_with_tenancy_warns_in_prod() {
-    let mut s = crate::config::Settings::default();
-    s.database.backend = Some("sqlite".into());
-    let r = settings_run("prod", &s);
+fn deploy_audit_names_a_registry_that_is_not_postgres() {
+    let on = |url: &str, apex_domain, tier: &str| {
+        let r = run(&DeployAuditEnv {
+            database_url: Ok(url.into()),
+            apex_domain,
+            rustango_env: Some(tier.into()),
+            ..good_prod_env()
+        });
+        r.warnings.iter().any(|w| w.contains("registry database"))
+    };
+    let tenancy = || ApexDomain::Tenancy(Some("app.example.com".into()));
+    assert!(on("mysql://u:p@db.example.com/x", tenancy(), "prod"));
+    assert!(on("sqlite:///srv/app.db", tenancy(), "prod"));
+    assert!(!on("mysql://u:p@db.example.com/x", tenancy(), "dev"));
+    assert!(!on("postgresql://u:p@db.example.com/x", tenancy(), "prod"));
+    assert!(!on(
+        "mysql://u:p@db.example.com/x",
+        ApexDomain::SingleTenant,
+        "prod"
+    ));
+}
+
+/// Every spelling of a loopback address is one.
+#[test]
+fn deploy_audit_knows_every_loopback_bind() {
+    for (bind, loopback) in [
+        ("127.0.0.1:8080", true),
+        ("127.0.0.2:8080", true),
+        ("[::1]:8080", true),
+        ("LocalHost:8080", true),
+        ("0.0.0.0:8080", false),
+        ("[::]:8080", false),
+        ("10.0.0.1:8080", false),
+        ("localhost.example.com:80", false),
+    ] {
+        let r = run(&DeployAuditEnv {
+            bind: Some(bind.into()),
+            ..good_prod_env()
+        });
+        let warned = r.warnings.iter().any(|w| w.contains("RUSTANGO_BIND"));
+        assert_eq!(warned, loopback, "{bind}: {:?}", r.warnings);
+    }
+}
+
+/// Unset mail sends nothing in prod; `console` prints the bodies.
+#[cfg(feature = "config")]
+#[test]
+fn settings_audit_tells_unset_mail_from_console() {
+    let mail = |backend: Option<&str>| {
+        let mut s = Settings::default();
+        s.mail.backend = backend.map(str::to_owned);
+        settings_run("prod", &s)
+            .warnings
+            .into_iter()
+            .find(|w| w.contains("[mail]"))
+    };
+    let unset = mail(None).expect("unset warns");
     assert!(
-        r.warnings
-            .iter()
-            .any(|w| w.contains("[database]") && w.contains("tenancy")),
-        "expected backend × tenancy warning, got: {:?}",
-        r.warnings
+        unset.contains("no mail is sent") && !unset.contains("stdout"),
+        "{unset}"
     );
+    assert!(mail(Some("console")).unwrap().contains("stdout"));
+    assert_eq!(mail(Some("smtp")), None);
+}
+
+/// Runs `f` in a project with this Cargo.toml.
+fn in_project<T>(manifest: &str, f: impl FnOnce() -> T) -> T {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("src/blog")).unwrap();
+    fs::write(dir.path().join("Cargo.toml"), manifest).unwrap();
+    let cwd = Cwd::change(dir.path());
+    let out = f();
+    drop(cwd);
+    out
+}
+
+const TENANCY_MANIFEST: &str = "[package]\nname = \"demo\"\n\n[dependencies.rustango]\n\
+    version = \"0.99\"\nfeatures = [\n    \"manage\", # verbs\n    \"tenancy\",\n]\n";
+
+/// The feature is found in any layout of the dependency, and only there.
+#[test]
+fn project_uses_tenancy_reads_every_layout() {
+    for (manifest, want) in [
+        (TENANCY_MANIFEST, true),
+        (
+            "[dependencies]\nrustango = { version = \"0.99\", features = [\n  \"tenancy\",\n] }\n",
+            true,
+        ),
+        (
+            "[dependencies]\nweb = { package = \"rustango\", version = \"0.99\", \
+             features = [\"tenancy\"] }\n",
+            true,
+        ),
+        (
+            "[dependencies]\nrustango.version = \"0.99\"\nrustango.features = [\"tenancy\"]\n",
+            true,
+        ),
+        (
+            "[dependencies]\n# rustango with \"tenancy\" later\nrustango = \"0.99\"\n",
+            false,
+        ),
+        (
+            "[dependencies.rustango]\nversion = \"0.99\"\n\n[features]\nx = [\"tenancy\"]\n",
+            false,
+        ),
+        (
+            "[dependencies]\nrustango = \"0.99\"\nrustango-x = { features = [\"tenancy\"] }\n",
+            false,
+        ),
+    ] {
+        assert_eq!(
+            in_project(manifest, project_uses_tenancy),
+            want,
+            "{manifest}"
+        );
+    }
+}
+
+/// `make:api_routes` picks the tenant form by itself, as `make:viewset` does.
+#[test]
+fn api_routes_follow_the_project_unless_told() {
+    let made = |args: &[&str]| {
+        in_project(TENANCY_MANIFEST, || {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            make_api_routes_cmd(&args, &mut Vec::new()).unwrap();
+            fs::read_to_string("src/blog/api_routes.rs").unwrap()
+        })
+    };
+    assert!(made(&["blog"]).contains("make:api_routes blog --tenant`"));
+    assert!(made(&["blog", "--no-tenant"]).contains("make:api_routes blog`"));
+}
+
+/// A tenancy project's jobs are in the tenants' queues: no one-queue worker.
+#[test]
+fn make_worker_is_refused_under_tenancy() {
+    let made = in_project(TENANCY_MANIFEST, || {
+        let r = make_worker_cmd(&["JobsWorker".to_owned()], &mut Vec::new());
+        (r, std::path::Path::new("src/bin").exists())
+    });
+    let e = made.0.expect_err("refused").to_string();
+    assert!(e.contains("run-workers") && !made.1, "{e}");
 }

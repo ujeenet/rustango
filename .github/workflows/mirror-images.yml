@@ -39,6 +39,7 @@ jobs:
           - { src: 'jaegertracing/jaeger:2.23.0', dst: 'ci-jaeger:2.23.0' }
           - { src: 'prom/prometheus:v3.17.0', dst: 'ci-prometheus:v3.17.0' }
           - { src: 'bitnamilegacy/minio:2025.7.23-debian-12-r5', dst: 'ci-minio:2025.7.23-debian-12-r5' }
+          - { src: 'mcr.microsoft.com/azure-storage/azurite:3.38.0', dst: 'ci-azurite:3.38.0' }
     steps:
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:

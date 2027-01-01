@@ -16,7 +16,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 
 /// Parse an ISO 8601 date (`YYYY-MM-DD`) into a `NaiveDate`.
 ///
@@ -85,11 +85,29 @@ pub fn parse_datetime(s: &str) -> Option<DateTime<Utc>> {
         "%Y-%m-%dT%H:%M:%S%.f",
         "%Y-%m-%dT%H:%M:%S",
     ] {
-        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, fmt) {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(s, fmt) {
             return Some(naive.and_utc());
         }
     }
     None
+}
+
+/// A date-time a form or a list filter posts: RFC 3339, or with no zone (read
+/// as UTC) and `T` or a space, down to minutes as a `datetime-local` input sends.
+#[cfg(feature = "forms")]
+pub(crate) fn form_datetime(s: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Ok(dt.with_timezone(&Utc));
+    }
+    let naive = |fmt| NaiveDateTime::parse_from_str(s, fmt);
+    naive("%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|e| {
+            naive("%Y-%m-%dT%H:%M")
+                .or_else(|_| naive("%Y-%m-%d %H:%M:%S%.f"))
+                .or_else(|_| naive("%Y-%m-%d %H:%M"))
+                .map_err(|_| e)
+        })
+        .map(|n| n.and_utc())
 }
 
 /// Render a `Duration` as a clock-style duration string: the
@@ -267,8 +285,9 @@ fn parse_frac(dot_and_digits: &str) -> Option<u32> {
 fn parse_iso_duration(s: &str) -> Option<Duration> {
     // Strip leading P (or p).
     let body = &s[1..];
-    let has_t = body.contains('T');
-    let (days_part, time_part) = match body.find('T') {
+    let split = body.find(['T', 't']);
+    let has_t = split.is_some();
+    let (days_part, time_part) = match split {
         Some(idx) => (&body[..idx], &body[idx + 1..]),
         None => (body, ""),
     };
@@ -331,6 +350,24 @@ fn parse_iso_duration(s: &str) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "forms")]
+    #[test]
+    fn a_form_datetime_takes_a_space_a_fraction_and_minutes() {
+        let want = form_datetime("2026-03-04T05:06:00Z").unwrap();
+        for s in [
+            "2026-03-04T05:06",
+            "2026-03-04 05:06",
+            "2026-03-04T05:06:00.000",
+            "2026-03-04 05:06:00",
+            "2026-03-04T07:06:00+02:00",
+        ] {
+            assert_eq!(form_datetime(s).unwrap(), want, "{s}");
+        }
+        for s in ["", "2026-03-04", "2026-13-04T05:06", "tomorrow"] {
+            assert!(form_datetime(s).is_err(), "{s}");
+        }
+    }
 
     // -------- parse_date --------
 
@@ -463,6 +500,7 @@ mod tests {
 
     #[test]
     fn duration_iso_with_days() {
+        assert_eq!(parse_duration("p1dt12h"), parse_duration("P1DT12H"));
         let d = parse_duration("P1DT12H").unwrap();
         assert_eq!(d.as_secs(), 86_400 + 12 * 3600);
     }

@@ -24,6 +24,8 @@
 //! assert_eq!(parse_http_date("Sun Nov  6 08:49:37 1994"), Some(784111777));
 //! ```
 
+use chrono::{DateTime, NaiveDateTime, Utc};
+
 /// Format Unix seconds as an IMF-fixdate header, like
 /// `"Sun, 06 Nov 1994 08:49:37 GMT"`.
 ///
@@ -35,8 +37,8 @@
 /// `Last-Modified` header.
 #[must_use]
 pub fn http_date(secs: u64) -> String {
-    let dt = chrono::DateTime::<chrono::Utc>::from_timestamp(i64::try_from(secs).unwrap_or(0), 0)
-        .unwrap_or_else(chrono::Utc::now);
+    let dt = DateTime::<Utc>::from_timestamp(i64::try_from(secs).unwrap_or(0), 0)
+        .unwrap_or_else(Utc::now);
     dt.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
 }
 
@@ -62,12 +64,12 @@ pub fn parse_http_date(s: &str) -> Option<u64> {
     }
 
     // 1. IMF-fixdate (RFC 1123): "Sun, 06 Nov 1994 08:49:37 GMT"
-    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, "%a, %d %b %Y %H:%M:%S GMT") {
+    if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, "%a, %d %b %Y %H:%M:%S GMT") {
         return positive_secs(naive);
     }
     // 2. RFC 2822: "Sun, 06 Nov 1994 08:49:37 +0000". Kept because the
     //    static-files parser accepted it before this module existed.
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(trimmed) {
+    if let Ok(dt) = DateTime::parse_from_rfc2822(trimmed) {
         let ts = dt.timestamp();
         return if ts >= 0 {
             u64::try_from(ts).ok()
@@ -77,12 +79,12 @@ pub fn parse_http_date(s: &str) -> Option<u64> {
     }
     // 3. RFC 850: "Sunday, 06-Nov-94 08:49:37 GMT". Two-digit year,
     //    hyphens, full weekday name.
-    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, "%A, %d-%b-%y %H:%M:%S GMT") {
+    if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, "%A, %d-%b-%y %H:%M:%S GMT") {
         return positive_secs(naive);
     }
     // 4. ANSI C asctime(): "Sun Nov  6 08:49:37 1994". A one-digit day
     //    is space-padded, which `%e` accepts.
-    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, "%a %b %e %H:%M:%S %Y") {
+    if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, "%a %b %e %H:%M:%S %Y") {
         return positive_secs(naive);
     }
 
@@ -90,7 +92,7 @@ pub fn parse_http_date(s: &str) -> Option<u64> {
 }
 
 /// Turn a parsed UTC datetime into Unix seconds. Pre-1970 → `None`.
-fn positive_secs(naive: chrono::NaiveDateTime) -> Option<u64> {
+fn positive_secs(naive: NaiveDateTime) -> Option<u64> {
     let ts = naive.and_utc().timestamp();
     if ts < 0 {
         None

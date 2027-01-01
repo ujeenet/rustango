@@ -14,6 +14,7 @@
 //! The bus and the registry both live in one process, so
 //! cancellation does not cross process boundaries.
 
+use crate::core::tenant::TenantSlug;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -149,11 +150,7 @@ pub(crate) struct CancelGuard {
 
 impl CancelGuard {
     /// Register a new token for this tenant, agent and request.
-    pub(crate) fn register(
-        tenant: &crate::core::tenant::TenantSlug,
-        agent_id: i64,
-        request_id: &str,
-    ) -> Self {
+    pub(crate) fn register(tenant: &TenantSlug, agent_id: i64, request_id: &str) -> Self {
         let key = (tenant.namespace(), agent_id, request_id.to_owned());
         let token = CancelToken::never();
         registry_lock().insert(key.clone(), token.clone());
@@ -183,7 +180,7 @@ impl Drop for CancelGuard {
 /// Cancel a call in flight, from a `notifications/cancelled`. An
 /// agent can only cancel **its own** calls. Does nothing when no
 /// matching call is still running.
-pub fn cancel(tenant: &crate::core::tenant::TenantSlug, agent_id: i64, request_id: &str) {
+pub fn cancel(tenant: &TenantSlug, agent_id: i64, request_id: &str) {
     let key = (tenant.namespace(), agent_id, request_id.to_owned());
     if let Some(token) = registry_lock().get(&key) {
         token.trip();
@@ -201,35 +198,49 @@ pub(crate) fn progress_token(params: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::notifications;
 
     #[tokio::test]
     async fn progress_emits_when_token_present_and_silent_otherwise() {
-        let acme = acme();
-        let mut rx = super::super::notifications::subscribe(&acme);
-        ProgressReporter::disabled().report(0.5, Some(1.0), Some("half"));
-        ProgressReporter::for_agent(Some(json!("p1-unit")), acme.namespace(), 5).report(
+        const SILENT: &str = "reported without a token";
+        // No other test sends for this tenant, so its first frame is ours.
+        let tenant = TenantSlug::new(41, "progress-unit");
+        let mut stream = notifications::subscribe(&tenant);
+        let mut every_tenant = notifications::bus().subscribe();
+        for silent in [
+            ProgressReporter::disabled(),
+            ProgressReporter::for_agent(None, tenant.namespace(), 5),
+        ] {
+            silent.report(0.5, Some(1.0), Some(SILENT));
+        }
+        ProgressReporter::for_agent(Some(json!("p1-unit")), tenant.namespace(), 5).report(
             0.5,
             Some(1.0),
             Some("half"),
         );
-        // Tests in parallel share the bus, so look for our own frame
-        // instead of taking the first one.
+        let frame = stream.recv().await.unwrap();
+        let v: Value = serde_json::from_str(&frame.body).unwrap();
+        assert_eq!(v["method"], "notifications/progress");
+        assert_eq!(v["params"]["progressToken"], "p1-unit", "{v}");
+        assert_eq!(v["params"]["progress"], 0.5);
+        assert_eq!(frame.tenant, tenant.namespace());
+        assert_eq!(frame.agent_id, Some(5));
+        // `disabled()` has no tenant: its frame would only be on the shared
+        // bus, before ours and between those of tests in parallel.
         for _ in 0..200 {
-            let Ok(frame) = rx.recv().await else { continue };
-            let v: Value = serde_json::from_str(&frame.body).unwrap();
-            if v["method"] == "notifications/progress" && v["params"]["progressToken"] == "p1-unit"
-            {
-                assert_eq!(frame.tenant, acme.namespace());
-                assert_eq!(frame.agent_id, Some(5));
-                assert_eq!(v["params"]["progress"], 0.5);
+            let Ok(frame) = every_tenant.recv().await else {
+                continue;
+            };
+            assert!(!frame.body.contains(SILENT), "{}", frame.body);
+            if frame.tenant == tenant.namespace() {
                 return;
             }
         }
         panic!("did not observe the progress notification");
     }
 
-    fn acme() -> crate::core::tenant::TenantSlug {
-        crate::core::tenant::TenantSlug::new(1, "acme")
+    fn acme() -> TenantSlug {
+        TenantSlug::new(1, "acme")
     }
 
     #[test]
@@ -241,17 +252,9 @@ mod tests {
         // The same request id under another agent or tenant must not
         // trip this token.
         cancel(&acme(), 2, "req-42");
-        cancel(
-            &crate::core::tenant::TenantSlug::new(9, "evil"),
-            1,
-            "req-42",
-        );
+        cancel(&TenantSlug::new(9, "evil"), 1, "req-42");
         // A tenant that reuses the slug after a purge has another org id.
-        cancel(
-            &crate::core::tenant::TenantSlug::new(2, "acme"),
-            1,
-            "req-42",
-        );
+        cancel(&TenantSlug::new(2, "acme"), 1, "req-42");
         assert!(!token.is_cancelled());
 
         // A full key match does cancel it.

@@ -10,7 +10,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::Model as _;
 use rustango::sql::Pool;
-use rustango::Model;
+use rustango::{sql, Auto, Model};
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -24,7 +24,7 @@ use tower::ServiceExt;
 #[allow(dead_code)]
 pub struct Account {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 30)]
     pub username: String,
     #[rustango(max_length = 64)]
@@ -47,7 +47,7 @@ fn build_app(pool: Pool) -> axum::Router {
 
 async fn fresh_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE "ffo_account" (
             "id"        INTEGER PRIMARY KEY AUTOINCREMENT,
             "username"  TEXT NOT NULL,
@@ -178,7 +178,7 @@ async fn get_text(pool: Pool, uri: &str) -> String {
 #[tokio::test]
 async fn search_skips_secret_fields() {
     let pool = fresh_pool().await;
-    rustango::sql::raw_execute_pool(r#"INSERT INTO "ffo_account" ("username", "secret", "color", "bio", "age", "homepage", "contact", "anything")
+    sql::raw_execute_pool(r#"INSERT INTO "ffo_account" ("username", "secret", "color", "bio", "age", "homepage", "contact", "anything")
            VALUES ('alice', 'hunter2', '#000000', '', 1, '', '', '')"#, Vec::new(), &pool)
     .await
     .expect("seed");
@@ -210,7 +210,7 @@ async fn search_skips_secret_fields() {
 #[allow(dead_code)]
 pub struct Vault {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 30)]
     pub kind: String,
     #[rustango(max_length = 30)]
@@ -224,7 +224,7 @@ async fn secret_list_filter_gets_no_facet() {
         "CREATE TABLE ffo_vault (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, pin TEXT NOT NULL)",
         "INSERT INTO ffo_vault (id, kind, pin) VALUES (1, 'kind-x', 'pin-s3cr3t')",
     ] {
-        rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
+        sql::raw_execute_pool(sql, Vec::new(), &pool)
             .await
             .expect(sql);
     }
@@ -245,7 +245,7 @@ async fn secret_list_filter_gets_no_facet() {
 #[allow(dead_code)]
 pub struct Login {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 30)]
     pub username: String,
     #[rustango(max_length = 30)]
@@ -259,7 +259,7 @@ async fn explicit_search_fields_skip_the_secret() {
         "CREATE TABLE ffo_login (id INTEGER PRIMARY KEY, username TEXT NOT NULL, secret TEXT NOT NULL)",
         "INSERT INTO ffo_login (id, username, secret) VALUES (1, 'bob', 'hunter2')",
     ] {
-        rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
+        sql::raw_execute_pool(sql, Vec::new(), &pool)
             .await
             .expect(sql);
     }

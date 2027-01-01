@@ -4,7 +4,15 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "testkit"))]
 
+#[cfg(feature = "postgres")]
+use rustango::core::tenant::StorageMode;
+use rustango::migrate::MigrateError;
+use rustango::{migrate, sql, tenancy, testkit};
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use std::any::Any;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rustango::core::ModelScope;
 use rustango::sql::Pool;
@@ -124,7 +132,7 @@ async fn has_index(pool: &Pool, name: &str) -> bool {
 }
 
 async fn has_table(pool: &Pool, table: &str) -> bool {
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         &format!("SELECT 1 FROM {table} WHERE 1 = 0"),
         Vec::new(),
         pool,
@@ -133,29 +141,29 @@ async fn has_table(pool: &Pool, table: &str) -> bool {
     .is_ok()
 }
 
-async fn manage_migrate(pool: &Pool, dir: &Path) -> Result<(), rustango::migrate::MigrateError> {
-    std::fs::create_dir_all(dir).unwrap();
+async fn manage_migrate(pool: &Pool, dir: &Path) -> Result<(), MigrateError> {
+    fs::create_dir_all(dir).unwrap();
     let mut out = Vec::new();
     rustango::manage::migrate::run_with_writer(pool, dir, ["migrate".to_owned()], &mut out).await
 }
 
 /// The tenant-scope system file in `sys` (the one with no `scope` key).
 fn tenant_file(sys: &Path) -> PathBuf {
-    std::fs::read_dir(sys)
+    fs::read_dir(sys)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .find(|p| !std::fs::read_to_string(p).unwrap().contains("\"scope\""))
+        .find(|p| !fs::read_to_string(p).unwrap().contains("\"scope\""))
         .expect("tenant file")
 }
 
 fn read(p: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
 }
 
 /// `table`'s snapshot in today's tenant chain, minus `drop_column`.
 fn current_table(table: &str, drop_column: Option<&str>) -> Value {
     let tmp = tempfile::tempdir().unwrap();
-    rustango::migrate::make_migrations_system(tmp.path(), ModelScope::Tenant, None).unwrap();
+    migrate::make_migrations_system(tmp.path(), ModelScope::Tenant, None).unwrap();
     let mig = read(&tenant_file(&tmp.path().join("system/migrations")));
     let mut t = mig["snapshot"]["tables"]
         .as_array()
@@ -195,8 +203,8 @@ fn write_step(dir: &Path, name: &str, prev: Option<&str>, snapshot: Value, ops: 
         "snapshot": snapshot,
         "forward": forward,
     });
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join(format!("{name}.json")), mig.to_string()).unwrap();
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join(format!("{name}.json")), mig.to_string()).unwrap();
 }
 
 /// Write migration `name` with `forward` ops as given to `dir`.
@@ -209,14 +217,14 @@ fn write_raw(dir: &Path, name: &str, forward: Vec<Value>) {
         "snapshot": { "tables": [] },
         "forward": forward,
     });
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join(format!("{name}.json")), mig.to_string()).unwrap();
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join(format!("{name}.json")), mig.to_string()).unwrap();
 }
 
 /// Both scopes of today's system chain under `root`.
 fn system_chain(root: &Path) {
     for scope in [ModelScope::Registry, ModelScope::Tenant] {
-        rustango::migrate::make_migrations_system(root, scope, None).unwrap();
+        migrate::make_migrations_system(root, scope, None).unwrap();
     }
 }
 
@@ -234,7 +242,7 @@ async fn pending_project_add_column(backend: Backend) {
     let dir = root.join("migrations");
     project_initial(&dir, current_table(table, Some(column)));
     // An older release applied the project chain alone.
-    rustango::migrate::migrate(&pool, &dir).await.unwrap();
+    migrate::migrate(&pool, &dir).await.unwrap();
     assert!(!has_column(&pool, table, column).await);
     write_step(
         &dir,
@@ -269,7 +277,7 @@ async fn dry_run_defers_a_table_pending_migrations_change(backend: Backend) {
     let (table, column) = ("rustango_admin_users", "sessions_revoked_at");
     let dir = root.join("migrations");
     project_initial(&dir, current_table(table, Some(column)));
-    rustango::migrate::migrate(&pool, &dir).await.unwrap();
+    migrate::migrate(&pool, &dir).await.unwrap();
     write_step(
         &dir,
         "0002_add",
@@ -289,7 +297,7 @@ async fn dry_run_defers_a_table_pending_migrations_change(backend: Backend) {
     );
     // Read-only: no column, no ledger row, no system ledger.
     assert!(!has_column(&pool, table, column).await);
-    let applied = rustango::migrate::applied_set(&pool).await.unwrap();
+    let applied = migrate::applied_set(&pool).await.unwrap();
     assert_eq!(applied.len(), 1, "{applied:?}");
     assert!(!has_table(&pool, "__rustango_system_migrations__").await);
     manage_migrate(&pool, &dir).await.expect("migrate");
@@ -323,8 +331,8 @@ async fn dry_run_shows_the_not_null_refusal(backend: Backend) {
     system_chain(&root);
     let dir = root.join("migrations");
     project_initial(&dir, only_pk);
-    rustango::migrate::migrate(&pool, &dir).await.unwrap();
-    rustango::sql::raw_execute_pool(
+    migrate::migrate(&pool, &dir).await.unwrap();
+    sql::raw_execute_pool(
         &format!("INSERT INTO {table} (id) VALUES (1)"),
         Vec::new(),
         &pool,
@@ -365,8 +373,8 @@ async fn audit_log_missing_occurred_at(
     system_chain(&root);
     let dir = root.join("migrations");
     project_initial(&dir, current_table(table, Some(column)));
-    rustango::migrate::migrate(&pool, &dir).await.unwrap();
-    rustango::sql::raw_execute_pool(
+    migrate::migrate(&pool, &dir).await.unwrap();
+    sql::raw_execute_pool(
         &format!(
             "INSERT INTO {table} (entity_table, entity_pk, operation, source, changes) \
              VALUES ('t', '1', 'create', 's', '{{}}')"
@@ -512,8 +520,8 @@ fn age_tenant_chain(root: &Path, tables: &[String], index: Option<&str>) -> Stri
             || is_gone(&s["CreateM2MTable"]["through"])
             || index.is_some_and(|n| s["CreateIndex"]["name"] == n))
     });
-    std::fs::write(&path, mig.to_string()).unwrap();
-    let step = rustango::migrate::make_migrations_system(root, ModelScope::Tenant, None)
+    fs::write(&path, mig.to_string()).unwrap();
+    let step = migrate::make_migrations_system(root, ModelScope::Tenant, None)
         .unwrap()
         .expect("the catch-up step");
     format!("{:?}", step.forward)
@@ -567,9 +575,7 @@ async fn declared_index_already_made(backend: Backend) {
 /// after another connection's DDL, and then refuses `CREATE INDEX`.
 async fn ddl(url: &str, sql: &str) -> bool {
     let pool = Pool::connect(url).await.expect("connect");
-    let ok = rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
-        .await
-        .is_ok();
+    let ok = sql::raw_execute_pool(sql, Vec::new(), &pool).await.is_ok();
     pool.close().await;
     ok
 }
@@ -707,14 +713,14 @@ async fn fk_only_step_adds_only_targets(backend: Backend) {
         }
     }
     project_initial(&dir, older);
-    rustango::migrate::migrate(&pool, &dir).await.unwrap();
+    migrate::migrate(&pool, &dir).await.unwrap();
     let insert = match backend {
         #[cfg(feature = "mysql")]
         Backend::Mysql => format!("INSERT INTO {table} () VALUES ()"),
         #[allow(unreachable_patterns)]
         _ => format!("INSERT INTO {table} DEFAULT VALUES"),
     };
-    rustango::sql::raw_execute_pool(&insert, Vec::new(), &pool)
+    sql::raw_execute_pool(&insert, Vec::new(), &pool)
         .await
         .unwrap();
     let err = manage_migrate(&pool, &dir)
@@ -797,7 +803,7 @@ async fn project_fk_to_waiting_system_table(backend: Backend, same_step: bool) {
         let s = &op["schema"];
         s["CreateTable"] != u.as_str() && s["CreateIndex"]["table"] != u.as_str()
     });
-    std::fs::write(&path, mig.to_string()).unwrap();
+    fs::write(&path, mig.to_string()).unwrap();
     if !same_step {
         // A first step adds only the column; `u` comes after it.
         let mut snap = mig["snapshot"].clone();
@@ -816,7 +822,7 @@ async fn project_fk_to_waiting_system_table(backend: Backend, same_step: bool) {
             vec![json!({ "AddColumn": { "table": table, "column": column } })],
         );
     }
-    let step = rustango::migrate::make_migrations_system(&root, ModelScope::Tenant, None)
+    let step = migrate::make_migrations_system(&root, ModelScope::Tenant, None)
         .unwrap()
         .expect("the catch-up step");
     let ops = format!("{:?}", step.forward);
@@ -826,7 +832,7 @@ async fn project_fk_to_waiting_system_table(backend: Backend, same_step: bool) {
     let dir = root.join("migrations");
     project_initial(&dir, current_table(table, Some(column)));
     // An older release applied the project chain alone.
-    rustango::migrate::migrate(&pool, &dir).await.unwrap();
+    migrate::migrate(&pool, &dir).await.unwrap();
     // B references `u` and comes before A, which writes the owned table.
     let mut u_id = pk.clone();
     for (k, v) in [
@@ -930,7 +936,7 @@ async fn migrate_unknown_target_changes_nothing(backend: Backend) {
     let root = tmp.path().join("app");
     system_chain(&root);
     let dir = root.join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let err = rustango::manage::migrate::run_with_writer(
         &pool,
         &dir,
@@ -1226,9 +1232,7 @@ async fn dropped_table_gets_its_fks_back(backend: Backend) {
 fn nested_migrate(pool: Pool) -> rustango::migrate::callbacks::MigrationCallbackFut {
     Box::pin(async move {
         let dir = tempfile::tempdir().unwrap();
-        rustango::migrate::migrate(&pool, dir.path())
-            .await
-            .map(|_| ())
+        migrate::migrate(&pool, dir.path()).await.map(|_| ())
     })
 }
 
@@ -1247,8 +1251,8 @@ async fn nested_lock_is_an_error(backend: Backend) {
         "0001_nested",
         vec![json!({ "callback": { "name": "syschain_nested_migrate" } })],
     );
-    let run = rustango::migrate::migrate(&pool, &dir);
-    let err = tokio::time::timeout(std::time::Duration::from_secs(60), run)
+    let run = migrate::migrate(&pool, &dir);
+    let err = tokio::time::timeout(Duration::from_secs(60), run)
         .await
         .expect("a nested lock must not hang")
         .expect_err("a nested lock is refused");
@@ -1277,18 +1281,18 @@ async fn cancelled_run_releases_lock(backend: Backend) {
         "0001_slow",
         vec![json!({ "data": { "sql": sleep, "reversible": false } })],
     );
-    let slow = rustango::migrate::migrate(&a, &dir);
+    let slow = migrate::migrate(&a, &dir);
     assert!(
-        tokio::time::timeout(std::time::Duration::from_secs(3), slow)
+        tokio::time::timeout(Duration::from_secs(3), slow)
             .await
             .is_err(),
         "the slow migrate was cancelled"
     );
     let b = Pool::connect(&url).await.unwrap();
     let empty = tmp.path().join("empty");
-    std::fs::create_dir_all(&empty).unwrap();
-    let next = rustango::migrate::migrate(&b, &empty);
-    tokio::time::timeout(std::time::Duration::from_secs(15), next)
+    fs::create_dir_all(&empty).unwrap();
+    let next = migrate::migrate(&b, &empty);
+    tokio::time::timeout(Duration::from_secs(15), next)
         .await
         .expect("the cancelled run still holds the lock")
         .expect("migrate");
@@ -1383,7 +1387,7 @@ async fn concurrent_migrates(backend: Backend) {
         Pool::connect(&url).await.unwrap(),
     );
     let both = async { tokio::join!(manage_migrate(&a, &dir), manage_migrate(&b, &dir)) };
-    let (ra, rb) = tokio::time::timeout(std::time::Duration::from_secs(120), both)
+    let (ra, rb) = tokio::time::timeout(Duration::from_secs(120), both)
         .await
         .expect("no deadlock");
     ra.expect("first replica");
@@ -1401,7 +1405,7 @@ async fn fk_to_project_table(backend: Backend) {
     };
     let root = tmp.path().join("app");
     for scope in [ModelScope::Registry, ModelScope::Tenant] {
-        rustango::migrate::make_migrations_system(&root, scope, None).unwrap();
+        migrate::make_migrations_system(&root, scope, None).unwrap();
     }
     // Age the tenant chain: no users (nor what FKs it), no sessions_revoked_at.
     let (users, admin, column) = (
@@ -1458,8 +1462,8 @@ async fn fk_to_project_table(backend: Backend) {
             || is_gone(&s["CreateIndex"]["table"])
             || is_gone(&s["CreateM2MTable"]["through"]))
     });
-    std::fs::write(&path, mig.to_string()).unwrap();
-    let step = rustango::migrate::make_migrations_system(&root, ModelScope::Tenant, None)
+    fs::write(&path, mig.to_string()).unwrap();
+    let step = migrate::make_migrations_system(&root, ModelScope::Tenant, None)
         .unwrap()
         .expect("the catch-up step");
     let ops = format!("{:?}", step.forward);
@@ -1489,7 +1493,7 @@ async fn single_step_chain_converges_project_table(backend: Backend) {
     let (table, column) = ("rustango_admin_users", "sessions_revoked_at");
     let root = tmp.path().join("app");
     for scope in [ModelScope::Registry, ModelScope::Tenant] {
-        rustango::migrate::make_migrations_system(&root, scope, None).unwrap();
+        migrate::make_migrations_system(&root, scope, None).unwrap();
     }
     let dir = root.join("migrations");
     project_initial(&dir, current_table(table, Some(column)));
@@ -1510,11 +1514,11 @@ async fn tenant_project_table_converges(backend: Backend) {
     };
     let (_tenant, tenant_url, _tenant_db) = fresh(backend, tmp.path(), "ten").await.unwrap();
     let boot = tmp.path().join("boot/migrations");
-    std::fs::create_dir_all(&boot).unwrap();
-    rustango::tenancy::migrate_registry_pool(&registry, &boot)
+    fs::create_dir_all(&boot).unwrap();
+    tenancy::migrate_registry_pool(&registry, &boot)
         .await
         .expect("registry tables");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "t1".into();
         o.display_name = "t1".into();
         o.backend_kind = match backend {
@@ -1532,24 +1536,24 @@ async fn tenant_project_table_converges(backend: Backend) {
     let (table, column) = ("rustango_users", "password_changed_at");
     let dir = tmp.path().join("app/migrations");
     project_initial(&dir, current_table(table, Some(column)));
-    rustango::tenancy::migrate_registry_pool(&registry, &dir)
+    tenancy::migrate_registry_pool(&registry, &dir)
         .await
         .expect("registry");
     let report = match &registry {
         #[cfg(feature = "postgres")]
         Pool::Postgres(pg) => {
             let pools = rustango::tenancy::TenantPools::new(pg.clone());
-            rustango::tenancy::migrate_tenants_db(&pools, &dir, "").await
+            tenancy::migrate_tenants_db(&pools, &dir, "").await
         }
         #[cfg(feature = "mysql")]
         Pool::Mysql(my) => {
             let pools = rustango::tenancy::TenantPools::new(my.clone());
-            rustango::tenancy::migrate_tenants_db(&pools, &dir, "").await
+            tenancy::migrate_tenants_db(&pools, &dir, "").await
         }
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(sq) => {
             let pools = rustango::tenancy::TenantPools::new(sq.clone());
-            rustango::tenancy::migrate_tenants_db(&pools, &dir, "").await
+            tenancy::migrate_tenants_db(&pools, &dir, "").await
         }
         _ => unreachable!("unhandled variant"),
     }
@@ -1575,14 +1579,14 @@ async fn schema_mode_tenant_converges() {
         return;
     };
     let boot = tmp.path().join("boot/migrations");
-    std::fs::create_dir_all(&boot).unwrap();
-    rustango::tenancy::migrate_registry_pool(&registry, &boot)
+    fs::create_dir_all(&boot).unwrap();
+    tenancy::migrate_registry_pool(&registry, &boot)
         .await
         .expect("registry tables");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "t1".into();
         o.display_name = "t1".into();
-        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.storage_mode = StorageMode::Schema;
         o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.schema_name = Some("t1".into());
         o.database_url = None;
@@ -1591,13 +1595,13 @@ async fn schema_mode_tenant_converges() {
     let (table, column) = ("rustango_users", "password_changed_at");
     let dir = tmp.path().join("app/migrations");
     project_initial(&dir, current_table(table, Some(column)));
-    rustango::tenancy::migrate_registry_pool(&registry, &dir)
+    tenancy::migrate_registry_pool(&registry, &dir)
         .await
         .expect("registry");
     let pg = registry.as_postgres().expect("a Postgres pool");
     let pools = rustango::tenancy::TenantPools::new(pg.clone());
     for run in 0..2 {
-        let report = rustango::tenancy::migrate_tenants_pg(&pools, &dir, &registry_url)
+        let report = tenancy::migrate_tenants_pg(&pools, &dir, &registry_url)
             .await
             .expect("tenants");
         assert!(report.all_ok(), "run {run}: {report:?}");
@@ -1627,14 +1631,14 @@ async fn schema_mode_fk_stays_in_the_tenant_schema() {
         return;
     };
     let boot = tmp.path().join("boot/migrations");
-    std::fs::create_dir_all(&boot).unwrap();
-    rustango::tenancy::migrate_registry_pool(&registry, &boot)
+    fs::create_dir_all(&boot).unwrap();
+    tenancy::migrate_registry_pool(&registry, &boot)
         .await
         .expect("registry tables");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "t1".into();
         o.display_name = "t1".into();
-        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.storage_mode = StorageMode::Schema;
         o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.schema_name = Some("t1".into());
         o.database_url = None;
@@ -1675,7 +1679,7 @@ async fn schema_mode_fk_stays_in_the_tenant_schema() {
         vec![json!({ "CreateTable": "fkq_child" })],
     );
     let pools = rustango::tenancy::TenantPools::new(pg.clone());
-    let report = rustango::tenancy::migrate_tenants_pg(&pools, &dir, &registry_url)
+    let report = tenancy::migrate_tenants_pg(&pools, &dir, &registry_url)
         .await
         .expect("tenants");
     let to_public: i64 = rustango::sql::sqlx::query_scalar(
@@ -1720,34 +1724,34 @@ async fn post_migrate_receiver_can_migrate() {
         return;
     };
     let boot = tmp.path().join("boot/migrations");
-    std::fs::create_dir_all(&boot).unwrap();
-    rustango::tenancy::migrate_registry_pool(&registry, &boot)
+    fs::create_dir_all(&boot).unwrap();
+    tenancy::migrate_registry_pool(&registry, &boot)
         .await
         .expect("registry tables");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "t1".into();
         o.display_name = "t1".into();
-        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.storage_mode = StorageMode::Schema;
         o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.schema_name = Some("t1".into());
         o.database_url = None;
     });
     org.insert(&registry).await.unwrap();
     let dir = tmp.path().join("app/migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let seen: Arc<Mutex<Option<Result<(), String>>>> = Arc::default();
     let (pool, boot, out) = (registry.clone(), boot.clone(), seen.clone());
     let id = rustango::orm::signals::migrate::connect_post_migrate(move |_| {
         let (pool, boot, out) = (pool.clone(), boot.clone(), out.clone());
         async move {
-            let r = rustango::migrate::migrate(&pool, &boot).await;
+            let r = migrate::migrate(&pool, &boot).await;
             *out.lock().unwrap() = Some(r.map(|_| ()).map_err(|e| e.to_string()));
         }
     });
     let pg = registry.as_postgres().expect("a Postgres pool");
     let pools = rustango::tenancy::TenantPools::new(pg.clone());
-    let run = rustango::tenancy::migrate_tenants_pg(&pools, &dir, &registry_url);
-    let report = tokio::time::timeout(std::time::Duration::from_secs(60), run).await;
+    let run = tenancy::migrate_tenants_pg(&pools, &dir, &registry_url);
+    let report = tokio::time::timeout(Duration::from_secs(60), run).await;
     rustango::orm::signals::migrate::disconnect_post_migrate(id);
     let report = report.expect("no hang").expect("tenants");
     assert!(report.all_ok(), "{report:?}");
@@ -1767,7 +1771,7 @@ async fn waiters_leave_the_pool_free(backend: Backend) {
         eprintln!("skipping — backend URL unset");
         return;
     };
-    let wait = std::time::Duration::from_secs(5);
+    let wait = Duration::from_secs(5);
     // Another process holds the lock while N migrates queue on a pool of N.
     let (pool, outside) = match backend {
         #[cfg(feature = "postgres")]
@@ -1781,10 +1785,7 @@ async fn waiters_leave_the_pool_free(backend: Backend) {
                 .execute(&mut outside)
                 .await
                 .unwrap();
-            (
-                Pool::Postgres(pool),
-                Box::new(outside) as Box<dyn std::any::Any>,
-            )
+            (Pool::Postgres(pool), Box::new(outside) as Box<dyn Any>)
         }
         #[cfg(feature = "mysql")]
         Backend::Mysql => {
@@ -1796,26 +1797,23 @@ async fn waiters_leave_the_pool_free(backend: Backend) {
                 .execute(&mut outside)
                 .await
                 .unwrap();
-            (
-                Pool::Mysql(pool),
-                Box::new(outside) as Box<dyn std::any::Any>,
-            )
+            (Pool::Mysql(pool), Box::new(outside) as Box<dyn Any>)
         }
         #[cfg(feature = "sqlite")]
         Backend::Sqlite => unreachable!(),
     };
     let empty = tmp.path().join("empty");
-    std::fs::create_dir_all(&empty).unwrap();
+    fs::create_dir_all(&empty).unwrap();
     let runs: Vec<_> = (0..N)
         .map(|_| {
             let (pool, dir) = (pool.clone(), empty.clone());
-            tokio::spawn(async move { rustango::migrate::migrate(&pool, &dir).await })
+            tokio::spawn(async move { migrate::migrate(&pool, &dir).await })
         })
         .collect();
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
     drop(outside);
     for run in runs {
-        tokio::time::timeout(std::time::Duration::from_secs(60), run)
+        tokio::time::timeout(Duration::from_secs(60), run)
             .await
             .expect("no hang")
             .unwrap()
@@ -1887,18 +1885,18 @@ async fn lock_is_per_database(backend: Backend) {
         "0001_slow",
         vec![json!({ "data": { "sql": sleep, "reversible": false } })],
     );
-    let slow = tokio::spawn(async move { rustango::migrate::migrate(&a, &slow_dir).await });
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    let slow = tokio::spawn(async move { migrate::migrate(&a, &slow_dir).await });
+    tokio::time::timeout(Duration::from_secs(3), async {
         while !migrate_lock_held(backend, &a_url).await {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await
     .expect("the slow migrate holds its database's lock");
     let empty = tmp.path().join("empty");
-    std::fs::create_dir_all(&empty).unwrap();
-    let limit = std::time::Duration::from_secs(1);
-    rustango::migrate::with_lock_timeout(limit, rustango::migrate::migrate(&b, &empty))
+    fs::create_dir_all(&empty).unwrap();
+    let limit = Duration::from_secs(1);
+    migrate::with_lock_timeout(limit, migrate::migrate(&b, &empty))
         .await
         .expect("another database's migrate must not hold this one's lock");
     slow.await.unwrap().expect("slow migrate");
@@ -1931,6 +1929,8 @@ async fn panicking_test_drops_its_database(backend: Backend) {
     });
     let ended = test.await;
     let Ok(url) = rx.await else {
+        // A panic before the URL is sent is a broken server, not a skip.
+        ended.expect("the test's database is set up");
         eprintln!("skipping — backend URL unset");
         return;
     };
@@ -1969,7 +1969,7 @@ async fn lock_timeout_gives_up(backend: Backend) {
         eprintln!("skipping — backend URL unset");
         return;
     };
-    let _outside: Box<dyn std::any::Any> = match backend {
+    let _outside: Box<dyn Any> = match backend {
         #[cfg(feature = "postgres")]
         Backend::Postgres => {
             let mut c = sqlx::PgConnection::connect(&url).await.unwrap();
@@ -1990,15 +1990,15 @@ async fn lock_timeout_gives_up(backend: Backend) {
         Backend::Sqlite => unreachable!(),
     };
     let dir = tmp.path().join("empty");
-    std::fs::create_dir_all(&dir).unwrap();
-    let limit = std::time::Duration::from_secs(1);
-    let run = rustango::migrate::with_lock_timeout(limit, rustango::migrate::migrate(&pool, &dir));
-    let err = tokio::time::timeout(std::time::Duration::from_secs(20), run)
+    fs::create_dir_all(&dir).unwrap();
+    let limit = Duration::from_secs(1);
+    let run = migrate::with_lock_timeout(limit, migrate::migrate(&pool, &dir));
+    let err = tokio::time::timeout(Duration::from_secs(20), run)
         .await
         .expect("the wait is bounded")
         .expect_err("the lock is held");
     assert!(
-        matches!(err, rustango::migrate::MigrateError::LockTimeout(d) if d == limit),
+        matches!(err, MigrateError::LockTimeout(d) if d == limit),
         "{err}"
     );
 }

@@ -4,6 +4,7 @@
 
 use axum::body::Body;
 use axum::http::Request;
+use axum::Router;
 use rustango::middleware::access_log::AccessLogLayer;
 use rustango::sql::sqlx;
 use rustango::tenancy::operator_console::OperatorConsole;
@@ -15,7 +16,7 @@ use tower::ServiceExt;
 type Builder = rustango::server::Builder<sqlx::Sqlite>;
 
 /// Access-log lines one apex `GET /login?next=…` writes through `app`.
-async fn access_lines(app: axum::Router) -> Vec<String> {
+async fn access_lines(app: Router) -> Vec<String> {
     let buf = CaptureWriter::default();
     let writer = buf.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -44,7 +45,7 @@ fn assert_one_redacted(lines: &[String]) {
     assert!(!lines[0].contains("secret-path"), "{lines:?}");
 }
 
-async fn built(observability: Option<Option<AccessLogLayer>>) -> (axum::Router, tempfile::TempDir) {
+async fn built(observability: Option<Option<AccessLogLayer>>) -> (Router, tempfile::TempDir) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
     let pool = rustango::sql::SqlitePool::connect(&url)

@@ -11,8 +11,12 @@
 #[path = "support/doc_snippet.rs"]
 mod doc_snippet;
 
+#[cfg(feature = "sqlite")]
+use axum::Router;
 use rustango::storage::uploads::{sanitize_filename, UploadConfig};
 use rustango::storage::{InMemoryStorage, LocalStorage, Storage};
+#[cfg(feature = "config")]
+use std::fs;
 
 #[tokio::test]
 async fn in_memory_storage_roundtrip() {
@@ -353,14 +357,14 @@ async fn the_avatar_example_saves_the_key_and_replaces_the_old_file() {
     let storage: BoxedStorage =
         std::sync::Arc::new(LocalStorage::new(dir.path().to_path_buf()).with_base_url("/uploads"));
     // `avatar_routes` with the temp folder in place of `./var/uploads`.
-    let app = axum::Router::new()
+    let app = Router::new()
         .route("/{id}/avatar", axum::routing::post(upload_avatar))
         .with_state(AvatarState {
             pool: pool.clone(),
             storage: storage.clone(),
         });
 
-    async fn send(app: &axum::Router, path: &str, file: &str) -> (StatusCode, String) {
+    async fn send(app: &Router, path: &str, file: &str) -> (StatusCode, String) {
         let body = format!(
             "--XB\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"{file}\"\r\n\
              Content-Type: application/octet-stream\r\n\r\nbytes\r\n--XB--\r\n"
@@ -409,7 +413,7 @@ async fn the_avatar_example_saves_the_key_and_replaces_the_old_file() {
 fn the_documented_body_limit_loads() {
     let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
     for dir in ["", "de", "es", "fr"] {
-        let page = std::fs::read_to_string(docs.join(dir).join("files.md")).unwrap();
+        let page = fs::read_to_string(docs.join(dir).join("files.md")).unwrap();
         let block = page
             .split("```toml\n")
             .skip(1)
@@ -417,7 +421,7 @@ fn the_documented_body_limit_loads() {
             .find(|block| block.contains("[server]"))
             .expect("a toml block with [server]");
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("default.toml"), block).unwrap();
+        fs::write(tmp.path().join("default.toml"), block).unwrap();
         let settings = rustango::config::Settings::load_from(tmp.path(), "dev").unwrap();
         assert_eq!(settings.server.max_body_bytes, Some(5 * 1024 * 1024));
     }

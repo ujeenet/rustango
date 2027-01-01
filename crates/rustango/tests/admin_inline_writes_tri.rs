@@ -11,10 +11,16 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
+use rustango::admin::Builder;
+use rustango::auth::passwords;
+use rustango::orm::audit;
 use rustango::prelude::*;
 use rustango::sql::{Auto, Pool};
 use rustango::testkit::matrix::{drop_table, fresh_table};
-use rustango::{tri_dialect_test, Model};
+use rustango::{testkit, tri_dialect_test, Model};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{atomic, Arc, Mutex, OnceLock};
 use tower::ServiceExt as _;
 
 #[allow(dead_code)]
@@ -109,6 +115,27 @@ rustango::register_admin_inline!(
     extra = 1,
 );
 
+/// A read-only NOT NULL stamp that only the admin fills.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "aiw_visit", admin(readonly_fields = "seen_at"))]
+pub struct Visit {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "aiw_team", on = "id")]
+    pub team_id: i64,
+    #[rustango(max_length = 32)]
+    pub who: String,
+    pub seen_at: DateTime<Utc>,
+}
+
+rustango::register_admin_inline!(
+    parent = "aiw_team",
+    child = "aiw_visit",
+    fk = "team_id",
+    fields = &["who", "seen_at"],
+    extra = 1,
+);
+
 /// A child tied to a team by a generic foreign key.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "aiw_tag")]
@@ -154,7 +181,7 @@ pub struct Sheet {
     #[rustango(max_length = 16, choices = "draft:Draft, live:Live")]
     pub status: String,
     pub at: DateTime<Utc>,
-    pub meta: Option<serde_json::Value>,
+    pub meta: Option<Value>,
     #[rustango(max_length = 40)]
     pub memo: Option<String>,
     #[rustango(max_length = 16)]
@@ -167,14 +194,14 @@ pub struct Sheet {
     pub updated_at: Auto<DateTime<Utc>>,
 }
 
-static DERIVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static DERIVES: AtomicUsize = AtomicUsize::new(0);
 
 /// `total` from the values written, else from the stored row.
 fn derive_total(
     ctx: rustango::admin::derived_fields::DeriveContext<'_>,
 ) -> rustango::admin::derived_fields::DeriveFuture<'_> {
     use rustango::core::SqlValue;
-    DERIVES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    DERIVES.fetch_add(1, atomic::Ordering::SeqCst);
     let number = |name: &str| match ctx.values.iter().find(|(c, _)| *c == name) {
         Some((_, SqlValue::I64(n))) => *n,
         _ => ctx.before.and_then(|b| b[name].as_i64()).unwrap_or(0),
@@ -190,10 +217,10 @@ rustango::core::inventory::submit! {
 async fn setup(pool: &Pool) {
     fresh_table::<Sheet>(pool).await;
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
-    rustango::testkit::add_missing_columns::<Member>(pool)
+    testkit::add_missing_columns::<Member>(pool)
         .await
         .expect("admin user columns");
     #[cfg(feature = "totp")]
@@ -201,7 +228,9 @@ async fn setup(pool: &Pool) {
         .await
         .expect("totp table");
     drop_table(pool, "aiw_comment").await;
+    drop_table(pool, "aiw_visit").await;
     fresh_table::<Team>(pool).await;
+    fresh_table::<Visit>(pool).await;
     fresh_table::<Tag>(pool).await;
     rustango::orm::contenttypes::ensure_seeded(pool)
         .await
@@ -224,9 +253,7 @@ struct Site {
 impl Site {
     /// The admin without a login: full access, but it hides the user table.
     fn open(pool: &Pool) -> Self {
-        let app = rustango::admin::Builder::new(pool.clone())
-            .admin_prefix("")
-            .build();
+        let app = Builder::new(pool.clone()).admin_prefix("").build();
         let cookie = String::new();
         Self { app, cookie }
     }
@@ -234,11 +261,11 @@ impl Site {
     /// The admin with its login, as a new superuser.
     async fn signed_in(pool: &Pool) -> Self {
         let (name, password) = (unique_name(), secrets::password("superuser"));
-        let hash = rustango::auth::passwords::hash(&password).unwrap();
+        let hash = passwords::hash(&password).unwrap();
         let mut root = member_row(&name, hash, None);
         root.is_superuser = true;
         root.insert(pool).await.expect("superuser");
-        let app = rustango::admin::Builder::new(pool.clone())
+        let app = Builder::new(pool.clone())
             .admin_prefix("")
             .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
                 secrets::key("sessions").to_vec(),
@@ -373,7 +400,7 @@ async fn inline_user_rows_run_the_derived_field_hooks(pool: &Pool) {
     assert!(status.is_redirection(), "{status}: {body}");
     let m = member(pool, team).await.expect("added");
     assert!(
-        rustango::auth::passwords::verify(&first, &m.password_hash).unwrap_or(false),
+        passwords::verify(&first, &m.password_hash).unwrap_or(false),
         "the added row does not hold a hash of the password"
     );
 
@@ -396,7 +423,7 @@ async fn inline_user_rows_run_the_derived_field_hooks(pool: &Pool) {
     assert!(status.is_redirection(), "{status}: {body}");
     let m = member(pool, team).await.expect("edited");
     assert!(
-        rustango::auth::passwords::verify(&second, &m.password_hash).unwrap_or(false),
+        passwords::verify(&second, &m.password_hash).unwrap_or(false),
         "the edited row does not hold a hash of the password"
     );
     assert!(m.sessions_revoked_at.is_none());
@@ -407,7 +434,7 @@ async fn inline_user_rows_run_the_derived_field_hooks(pool: &Pool) {
     assert!(!m.active);
     assert!(m.sessions_revoked_at.is_some(), "the sessions live on");
     assert!(
-        rustango::auth::passwords::verify(&second, &m.password_hash).unwrap_or(false),
+        passwords::verify(&second, &m.password_hash).unwrap_or(false),
         "an empty password box changed the password"
     );
 }
@@ -534,26 +561,23 @@ async fn inline_edit_restamps_auto_now(pool: &Pool) {
 }
 
 /// Refuses `change` on a comment that holds `keep out`, and counts its calls.
-static HOOK_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-fn not_kept_out(_parts: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
-    HOOK_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+static HOOK_CALLS: AtomicUsize = AtomicUsize::new(0);
+fn not_kept_out(_parts: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+    HOOK_CALLS.fetch_add(1, atomic::Ordering::SeqCst);
     row.is_none_or(|r| !r["body"].as_str().unwrap_or("").contains("keep out"))
 }
 rustango::register_object_permission!("aiw_comment", "change", not_kept_out);
 
 /// Signal receivers and the hook counter are process-global.
 fn global_lock() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    static M: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     M.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
 /// Rows sent back as a browser sends them, with CRLF, are untouched: no
 /// write, audit entry, signal or hook call, whatever line breaks are stored.
 async fn untouched_line_breaks_change_no_row(pool: &Pool) {
-    use rustango::orm::audit;
     use rustango::orm::signals::admin as sig;
-    use std::sync::atomic::Ordering;
-    use std::sync::{Arc, Mutex};
     audit::ensure_table(pool).await.expect("audit table");
     let stored = ["\nkeep out\nb", "x\r\ny"];
     let (post_id, ids) = seed_post(pool, "n1\nn2", &stored).await;
@@ -686,10 +710,7 @@ async fn other_edit(pool: &Pool, id: &str, body: &str) {
 /// A row this form did not touch keeps what another user saved meanwhile: no
 /// write, audit entry, signal or hook call, and a row they locked is no 403.
 async fn untouched_inline_row_keeps_another_users_edit(pool: &Pool) {
-    use rustango::orm::audit;
     use rustango::orm::signals::admin as sig;
-    use std::sync::atomic::Ordering;
-    use std::sync::{Arc, Mutex};
     audit::ensure_table(pool).await.expect("audit table");
     let (post_id, ids) = seed_post(pool, "n", &["\na\r\nb", "c"]).await;
     let uri = format!("/aiw_post/{post_id}");
@@ -850,9 +871,7 @@ async fn untouched_generic_inline_row_keeps_another_users_edit(pool: &Pool) {
 
 /// Values an input shows with less than is stored: micros, `{}`, `""`, `#AABBCC`.
 async fn seed_sheet(pool: &Pool) -> (Sheet, String) {
-    rustango::orm::audit::ensure_table(pool)
-        .await
-        .expect("audit table");
+    audit::ensure_table(pool).await.expect("audit table");
     let mut s = Sheet {
         id: Auto::default(),
         title: "old".into(),
@@ -862,7 +881,7 @@ async fn seed_sheet(pool: &Pool) -> (Sheet, String) {
         ready: true,
         status: "draft".into(),
         at: DateTime::from_timestamp_micros(1_700_000_000_123_456).unwrap(),
-        meta: Some(serde_json::json!({})),
+        meta: Some(json!({})),
         memo: Some(String::new()),
         tint: "#AABBCC".into(),
         pin: "1234".into(),
@@ -906,7 +925,7 @@ async fn change_all(pool: &Pool, was: &Sheet) -> Sheet {
     now.ready = false;
     now.status = "live".into();
     now.at = DateTime::from_timestamp_micros(1_600_000_000_654_321).unwrap();
-    now.meta = Some(serde_json::json!({"by": "them"}));
+    now.meta = Some(json!({"by": "them"}));
     now.memo = Some("theirs".into());
     now.tint = "#112233".into();
     now.pin = "9999".into();
@@ -916,8 +935,8 @@ async fn change_all(pool: &Pool, was: &Sheet) -> Sheet {
     sheet(pool, *was.id.get().unwrap()).await
 }
 
-async fn sheet_log(pool: &Pool, id: i64) -> Vec<serde_json::Value> {
-    rustango::orm::audit::fetch_for_entity(pool, "aiw_sheet", &id.to_string())
+async fn sheet_log(pool: &Pool, id: i64) -> Vec<Value> {
+    audit::fetch_for_entity(pool, "aiw_sheet", &id.to_string())
         .await
         .expect("audit")
         .into_iter()
@@ -971,8 +990,6 @@ async fn main_form_writes_only_the_changed_fields(pool: &Pool) {
 /// or hook call. Its inline rows are saved all the same.
 async fn main_form_without_a_change_writes_nothing(pool: &Pool) {
     use rustango::orm::signals::admin as sig;
-    use std::sync::atomic::Ordering;
-    use std::sync::{Arc, Mutex};
     let _guard = global_lock().lock().await;
     let (was, uri) = seed_sheet(pool).await;
     let id = *was.id.get().unwrap();
@@ -1156,9 +1173,22 @@ async fn mark_follows_a_renumbered_row(pool: &Pool) {
     );
 }
 
+/// A new inline row gets its read-only stamp, as on the child's own page.
+async fn a_new_inline_row_gets_its_readonly_stamp(pool: &Pool) {
+    let team = seed_team(pool).await;
+    let uri = format!("/aiw_team/{team}");
+    let form = shown_form(pool, &uri).await.set("aiw_visit-0-who", "ann");
+    let (status, body) = form.post(pool, &uri).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let seen = Visit::objects().fetch(pool).await.expect("visits");
+    assert_eq!(seen.len(), 1);
+    assert!((Utc::now() - seen[0].seen_at).num_minutes().abs() < 5);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        a_new_inline_row_gets_its_readonly_stamp,
         inline_user_rows_run_the_derived_field_hooks,
         bulk_delete_of_users_deletes_their_links,
         inline_edit_restamps_auto_now,

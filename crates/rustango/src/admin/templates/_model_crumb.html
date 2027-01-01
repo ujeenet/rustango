@@ -1,0 +1,3 @@
+{# The list a row's page belongs to. #}
+{% include "_lister_crumb.html" %}
+<li><a href="{{ admin_prefix }}/{{ model.table }}">{{ model.label_plural | default(value=model.name) }}</a></li>

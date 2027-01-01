@@ -9,7 +9,7 @@
 
 use rustango::auth::permissions::auto_create_permissions;
 use rustango::sql::{sqlx, Pool};
-use rustango::Model;
+use rustango::{testkit, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "dp_readonly", permissions, default_permissions = "view")]
@@ -64,7 +64,7 @@ fn schema_carries_default_permissions_when_set() {
 #[tokio::test]
 async fn seeder_emits_only_declared_subset() {
     let pool = fresh_pool().await;
-    rustango::testkit::migrate_framework(&pool).await.unwrap();
+    testkit::migrate_framework(&pool).await.unwrap();
     auto_create_permissions(&pool).await.unwrap();
 
     let sq = pool.as_sqlite().expect("sqlite pool");
@@ -123,7 +123,7 @@ async fn seeder_emits_only_declared_subset() {
 #[tokio::test]
 async fn re_seed_stays_idempotent_with_filtered_set() {
     let pool = fresh_pool().await;
-    rustango::testkit::migrate_framework(&pool).await.unwrap();
+    testkit::migrate_framework(&pool).await.unwrap();
     auto_create_permissions(&pool).await.unwrap();
     auto_create_permissions(&pool).await.unwrap();
 

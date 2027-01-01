@@ -1,7 +1,8 @@
 //! A schema-mode tenant's schema name, checked once when made.
 
-use super::TenancyError;
+use super::{provision, TenancyError};
 use crate::sql::Dialect as _;
+use std::fmt;
 
 /// A schema-mode tenant's schema name, checked when made. The statements
 /// that create or drop a tenant schema take one, so they never see a
@@ -34,7 +35,7 @@ impl SchemaName {
     /// # Errors
     /// [`TenancyError::Validation`] naming the broken rule.
     pub fn parse(name: &str) -> Result<Self, TenancyError> {
-        super::provision::validate_schema_name(name).map_err(TenancyError::Validation)?;
+        provision::validate_schema_name(name).map_err(TenancyError::Validation)?;
         Ok(Self(name.to_owned()))
     }
 
@@ -44,7 +45,7 @@ impl SchemaName {
     /// # Errors
     /// [`TenancyError::Validation`] for an empty, too long or reserved name.
     pub fn existing(name: &str) -> Result<Self, TenancyError> {
-        super::provision::validate_stored_schema_name(name).map_err(TenancyError::Validation)?;
+        provision::validate_stored_schema_name(name).map_err(TenancyError::Validation)?;
         Ok(Self(name.to_owned()))
     }
 
@@ -84,8 +85,8 @@ impl AsRef<str> for SchemaName {
     }
 }
 
-impl std::fmt::Display for SchemaName {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for SchemaName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }

@@ -4,13 +4,17 @@
 //!
 //! Reads `MYSQL_TEST_URL`. Tests skip silently when unset.
 
+use rustango::manage::migrate;
+use std::path::Path;
 use std::sync::OnceLock;
+use tokio::sync::Mutex;
 
 use rustango::sql::Pool;
+use rustango::testkit;
 
-fn serial_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+fn serial_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 async fn make_pool() -> Option<Pool> {
@@ -63,9 +67,9 @@ async fn inspectdb_emits_model_with_auto_pk_max_length_and_fk_on_mysql() {
         return;
     };
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec!["inspectdb".to_owned()],
         &mut buf,
     )
@@ -115,9 +119,9 @@ async fn inspectdb_filters_by_table_flag_on_mysql() {
         return;
     };
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec![
             "inspectdb".to_owned(),
             "--table".to_owned(),
@@ -168,9 +172,9 @@ async fn inspectdb_reads_column_type_and_quotes_defaults_on_mysql() {
     .await
     .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec!["inspectdb".into(), "--table".into(), "insp_coltype".into()],
         &mut buf,
     )
@@ -233,9 +237,9 @@ async fn inspectdb_emits_view_with_marker_and_definition_on_mysql() {
     .unwrap();
 
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec!["inspectdb".to_owned()],
         &mut buf,
     )
@@ -261,4 +265,62 @@ async fn inspectdb_emits_view_with_marker_and_definition_on_mysql() {
     let _ = sqlx::query("DROP VIEW IF EXISTS `published_posts`")
         .execute(&pool_inner)
         .await;
+}
+
+/// `inspectdb --table <table>`'s output.
+async fn inspected(pool: &Pool, table: &str) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    let args = vec!["inspectdb".into(), "--table".into(), table.to_owned()];
+    migrate::run_with_writer(pool, Path::new("./migrations"), args, &mut buf)
+        .await
+        .expect("inspectdb_cmd --table");
+    String::from_utf8(buf).expect("utf8 output")
+}
+
+/// A foreign key names its column when that is not `id`; a hidden key still
+/// numbers itself.
+#[tokio::test]
+async fn inspectdb_names_the_target_column_and_a_hidden_key_on_mysql() {
+    let _serial = serial_lock().lock().await;
+    let Some(pool) = make_pool().await else {
+        return;
+    };
+    let my = pool.as_mysql().expect("mysql pool").clone();
+    let version: String = sqlx::query_scalar("SELECT VERSION()")
+        .fetch_one(&my)
+        .await
+        .unwrap();
+    // MariaDB has no hidden primary key.
+    let hidden = if version.contains("MariaDB") {
+        ""
+    } else {
+        "INVISIBLE"
+    };
+    for sql in [
+        "DROP TABLE IF EXISTS `insp_line`".to_owned(),
+        "DROP TABLE IF EXISTS `insp_order`".to_owned(),
+        format!(
+            "CREATE TABLE `insp_order` (`id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY {hidden}, \
+             `code` VARCHAR(20) NOT NULL UNIQUE)"
+        ),
+        "CREATE TABLE `insp_line` (`id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, \
+         `order_code` VARCHAR(20) NOT NULL, `price` DECIMAL(12, 3) NOT NULL, \
+         FOREIGN KEY (`order_code`) REFERENCES `insp_order`(`code`))"
+            .to_owned(),
+    ] {
+        testkit::sql::query(&sql).execute(&my).await.unwrap();
+    }
+    let line = inspected(&pool, "insp_line").await;
+    let order = inspected(&pool, "insp_order").await;
+    for table in ["insp_line", "insp_order"] {
+        let sql = format!("DROP TABLE `{table}`");
+        testkit::sql::query(&sql).execute(&my).await.unwrap();
+    }
+    for want in [
+        r#"fk = "insp_order", on = "code""#,
+        "max_digits = 12, decimal_places = 3",
+    ] {
+        assert!(line.contains(want), "missing `{want}` in:\n{line}");
+    }
+    assert!(order.contains("pub id: Auto<i64>"), "{order}");
 }

@@ -8,6 +8,7 @@
 //! `TrigramSimilarity` annotation.
 
 use rustango::core::Column as _;
+use rustango::core::SqlValue;
 #[cfg(feature = "mysql")]
 use rustango::sql::MySql;
 #[cfg(feature = "sqlite")]
@@ -79,7 +80,6 @@ fn pg_binds_array_as_single_param() {
     // Single parameter — three elements bundled into one Array value,
     // not three placeholders.
     assert_eq!(stmt.params().len(), 1, "single PG array parameter");
-    use rustango::core::SqlValue;
     let SqlValue::Array(elems) = &stmt.params()[0] else {
         panic!("expected SqlValue::Array, got {:?}", stmt.params()[0]);
     };
@@ -125,7 +125,6 @@ fn sqlite_rejects_array_overlap_with_clean_error() {
 
 #[test]
 fn parser_routes_array_contains_lookup() {
-    use rustango::core::SqlValue;
     let q = Post::objects()
         .filter(
             "title__array_contains",
@@ -146,7 +145,6 @@ fn parser_routes_array_contains_lookup() {
 
 #[test]
 fn parser_routes_array_overlap_lookup() {
-    use rustango::core::SqlValue;
     let q = Post::objects()
         .filter(
             "id__array_overlap",
@@ -164,7 +162,7 @@ fn parser_routes_array_overlap_lookup() {
 
 #[test]
 fn parser_rejects_non_list_value_for_array_lookup() {
-    use rustango::core::{QueryError, SqlValue};
+    use rustango::core::QueryError;
     let r = Post::objects()
         .filter(
             "title__array_contains",
@@ -200,7 +198,6 @@ fn unknown_lookup_error_advertises_array_suffixes() {
 // promotion happens by inspecting the post-parser query:
 #[test]
 fn parser_promotes_list_to_array_so_writer_accepts_it() {
-    use rustango::core::SqlValue;
     let q = Post::objects()
         .filter(
             "title__array_contains",

@@ -1,6 +1,9 @@
 //! Filling a summary table. It needs only the right to change rows, so a job
 //! with a tenant's own login does it.
 
+#[cfg(feature = "console")]
+use crate::DynSpecs;
+use chrono::{DateTime, Utc};
 use std::time::Duration;
 
 use rustango::__dynmodels::{is_stale_table, within, Asks, Stopped};
@@ -40,7 +43,7 @@ pub async fn refresh_summary(name: &str, pool: &Pool) -> Result<DynRefresh, DynM
 #[cfg(feature = "console")]
 pub(crate) async fn refresh_shown(
     name: &str,
-    specs: &crate::DynSpecs,
+    specs: &DynSpecs,
     pool: &Pool,
 ) -> Result<DynRefresh, DynModelError> {
     let shown = Shown::By(Box::new(specs.clone()));
@@ -51,7 +54,7 @@ pub(crate) async fn refresh_shown(
 pub(super) enum Shown {
     All,
     #[cfg(feature = "console")]
-    By(Box<crate::DynSpecs>),
+    By(Box<DynSpecs>),
 }
 
 impl Shown {
@@ -103,7 +106,7 @@ pub(super) async fn refresh_within(
     let noted = DynRefresh::objects()
         .where_(DynRefresh::id.eq(id))
         .update()
-        .set("failed_at", Some(chrono::Utc::now()))
+        .set("failed_at", Some(Utc::now()))
         .set("error", Some(why))
         .execute(pool)
         .await;
@@ -144,7 +147,7 @@ fn summary_of(spec: &DynModelSpec) -> Result<&DynQuerySpec, DynModelError> {
 /// Note the start; returns the id of the note.
 pub(crate) async fn began(summary: i64, pool: &Pool) -> Result<i64, DynModelError> {
     let id = note_of(summary, pool).await?;
-    let now = Some(chrono::Utc::now());
+    let now = Some(Utc::now());
     let mine = DynRefresh::objects().where_(DynRefresh::id.eq(id));
     mine.update().set("started_at", now).execute(pool).await?;
     Ok(id)
@@ -187,7 +190,7 @@ pub(super) async fn forget_note(summary: i64, pool: &Pool) -> Result<(), DynMode
 
 /// Its question is another one: the last answer says nothing any more.
 pub(super) async fn forget_results(summary: i64, pool: &Pool) -> Result<(), DynModelError> {
-    let never = None::<chrono::DateTime<chrono::Utc>>;
+    let never = None::<DateTime<Utc>>;
     let mine = DynRefresh::objects().where_(DynRefresh::summary_id.eq(summary));
     let set = mine
         .update()
@@ -204,7 +207,7 @@ pub(super) async fn forget_results(summary: i64, pool: &Pool) -> Result<(), DynM
 /// the rows in parts sees by it that they became other ones.
 pub(super) struct Filled {
     summaries: Vec<i64>,
-    at: Vec<Option<chrono::DateTime<chrono::Utc>>>,
+    at: Vec<Option<DateTime<Utc>>>,
 }
 
 impl Filled {
@@ -240,7 +243,7 @@ impl Filled {
     async fn read(
         summaries: &[i64],
         pool: &Pool,
-    ) -> Result<Vec<Option<chrono::DateTime<chrono::Utc>>>, DynModelError> {
+    ) -> Result<Vec<Option<DateTime<Utc>>>, DynModelError> {
         let notes = DynRefresh::objects()
             .where_(DynRefresh::summary_id.is_in(summaries.to_vec()))
             .order_by(&[("summary_id", false)]);
@@ -335,9 +338,9 @@ async fn fill_locked(
     let mine = || DynRefresh::objects().where_(DynRefresh::id.eq(note));
     mine()
         .update()
-        .set("finished_at", Some(chrono::Utc::now()))
+        .set("finished_at", Some(Utc::now()))
         .set("row_count", i64::try_from(rows).ok())
-        .set("failed_at", None::<chrono::DateTime<chrono::Utc>>)
+        .set("failed_at", None::<DateTime<Utc>>)
         .set("error", None::<String>)
         .execute(pool)
         .await?;
@@ -417,7 +420,7 @@ impl RefreshSummary {
     /// The job in an app whose options hide columns.
     pub(crate) async fn run_shown(
         &self,
-        specs: &crate::DynSpecs,
+        specs: &DynSpecs,
         ctx: &rustango::jobs::JobCtx,
     ) -> Result<(), rustango::jobs::JobError> {
         use rustango::jobs::Job as _;

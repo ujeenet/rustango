@@ -4,12 +4,13 @@
 //! or for an op with no state inverse.
 
 use std::collections::{BTreeSet, HashMap};
+use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use super::format::{Kind, Op};
 use super::invert::{invert, Allow};
 use super::load::Project;
-use super::replay::{apply, apply_file, Ctx};
+use super::replay::{apply, apply_file, Created, Ctx};
 use super::state::{State, Target};
 use super::LoadError;
 
@@ -23,8 +24,8 @@ pub(crate) struct TipPlanner {
     planned: Mutex<HashMap<BTreeSet<usize>, Arc<State>>>,
 }
 
-impl std::fmt::Debug for TipPlanner {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for TipPlanner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TipPlanner")
             .field("target", &self.target)
             .field("files", &self.order.len())
@@ -159,7 +160,7 @@ fn undo(
         _ => {
             // The inverse of a drop keeps the dropped table's PG names.
             for inv in invert(op, s, Allow { data_loss: true }, at, owner)? {
-                apply(s, &inv, at, &ctx(target), &[])?;
+                apply(s, &inv, at, &ctx(target), &mut Created::default())?;
             }
             Ok(())
         }

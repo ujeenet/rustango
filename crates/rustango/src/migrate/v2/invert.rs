@@ -1,7 +1,7 @@
 //! The inverse of each op (3.8), from the state around it. Rollback
 //! inverts the stored `applied_body`, never the file on disk.
 
-use super::format::{Change, ColumnChanges, Field, InlineFk, Op, TableDef};
+use super::format::{Change, ColumnChanges, Field, InlineFk, Op, Restore, TableDef};
 use super::format::{DataDown, Owner, RustDown};
 use super::state::{State, TableState, Target};
 use super::{Code, LoadError};
@@ -104,7 +104,7 @@ pub(crate) fn undo_nested(
         }
         let at = format!("{at}/state/{i}");
         for inv in invert(n, s, Allow { data_loss: true }, &at, owner)? {
-            super::replay::apply(s, &inv, &at, &ctx, &[])?;
+            super::replay::apply(s, &inv, &at, &ctx, &mut super::replay::Created::default())?;
             out.push(inv);
         }
     }
@@ -133,7 +133,7 @@ pub(crate) fn invert(
         Op::CreateTable { table, .. } => vec![Op::DropTable {
             table: table.name.clone(),
             was: table_after(&table.name)?,
-            restore: super::format::Restore::ShapeOnly,
+            restore: Restore::ShapeOnly,
         }],
         Op::DropTable { was, .. } => {
             if !allow.data_loss {
@@ -170,13 +170,13 @@ pub(crate) fn invert(
                     column: was,
                     fk: None,
                 },
-                restore: super::format::Restore::ShapeOnly,
+                restore: Restore::ShapeOnly,
             }]
         }
         Op::DropColumn {
             table,
             was,
-            restore: super::format::Restore::Archive,
+            restore: Restore::Archive,
             ..
         } => {
             // Re-add nullable, refill from the archive, then NOT NULL again.
@@ -211,12 +211,12 @@ pub(crate) fn invert(
                 ops.push(Op::AlterColumn {
                     table: table.clone(),
                     column: c.column.clone(),
-                    changes: super::format::ColumnChanges {
-                        nullable: Some(super::format::Change {
+                    changes: ColumnChanges {
+                        nullable: Some(Change {
                             from: true,
                             to: false,
                         }),
-                        ..super::format::ColumnChanges::default()
+                        ..ColumnChanges::default()
                     },
                     using: None,
                     using_down: None,
@@ -227,7 +227,8 @@ pub(crate) fn invert(
         }
         Op::DropColumn { table, was, .. } => {
             let c = &was.column;
-            if !allow.data_loss {
+            // A generated column computes its values again.
+            if !allow.data_loss && c.generated_as.is_none() {
                 return Err(blocked(
                     at,
                     format!("drop_column `{table}.{}`: its values are gone; re-adding it empty needs --accept-data-loss", c.column),

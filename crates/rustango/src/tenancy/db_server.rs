@@ -7,14 +7,28 @@
 //! The admin URL is built in memory when a connection is made.
 
 use crate::core::TextEnum as _;
+use crate::core::{Assignment, Filter, Op, SqlValue, UpdateQuery, WhereExpr};
+use crate::sql;
+use crate::sql::server::ServerHost;
+#[cfg(feature = "mysql")]
+use crate::sql::sqlx::mysql::MySqlConnectOptions;
+#[cfg(feature = "postgres")]
+use crate::sql::sqlx::postgres::PgConnectOptions;
+#[cfg(feature = "sqlite")]
+use crate::sql::sqlx::sqlite::SqliteConnectOptions;
+use chrono::{DateTime, Utc};
+use std::fmt;
+use std::path::Path;
 use std::time::Duration;
 
 use crate::core::Column as _;
 use crate::sql::connect_diagnosis::ConnectDiagnosis;
-use crate::sql::{FetcherPool as _, LoginPassword, Pool};
+use crate::sql::{
+    connect_diagnosis, Auto, ExecError, FetcherPool as _, Login, LoginPassword, Pool, UnsavedRow,
+};
 
 use super::server_admin::{PrivilegeReport, ServerAdmin, TenantDbError};
-use super::{SecretsResolver as _, TenantSecrets};
+use super::{SealedSecretsResolver, SecretsResolver as _, TenancyError, TenantSecrets};
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 
 /// How long a saved server's admin login gets to connect.
@@ -35,7 +49,7 @@ pub(crate) const ADMIN_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 #[non_exhaustive]
 pub struct DbServer {
     #[rustango(primary_key)]
-    pub id: crate::sql::Auto<i64>,
+    pub id: Auto<i64>,
     /// `[a-z0-9-]`, unique.
     #[rustango(max_length = 64, unique)]
     #[rustango(
@@ -101,11 +115,11 @@ pub struct DbServer {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     #[rustango(auto_now)]
     #[rustango(help_text = "When the row last changed. Set on every save.")]
     #[rustango(verbose_name = "Updated at")]
-    pub updated_at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Auto<DateTime<Utc>>,
 }
 
 /// A tenant database rustango created on a saved server, so a purge
@@ -122,7 +136,7 @@ pub struct DbServer {
 #[non_exhaustive]
 pub struct TenantDatabase {
     #[rustango(primary_key)]
-    pub id: crate::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 63)]
     #[rustango(
         help_text = "Slug of the tenant this database was created for. Written before the tenant row exists."
@@ -167,11 +181,11 @@ pub struct TenantDatabase {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
 }
 
-impl std::fmt::Debug for DbServer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for DbServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DbServer")
             .field("id", &self.id)
             .field("name", &self.name)
@@ -322,13 +336,13 @@ pub enum DbServerError {
     )]
     SamePlace { place: String, names: Vec<String> },
     #[error(transparent)]
-    Exec(#[from] crate::sql::ExecError),
+    Exec(#[from] ExecError),
     #[error(transparent)]
     Admin(#[from] TenantDbError),
 }
 crate::sql::retry_error!(DbServerError, [Exec, Admin]);
 
-impl From<DbServerError> for super::TenancyError {
+impl From<DbServerError> for TenancyError {
     fn from(e: DbServerError) -> Self {
         match e {
             DbServerError::Exec(e) => Self::Exec(e),
@@ -350,34 +364,26 @@ impl AdminUrl {
     }
 }
 
-impl std::fmt::Debug for AdminUrl {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "AdminUrl({})",
-            crate::sql::connect_diagnosis::redact(&self.0)
-        )
+impl fmt::Debug for AdminUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AdminUrl({})", connect_diagnosis::redact(&self.0))
     }
 }
 
-impl std::fmt::Display for AdminUrl {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&crate::sql::connect_diagnosis::redact(&self.0))
+impl fmt::Display for AdminUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&connect_diagnosis::redact(&self.0))
     }
 }
 
 /// Where tenants on a server connect: host (default `localhost`) and port
 /// (the backend's default); `None` for SQLite.
-fn place_of(
-    backend: BackendKind,
-    host: Option<&str>,
-    port: Option<i32>,
-) -> Option<crate::sql::server::ServerHost> {
+fn place_of(backend: BackendKind, host: Option<&str>, port: Option<i32>) -> Option<ServerHost> {
     if backend == BackendKind::Sqlite {
         return None;
     }
     let port = port.map_or(Some(default_port(backend)), |p| u16::try_from(p).ok())?;
-    crate::sql::server::ServerHost::new(host.unwrap_or("localhost"), port).ok()
+    ServerHost::new(host.unwrap_or("localhost"), port).ok()
 }
 
 fn default_port(backend: BackendKind) -> u16 {
@@ -389,8 +395,27 @@ fn default_port(backend: BackendKind) -> u16 {
 
 impl DbServer {
     /// Where tenants on this server connect; `None` for SQLite.
-    pub(crate) fn server_host(&self) -> Option<crate::sql::server::ServerHost> {
+    pub(crate) fn server_host(&self) -> Option<ServerHost> {
         place_of(self.backend, self.host.as_deref(), self.port)
+    }
+
+    /// The columns a new server was saved with, by name, for its audit row.
+    pub(super) fn set_fields(&self) -> Vec<&'static str> {
+        [
+            ("name", true),
+            ("backend", true),
+            ("host", self.host.is_some()),
+            ("port", self.port.is_some()),
+            ("admin_user", self.admin_user.is_some()),
+            ("admin_password", self.has_password()),
+            ("tls_mode", self.tls_mode.is_some()),
+            ("maintenance_db", self.maintenance_db.is_some()),
+            ("sqlite_dir", self.sqlite_dir.is_some()),
+            ("active", true),
+        ]
+        .into_iter()
+        .filter_map(|(field, set)| set.then_some(field))
+        .collect()
     }
 
     /// Whether an admin password is saved.
@@ -457,7 +482,7 @@ impl DbServer {
         }
         let password = match &self.admin_password {
             Some(sealed) => Some(
-                super::SealedSecretsResolver
+                SealedSecretsResolver
                     .resolve(sealed)
                     .await
                     .map_err(|e| DbServerError::Unseal(e.to_string()))?,
@@ -581,6 +606,16 @@ impl DbServer {
         registry: &Pool,
         secrets: &TenantSecrets,
     ) -> Result<Vec<String>, DbServerError> {
+        self.used_by_with(registry, secrets, None).await
+    }
+
+    /// [`Self::used_by`], where a tenant without a URL uses `template`'s.
+    async fn used_by_with(
+        &self,
+        registry: &Pool,
+        secrets: &TenantSecrets,
+        template: Option<&str>,
+    ) -> Result<Vec<String>, DbServerError> {
         let backend = self.backend;
         let orgs: Vec<Org> = Org::objects()
             .where_(Org::storage_mode.eq(StorageMode::Database))
@@ -589,9 +624,10 @@ impl DbServer {
             .await?;
         let mut out = Vec::new();
         for org in orgs {
-            let verdict = match org.database_url.as_deref() {
-                None => Uses::Unknown("it has no database URL"),
-                Some(stored) => match secrets.resolve(stored).await {
+            let verdict = match super::pools::database_url_ref(&org, template) {
+                Err(_) => Uses::Unknown("the URL template has no `{slug}`"),
+                Ok(None) => Uses::Unknown("it has no database URL"),
+                Ok(Some(stored)) => match secrets.resolve(&stored).await {
                     Ok(url) => self.holds(backend, &url),
                     Err(_) => Uses::Unknown("its database URL does not resolve here"),
                 },
@@ -609,18 +645,13 @@ impl DbServer {
             .where_(TenantDatabase::server_name.eq(self.name.clone()))
             .fetch(registry)
             .await?;
-        let in_progress = chrono::Utc::now()
+        let in_progress = Utc::now()
             - chrono::Duration::from_std(super::provision_store::STALE_RUN_AFTER)
                 .unwrap_or_default();
         for record in created {
-            let live = match record.org_id {
-                Some(id) => Org::objects()
-                    .where_(Org::id.eq(id))
-                    .first(registry)
-                    .await?
-                    .is_some(),
-                None => record.created_at.get().is_some_and(|t| *t > in_progress),
-            };
+            let recent = record.org_id.is_none()
+                && record.created_at.get().is_some_and(|t| *t > in_progress);
+            let live = recent || record.live_org(registry).await?.is_some();
             if live && !out.iter().any(|t| t == &record.org_slug) {
                 out.push(record.org_slug);
             }
@@ -679,6 +710,7 @@ impl DbServer {
 
     /// Whether tenant `url` lives on this server.
     fn holds(&self, backend: BackendKind, url: &str) -> Uses {
+        use crate::sql::server::normalized_host;
         let same_host = |host: &str, port: u16| {
             let ours = self.host.as_deref().map(normalized_host);
             let ours_port = self
@@ -696,25 +728,24 @@ impl DbServer {
         use std::str::FromStr as _;
         match backend {
             #[cfg(feature = "postgres")]
-            BackendKind::Postgres => crate::sql::sqlx::postgres::PgConnectOptions::from_str(url)
-                .map_or(unparsable, |o| {
-                    same_host(&crate::sql::pg_dial_host(&o), o.get_port())
-                }),
+            BackendKind::Postgres => PgConnectOptions::from_str(url).map_or(unparsable, |o| {
+                same_host(&sql::pg_dial_host(&o), o.get_port())
+            }),
             #[cfg(feature = "mysql")]
-            BackendKind::MySql => crate::sql::sqlx::mysql::MySqlConnectOptions::from_str(url)
+            BackendKind::MySql => MySqlConnectOptions::from_str(url)
                 .map_or(unparsable, |o| same_host(o.get_host(), o.get_port())),
             #[cfg(feature = "sqlite")]
             BackendKind::Sqlite => {
                 let Some(dir) = self.sqlite_dir.as_deref() else {
                     return Uses::No;
                 };
-                let Ok(o) = crate::sql::sqlx::sqlite::SqliteConnectOptions::from_str(url) else {
+                let Ok(o) = SqliteConnectOptions::from_str(url) else {
                     return unparsable;
                 };
-                let canon = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+                let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
                 if o.get_filename()
                     .parent()
-                    .is_some_and(|p| canon(p) == canon(std::path::Path::new(dir)))
+                    .is_some_and(|p| canon(p) == canon(Path::new(dir)))
                 {
                     Uses::Yes
                 } else {
@@ -740,39 +771,35 @@ enum Uses {
 }
 
 /// The database and user a tenant URL names, as the backend's driver
-/// reads it. A SQLite database is the file name without `.db`.
+/// reads it: Postgres opens the user's own database when a URL names none.
+/// A SQLite database is the file name without `.db`.
 fn url_database_and_user(backend: BackendKind, url: &str) -> (Option<String>, Option<String>) {
     #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
     use std::str::FromStr as _;
     match backend {
         #[cfg(feature = "postgres")]
-        BackendKind::Postgres => crate::sql::sqlx::postgres::PgConnectOptions::from_str(url)
-            .map_or((None, None), |o| {
-                (
-                    o.get_database().map(str::to_owned),
-                    Some(o.get_username().to_owned()),
-                )
-            }),
+        BackendKind::Postgres => PgConnectOptions::from_str(url).map_or((None, None), |o| {
+            (
+                super::db_identity::url_database(url),
+                Some(o.get_username().to_owned()),
+            )
+        }),
         #[cfg(feature = "mysql")]
-        BackendKind::MySql => {
-            crate::sql::sqlx::mysql::MySqlConnectOptions::from_str(url).map_or((None, None), |o| {
-                (
-                    o.get_database().map(str::to_owned),
-                    Some(o.get_username().to_owned()),
-                )
-            })
-        }
+        BackendKind::MySql => MySqlConnectOptions::from_str(url).map_or((None, None), |o| {
+            (
+                o.get_database().map(str::to_owned),
+                Some(o.get_username().to_owned()),
+            )
+        }),
         #[cfg(feature = "sqlite")]
         BackendKind::Sqlite => {
-            let db = crate::sql::sqlx::sqlite::SqliteConnectOptions::from_str(url)
-                .ok()
-                .and_then(|o| {
-                    o.get_filename()
-                        .file_name()
-                        .and_then(|f| f.to_str())
-                        .and_then(|f| f.strip_suffix(".db"))
-                        .map(str::to_owned)
-                });
+            let db = SqliteConnectOptions::from_str(url).ok().and_then(|o| {
+                o.get_filename()
+                    .file_name()
+                    .and_then(|f| f.to_str())
+                    .and_then(|f| f.strip_suffix(".db"))
+                    .map(str::to_owned)
+            });
             (db, None)
         }
         #[allow(unreachable_patterns)]
@@ -792,7 +819,7 @@ impl TenantDatabase {
         database_name: impl Into<String>,
     ) -> Self {
         Self {
-            id: crate::sql::Auto::Unset,
+            id: Auto::Unset,
             org_slug: org_slug.into(),
             org_id: None,
             server_name: server_name.into(),
@@ -800,7 +827,7 @@ impl TenantDatabase {
             login_name: None,
             created: false,
             made_by_app: false,
-            created_at: crate::sql::Auto::Unset,
+            created_at: Auto::Unset,
         }
     }
 
@@ -809,23 +836,20 @@ impl TenantDatabase {
     ///
     /// # Errors
     /// [`TenancyError::Validation`] for a stored name no login may have.
-    pub(crate) fn login(&self) -> Result<Option<crate::sql::Login>, super::TenancyError> {
+    pub(crate) fn login(&self) -> Result<Option<Login>, TenancyError> {
         self.login_name
             .clone()
             .map(crate::sql::LoginName::new)
             .transpose()
-            .map(|n| n.map(crate::sql::Login::new))
-            .map_err(|e| super::TenancyError::Validation(e.to_string()))
+            .map(|n| n.map(Login::new))
+            .map_err(|e| TenancyError::Validation(e.to_string()))
     }
 
     /// The databases an app's setup hook made for `org`.
     ///
     /// # Errors
     /// A registry read failure.
-    pub(crate) async fn app_databases(
-        registry: &Pool,
-        org: &Org,
-    ) -> Result<Vec<Self>, crate::sql::ExecError> {
+    pub(crate) async fn app_databases(registry: &Pool, org: &Org) -> Result<Vec<Self>, ExecError> {
         let Some(id) = org.id.get().copied() else {
             return Ok(Vec::new());
         };
@@ -843,7 +867,7 @@ impl TenantDatabase {
     ///
     /// # Errors
     /// A registry read failure.
-    pub async fn of_org(registry: &Pool, org: &Org) -> Result<Option<Self>, crate::sql::ExecError> {
+    pub async fn of_org(registry: &Pool, org: &Org) -> Result<Option<Self>, ExecError> {
         match Self::own_of(registry, org).await {
             // A migrate opens the tenants before it adds the column.
             Err(e) if e.is_missing_column() => {
@@ -853,7 +877,7 @@ impl TenantDatabase {
         }
     }
 
-    async fn own_of(registry: &Pool, org: &Org) -> Result<Option<Self>, crate::sql::ExecError> {
+    async fn own_of(registry: &Pool, org: &Org) -> Result<Option<Self>, ExecError> {
         let own = || Self::objects().where_(Self::made_by_app.eq(false));
         if let Some(id) = org.id.get().copied() {
             let linked = own()
@@ -876,26 +900,13 @@ impl TenantDatabase {
     ///
     /// # Errors
     /// A registry read failure.
-    pub(crate) async fn live_org(
-        &self,
-        registry: &Pool,
-    ) -> Result<Option<Org>, crate::sql::ExecError> {
+    pub(crate) async fn live_org(&self, registry: &Pool) -> Result<Option<Org>, ExecError> {
         let row = match self.org_id {
             Some(id) => Org::objects().where_(Org::id.eq(id)),
             None => Org::objects().where_(Org::slug.eq(self.org_slug.clone())),
         };
         row.first(registry).await
     }
-}
-
-/// `[::1]` → `::1`, `DB.Example.` → `db.example`.
-fn normalized_host(h: &str) -> String {
-    let h = h.trim();
-    let h = h
-        .strip_prefix('[')
-        .and_then(|x| x.strip_suffix(']'))
-        .unwrap_or(h);
-    h.strip_suffix('.').unwrap_or(h).to_ascii_lowercase()
 }
 
 /// Every saved server, by name.
@@ -917,19 +928,16 @@ pub async fn list(registry: &Pool) -> Result<Vec<DbServer>, DbServerError> {
 #[allow(dead_code)] // reached through `LoginAdmin::for_tenant`, which the pools call next
 pub(crate) async fn for_place(
     registry: &Pool,
-    place: &crate::sql::server::ServerHost,
+    place: &ServerHost,
 ) -> Result<Option<DbServer>, DbServerError> {
     only_at(list(registry).await?, place)
 }
 
 /// The one active server at `place`; two would give a login two admins.
-fn only_at(
-    servers: Vec<DbServer>,
-    place: &crate::sql::server::ServerHost,
-) -> Result<Option<DbServer>, DbServerError> {
+fn only_at(servers: Vec<DbServer>, place: &ServerHost) -> Result<Option<DbServer>, DbServerError> {
     let mut at: Vec<DbServer> = servers
         .into_iter()
-        .filter(|s| s.active && s.server_host().as_ref() == Some(place))
+        .filter(|s| s.active && s.server_host().is_some_and(|h| h.same_server(place)))
         .collect();
     if at.len() > 1 {
         return Err(DbServerError::SamePlace {
@@ -970,7 +978,7 @@ pub async fn add(
     }
     check_password(&spec, password.is_some())?;
     let mut row = DbServer {
-        id: crate::sql::Auto::Unset,
+        id: Auto::Unset,
         name: spec.name.clone(),
         backend: spec.backend,
         host: None,
@@ -981,8 +989,8 @@ pub async fn add(
         maintenance_db: None,
         sqlite_dir: None,
         active: spec.active,
-        created_at: crate::sql::Auto::Unset,
-        updated_at: crate::sql::Auto::Unset,
+        created_at: Auto::Unset,
+        updated_at: Auto::Unset,
     };
     row.apply(&spec);
     if DbServer::objects()
@@ -1017,7 +1025,7 @@ pub async fn update(
     name: &str,
     spec: &DbServerSpec,
     password: PasswordChange,
-    seen: Option<chrono::DateTime<chrono::Utc>>,
+    seen: Option<DateTime<Utc>>,
 ) -> Result<(DbServer, Vec<&'static str>), DbServerError> {
     let mut row = get(registry, name).await?;
     let read_at = row.updated_at.get().copied();
@@ -1075,11 +1083,11 @@ pub async fn update(
 async fn write_if_unchanged(
     registry: &Pool,
     row: &mut DbServer,
-    read_at: Option<chrono::DateTime<chrono::Utc>>,
+    read_at: Option<DateTime<Utc>>,
 ) -> Result<(), DbServerError> {
-    use crate::core::{Assignment, Filter, Model as _, Op, SqlValue, UpdateQuery, WhereExpr};
+    use crate::core::Model as _;
     use chrono::SubsecRound as _;
-    let now = chrono::Utc::now().trunc_subsecs(6);
+    let now = Utc::now().trunc_subsecs(6);
     let set = |column: &'static str, value: SqlValue| Assignment {
         column,
         value: value.into(),
@@ -1118,10 +1126,10 @@ async fn write_if_unchanged(
         where_clause: WhereExpr::and_predicates(filters),
         table_lock_wait: None,
     };
-    if crate::sql::update_pool(&query, registry).await? == 0 {
+    if sql::update_pool(&query, registry).await? == 0 {
         return Err(DbServerError::Stale(row.name.clone()));
     }
-    row.updated_at = crate::sql::Auto::Set(now);
+    row.updated_at = Auto::Set(now);
     Ok(())
 }
 
@@ -1134,8 +1142,18 @@ pub async fn remove(
     name: &str,
     secrets: &TenantSecrets,
 ) -> Result<(), DbServerError> {
+    remove_with(registry, name, secrets, None).await
+}
+
+/// [`remove`], where a tenant without a URL uses `template`'s.
+pub(super) async fn remove_with(
+    registry: &Pool,
+    name: &str,
+    secrets: &TenantSecrets,
+    template: Option<&str>,
+) -> Result<(), DbServerError> {
     let row = get(registry, name).await?;
-    let tenants = row.used_by(registry, secrets).await?;
+    let tenants = row.used_by_with(registry, secrets, template).await?;
     if !tenants.is_empty() {
         return Err(DbServerError::InUse {
             name: row.name,
@@ -1158,12 +1176,12 @@ pub(crate) enum Resealed {
 /// Re-seal `row`'s password with the current key (opening it with the
 /// current or previous one), only over the value read.
 pub(crate) async fn reseal_password(registry: &Pool, row: &DbServer, apply: bool) -> Resealed {
-    use crate::core::{Assignment, Filter, Model as _, Op, SqlValue, UpdateQuery, WhereExpr};
+    use crate::core::Model as _;
     use chrono::SubsecRound as _;
     let Some(old) = row.admin_password.as_deref() else {
         return Resealed::Skipped;
     };
-    let plain = match super::SealedSecretsResolver.resolve(old).await {
+    let plain = match SealedSecretsResolver.resolve(old).await {
         Ok(p) => p,
         Err(e) => return Resealed::Failed(format!("cannot open: {e}")),
     };
@@ -1190,7 +1208,7 @@ pub(crate) async fn reseal_password(registry: &Pool, row: &DbServer, apply: bool
             },
             Assignment {
                 column: "updated_at",
-                value: SqlValue::DateTime(chrono::Utc::now().trunc_subsecs(6)).into(),
+                value: SqlValue::DateTime(Utc::now().trunc_subsecs(6)).into(),
             },
         ],
         where_clause: WhereExpr::and_predicates(vec![
@@ -1207,7 +1225,7 @@ pub(crate) async fn reseal_password(registry: &Pool, row: &DbServer, apply: bool
         ]),
         table_lock_wait: None,
     };
-    match crate::sql::update_pool(&query, registry).await {
+    match sql::update_pool(&query, registry).await {
         Ok(0) => Resealed::Skipped,
         Ok(_) => Resealed::Done,
         Err(e) => Resealed::Failed(e.to_string()),
@@ -1284,7 +1302,7 @@ fn validate(
             return bad("a maintenance database is for Postgres only");
         }
         let dir_ok = sqlite_dir.as_deref().is_some_and(|d| {
-            let p = std::path::Path::new(d);
+            let p = Path::new(d);
             !d.contains('\0')
                 && p.is_absolute()
                 && !p.components().any(|c| c == std::path::Component::ParentDir)
@@ -1342,8 +1360,8 @@ fn validate(
     })
 }
 
-impl From<crate::sql::UnsavedRow> for DbServerError {
-    fn from(e: crate::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for DbServerError {
+    fn from(e: UnsavedRow) -> Self {
         Self::Exec(e.into())
     }
 }
@@ -1351,11 +1369,27 @@ impl From<crate::sql::UnsavedRow> for DbServerError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::aead;
+    #[cfg(feature = "sqlite")]
+    use crate::testkit::secrets;
+
+    /// PostgreSQL connects to the user's own database when the URL names none.
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn a_url_without_a_database_uses_the_one_of_its_user() {
+        let of = |url| url_database_and_user(BackendKind::Postgres, url);
+        let acme = || Some("acme".to_owned());
+        assert_eq!(of("postgres://acme:pw@db:5432"), (acme(), acme()));
+        assert_eq!(
+            of("postgres://acme:pw@db:5432/shop"),
+            (Some("shop".to_owned()), acme())
+        );
+    }
 
     /// A tenant URL finds its server's admin by host and port.
     #[test]
     fn a_server_is_found_by_its_place() {
-        let at = |h: &str, p: u16| crate::sql::server::ServerHost::new(h, p).unwrap();
+        let at = |h: &str, p: u16| ServerHost::new(h, p).unwrap();
         assert_eq!(
             pg("DB.internal").server_host(),
             Some(at("db.internal", 6543))
@@ -1376,7 +1410,7 @@ mod tests {
     /// Two saved servers at one place: no guess at which is the admin.
     #[test]
     fn two_servers_at_one_place_are_refused() {
-        let at = crate::sql::server::ServerHost::new("db.internal", 6543).unwrap();
+        let at = ServerHost::new("db.internal", 6543).unwrap();
         let mut other = pg("db.internal");
         other.name = "spare".into();
         assert_eq!(
@@ -1392,11 +1426,18 @@ mod tests {
             .unwrap()
             .is_some());
         assert!(only_at(vec![pg("elsewhere")], &at).unwrap().is_none());
+        // A URL keeps the brackets and the trailing dot; the saved row has neither.
+        #[cfg(feature = "postgres")]
+        for (saved, host) in [("::1", "[::1]"), ("db.internal", "DB.internal.")] {
+            let url = format!("postgres://u:p@{host}:6543/t");
+            let at = ServerHost::of_url(&url).unwrap();
+            assert!(only_at(vec![pg(saved)], &at).unwrap().is_some(), "{host}");
+        }
     }
 
     fn pg(host: &str) -> DbServer {
         DbServer {
-            id: crate::sql::Auto::Unset,
+            id: Auto::Unset,
             name: "main".into(),
             backend: BackendKind::Postgres,
             host: Some(host.into()),
@@ -1407,14 +1448,14 @@ mod tests {
             maintenance_db: Some("defaultdb".into()),
             sqlite_dir: None,
             active: true,
-            created_at: crate::sql::Auto::Unset,
-            updated_at: crate::sql::Auto::Unset,
+            created_at: Auto::Unset,
+            updated_at: Auto::Unset,
         }
     }
 
     #[tokio::test]
     async fn the_admin_url_opens_the_password_and_masks_it() {
-        crate::crypto::aead::set_test_key();
+        aead::set_test_key();
         let mut s = pg("db.internal");
         s.admin_password = Some(sealed(&LoginPassword::new("p@ss/w0rd").unwrap()).unwrap());
         let url = s.admin_url().await.unwrap().unwrap();
@@ -1436,7 +1477,7 @@ mod tests {
     #[tokio::test]
     async fn a_reseal_never_overwrites_a_newer_password() {
         use crate::sql::UpdaterPool as _;
-        crate::crypto::aead::set_test_key();
+        aead::set_test_key();
         let dir = tempfile::tempdir().unwrap();
         let pool = Pool::connect(&format!(
             "sqlite://{}?mode=rwc",
@@ -1446,16 +1487,12 @@ mod tests {
         .unwrap();
         crate::testkit::migrate_framework(&pool).await.unwrap();
         let mut row = pg("db.internal");
-        row.admin_password = Some(
-            sealed(&LoginPassword::new(crate::testkit::secrets::password("first")).unwrap())
-                .unwrap(),
-        );
+        row.admin_password =
+            Some(sealed(&LoginPassword::new(secrets::password("first")).unwrap()).unwrap());
         row.insert(&pool).await.unwrap();
         let stale = row.clone();
         let id = row.id.get().copied().unwrap();
-        let newer =
-            sealed(&LoginPassword::new(crate::testkit::secrets::password("second")).unwrap())
-                .unwrap();
+        let newer = sealed(&LoginPassword::new(secrets::password("second")).unwrap()).unwrap();
         DbServer::objects()
             .where_(DbServer::id.eq(id))
             .update()
@@ -1529,7 +1566,7 @@ mod tests {
         let mut s = pg("db.internal");
         s.port = None;
         let record = TenantDatabase {
-            id: crate::sql::Auto::Unset,
+            id: Auto::Unset,
             org_slug: "acme".into(),
             org_id: Some(1),
             server_name: "main".into(),
@@ -1537,7 +1574,7 @@ mod tests {
             login_name: Some("acme".into()),
             created: true,
             made_by_app: false,
-            created_at: crate::sql::Auto::Unset,
+            created_at: Auto::Unset,
         };
         assert_eq!(
             s.names_record("postgres://acme:pw@db.internal/acme", &record),

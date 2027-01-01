@@ -125,44 +125,81 @@ pub use nested::Nested;
 pub(crate) use write_hooks::HookCaller;
 pub use write_hooks::{HookError, OnMissing, WriteCtx, WriteHooks};
 
+#[cfg(feature = "openapi")]
+use crate::api::openapi::Schema;
+#[cfg(feature = "serializer")]
+use crate::api::serializer::{ModelSerializer, PrefetchBatch, PrefetchRun, SerializerContext};
+use crate::auth::object_permissions::cascade::Cascaded;
+#[cfg(feature = "tenancy")]
+use crate::auth::Principal;
+use crate::auth::{access, object_permissions};
+use crate::cache::CacheError;
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::{Org, TenantSlug};
+use crate::middleware::rate_limit;
+use crate::orm::audit;
+use crate::orm::audit::TxUpdate;
+use crate::query::list_params;
+use crate::query::list_params::InListTooLong;
+use crate::sql::m2m::LinkField;
+#[cfg(feature = "serializer")]
+use crate::sql::DecodeModel;
+#[cfg(feature = "tenancy")]
+use crate::tenancy::extractors::TenantRejection;
+#[cfg(feature = "tenancy")]
+use crate::tenancy::org_host::{AdminClaims, ClaimError};
+#[cfg(feature = "tenancy")]
+use crate::tenancy::{middleware, org_host};
+use crate::{cache, query, sql};
+use chrono::{NaiveDate, Utc};
 use hooked::AppCode;
 use links::LinkWrite;
 use serializers::{Bridged, Guarded, RenderPlan, RenderPlans, Serializers, Shape};
+#[cfg(feature = "serializer")]
+use std::any;
+use std::mem;
 
 use write_hooks::{Event, Failed};
 
-use crate::auth::access::Need;
+use crate::auth::access::{Caller, Gate, Need, RequestPerms};
 use crate::fk_target::{self, narrow, FkTarget};
 use crate::http::api_errors::ApiError;
 use crate::middleware::rate_limit::Bucket;
 
+use crate::auth::object_permissions::{cascade, Hooks};
+use axum::http::request::Parts;
+use std::any::Any;
 use std::collections::HashMap;
 use std::future::Future;
 #[cfg(feature = "serializer")]
 use std::marker::PhantomData;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, Once};
+use std::time::{Duration, Instant};
 
-use axum::body::Body;
-use axum::extract::{Query, State};
+use axum::body::{Body, Bytes};
+use axum::extract::{FromRequestParts, NestedPath, Query, Request, State};
 use axum::http::{header, StatusCode};
-use axum::response::IntoResponse as _;
+use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::routing::get;
-use axum::Router;
+use axum::{body, Router};
 use serde_json::{json, Value};
 
+use crate::core::clock::ceil_secs;
+#[cfg(any(feature = "serializer", feature = "tenancy"))]
+use crate::core::Model;
 use crate::core::{
-    Assignment, CountQuery, FieldType, Filter, InsertQuery, ModelSchema, Op, SearchClause,
-    SelectQuery, SqlValue, UpdateQuery, WhereExpr,
+    table_policy, Assignment, CountQuery, FieldSchema, FieldType, Filter, InsertQuery, JsonAs,
+    LockMode, ModelSchema, Op, OrderItem, ScalarFn, SearchClause, SelectQuery, SqlValue,
+    UpdateQuery, WhereExpr, WriteKind,
 };
 use crate::forms::body::{read_member, BodyMap, BodyValue};
 use crate::forms::{
     absent_takes_default, collect_insert_values_with, parse_form_value, parse_pk_string, Encoding,
-    FormError, RawMembers,
+    FormError, FormErrors, RawMembers,
 };
-use crate::sql::Pool;
+use crate::sql::{AfterCommit, CellDecode, ExecError, InsertReturningPool, Pool, PoolTx, WriteTx};
 
 // ------------------------------------------------------------------ Permissions config
 
@@ -431,20 +468,18 @@ impl PaginationStyle {
 /// three backends, then maps each model through `S::from_model` and
 /// `to_value`.
 /// Outer `Err`: the row did not decode. Inner `Err`: the body is invalid.
-type PatchCheck = Result<Result<(), crate::forms::FormErrors>, crate::sql::ExecError>;
+type PatchCheck = Result<Result<(), FormErrors>, ExecError>;
 
 /// The stored row as a PATCH check wants it, read by the bridge that takes it back.
 #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
-struct StoredModel(Box<dyn std::any::Any + Send>);
+struct StoredModel(Box<dyn Any + Send>);
 
 /// The row a write locked, as the hooks judge it and as its serializer checks it.
-type StoredRow<'a> = Pin<
-    Box<
-        dyn Future<Output = Result<Option<(Value, StoredModel)>, crate::sql::ExecError>>
-            + Send
-            + 'a,
-    >,
->;
+type StoredRow<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<(Value, StoredModel)>, ExecError>> + Send + 'a>>;
+
+/// The model an INSERT writes and the encoding of its body.
+type Create = (&'static ModelSchema, Encoding);
 
 trait SerializerBridge: Send + Sync {
     /// Fetch every row matching `q`, its `related` rows loaded, and render
@@ -454,15 +489,15 @@ trait SerializerBridge: Send + Sync {
         acq: &'a mut AcquiredConn,
         q: &'a SelectQuery,
         related: &'a Related,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<Value>, crate::sql::ExecError>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Value>, ExecError>> + Send + 'a>>;
 
     /// One written row, rendered as [`Self::render_rows`] does with nothing
     /// `related` to load; `None` when the write returned no row.
     fn render_written(
         &self,
-        row: &crate::sql::InsertReturningPool,
+        row: &InsertReturningPool,
         related: &Related,
-    ) -> Option<Result<Value, crate::sql::ExecError>>;
+    ) -> Option<Result<Value, ExecError>>;
 
     /// Whether rendering reads the caller's codenames.
     #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
@@ -476,7 +511,7 @@ trait SerializerBridge: Send + Sync {
     fn prefetch_table(
         &self,
         relation: &str,
-        children: Option<&(dyn std::any::Any + Send + Sync)>,
+        children: Option<&(dyn Any + Send + Sync)>,
     ) -> Option<Result<&'static str, String>>;
 
     /// The FK fields a render reads; `None` when it may read any.
@@ -494,19 +529,16 @@ trait SerializerBridge: Send + Sync {
 
     /// The shape it renders.
     #[cfg(feature = "openapi")]
-    fn shape(&self) -> Option<crate::api::openapi::Schema>;
+    fn shape(&self) -> Option<Schema>;
 
     /// Validate a JSON request body: parse the writable fields, then
     /// call the serializer's `validate()` hook. `Err` carries
-    /// per-field errors for a 400 response.
-    fn validate_body(&self, body: &Value) -> Result<(), crate::forms::FormErrors>;
+    /// per-field errors for a 400 response. `create` is set on an INSERT,
+    /// which leaves an omitted defaulted field to its column.
+    fn validate_body(&self, body: &Value, create: Option<Create>) -> Result<(), FormErrors>;
 
     /// The row `q` locks in `tx`, for the hooks and for [`Self::validate_patch`].
-    fn read_stored<'a>(
-        &'a self,
-        tx: &'a mut crate::sql::PoolTx<'static>,
-        q: &'a SelectQuery,
-    ) -> StoredRow<'a>;
+    fn read_stored<'a>(&'a self, tx: &'a mut PoolTx<'static>, q: &'a SelectQuery) -> StoredRow<'a>;
 
     /// PATCH: validate `body` over the row [`Self::read_stored`] gave.
     fn validate_patch(&self, stored: StoredModel, body: &Value) -> PatchCheck;
@@ -518,12 +550,8 @@ trait SerializerBridge: Send + Sync {
     /// The plain checks passed, so a body that does not parse skips it.
     fn check_in_tx<'a>(
         &'a self,
-        tx: &'a mut crate::sql::PoolTx<'static>,
-        on: (
-            &'a axum::http::request::Parts,
-            HookCaller,
-            Option<&'a SqlValue>,
-        ),
+        tx: &'a mut PoolTx<'static>,
+        on: (&'a Parts, HookCaller, Option<&'a SqlValue>),
         body: &'a Value,
         stored: Option<&'a SelectQuery>,
     ) -> Pin<Box<dyn Future<Output = Result<(), HookError>> + Send + 'a>>;
@@ -540,7 +568,7 @@ trait SerializerBridge: Send + Sync {
     fn writable_field_names(&self) -> &'static [&'static str];
 
     /// The `many(writable)` fields.
-    fn link_fields(&self) -> &'static [crate::sql::m2m::LinkField];
+    fn link_fields(&self) -> &'static [LinkField];
 
     /// `(JSON key, codename)` of each writable `requires_perm` field.
     fn write_perms(&self) -> &'static [(&'static str, &'static str)];
@@ -562,8 +590,8 @@ trait SerializerBridge: Send + Sync {
 struct Bridge<S>(PhantomData<S>);
 
 #[cfg(feature = "serializer")]
-impl<S: crate::api::serializer::ModelSerializer> Bridge<S> {
-    fn value_of(s: &S, m: &S::Model, ctx: &crate::api::serializer::SerializerContext) -> Value {
+impl<S: ModelSerializer> Bridge<S> {
+    fn value_of(s: &S, m: &S::Model, ctx: &SerializerContext) -> Value {
         let mut v = s.to_value_in(ctx);
         S::null_unloaded(m, &mut v);
         v
@@ -573,8 +601,8 @@ impl<S: crate::api::serializer::ModelSerializer> Bridge<S> {
 #[cfg(feature = "serializer")]
 fn bridge<S>() -> Bridged
 where
-    S: crate::api::serializer::ModelSerializer + Send + Sync + 'static,
-    S::Model: crate::sql::DecodeModel,
+    S: ModelSerializer + Send + Sync + 'static,
+    S::Model: DecodeModel,
 {
     Arc::new(Bridge::<S>(PhantomData))
 }
@@ -582,16 +610,15 @@ where
 #[cfg(feature = "serializer")]
 impl<S> SerializerBridge for Bridge<S>
 where
-    S: crate::api::serializer::ModelSerializer + Send + Sync + 'static,
-    S::Model: crate::sql::DecodeModel,
+    S: ModelSerializer + Send + Sync + 'static,
+    S::Model: DecodeModel,
 {
     fn render_rows<'a>(
         &'a self,
         acq: &'a mut AcquiredConn,
         q: &'a SelectQuery,
         related: &'a Related,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<Value>, crate::sql::ExecError>> + Send + 'a>> {
-        use crate::api::serializer::{PrefetchBatch, PrefetchRun};
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Value>, ExecError>> + Send + 'a>> {
         Box::pin(async move {
             let q = related.load(q);
             let models = acq.select_rows_typed::<S::Model>(&q).await?;
@@ -639,9 +666,9 @@ where
 
     fn render_written(
         &self,
-        row: &crate::sql::InsertReturningPool,
+        row: &InsertReturningPool,
         related: &Related,
-    ) -> Option<Result<Value, crate::sql::ExecError>> {
+    ) -> Option<Result<Value, ExecError>> {
         let ctx = &related.ctx;
         let model = row.model::<S::Model>()?;
         Some(model.map(|m| Self::value_of(&S::from_model_in(&m, ctx), &m, ctx)))
@@ -658,9 +685,8 @@ where
     fn prefetch_table(
         &self,
         relation: &str,
-        children: Option<&(dyn std::any::Any + Send + Sync)>,
+        children: Option<&(dyn Any + Send + Sync)>,
     ) -> Option<Result<&'static str, String>> {
-        use crate::api::serializer::{PrefetchBatch, PrefetchRun};
         Some(
             match S::prefetch_many(relation, PrefetchBatch::check(children))? {
                 PrefetchRun::Checked(r) => r,
@@ -678,7 +704,7 @@ where
     }
 
     fn hidden_unless(&self) -> Vec<(String, Vec<&'static str>)> {
-        let model = std::any::type_name::<S::Model>();
+        let model = any::type_name::<S::Model>();
         self.guarded(true)
             .into_iter()
             .filter(|((m, _), needs)| *m == model && !needs.is_empty())
@@ -687,29 +713,35 @@ where
     }
 
     fn type_name(&self) -> &'static str {
-        std::any::type_name::<S>()
+        any::type_name::<S>()
     }
 
     #[cfg(feature = "openapi")]
-    fn shape(&self) -> Option<crate::api::openapi::Schema> {
+    fn shape(&self) -> Option<Schema> {
         S::shape()
     }
 
-    fn validate_body(&self, body: &Value) -> Result<(), crate::forms::FormErrors> {
+    fn validate_body(&self, body: &Value, create: Option<Create>) -> Result<(), FormErrors> {
         // Parse the writable fields, surfacing per-field type errors,
         // then run the serializer's validation hook.
         let s = S::from_writable_json(body)?;
-        s.validate()
+        let Some((model, encoding)) = create else {
+            return s.validate();
+        };
+        let to_the_column = |key: &str| {
+            let mut fields = S::writable_fields().iter().zip(S::writable_source_fields());
+            let field = fields.find(|(name, _)| **name == key);
+            field
+                .and_then(|(_, source)| model.field(source))
+                .is_some_and(|f| absent_takes_default(f, encoding))
+        };
+        s.validate_sent(&|key| body.get(key).is_some() || !to_the_column(key))
     }
 
-    fn read_stored<'a>(
-        &'a self,
-        tx: &'a mut crate::sql::PoolTx<'static>,
-        q: &'a SelectQuery,
-    ) -> StoredRow<'a> {
+    fn read_stored<'a>(&'a self, tx: &'a mut PoolTx<'static>, q: &'a SelectQuery) -> StoredRow<'a> {
         Box::pin(async move {
             let fields: Vec<_> = q.model.scalar_fields().collect();
-            let row = crate::sql::select_one_row_both_tx::<S::Model>(tx, q, &fields).await?;
+            let row = sql::select_one_row_both_tx::<S::Model>(tx, q, &fields).await?;
             Ok(row.map(|(json, model)| (json, StoredModel(Box::new(model)))))
         })
     }
@@ -717,7 +749,7 @@ where
     fn validate_patch(&self, stored: StoredModel, body: &Value) -> PatchCheck {
         let model = stored
             .0
-            .downcast::<Result<S::Model, crate::sql::ExecError>>()
+            .downcast::<Result<S::Model, ExecError>>()
             .unwrap_or_else(|_| unreachable!("a stored row of another serializer"));
         Ok(S::validate_patch(&(*model)?, body))
     }
@@ -728,12 +760,8 @@ where
 
     fn check_in_tx<'a>(
         &'a self,
-        tx: &'a mut crate::sql::PoolTx<'static>,
-        (parts, caller, key): (
-            &'a axum::http::request::Parts,
-            HookCaller,
-            Option<&'a SqlValue>,
-        ),
+        tx: &'a mut PoolTx<'static>,
+        (parts, caller, key): (&'a Parts, HookCaller, Option<&'a SqlValue>),
         body: &'a Value,
         stored: Option<&'a SelectQuery>,
     ) -> Pin<Box<dyn Future<Output = Result<(), HookError>> + Send + 'a>> {
@@ -741,7 +769,7 @@ where
             let row = match stored {
                 None => S::from_writable_json(body)?,
                 Some(q) => {
-                    let found = crate::sql::select_rows_tx_with_related::<S::Model>(q, tx).await?;
+                    let found = sql::select_rows_tx_with_related::<S::Model>(q, tx).await?;
                     let Some(model) = found.first() else {
                         return Ok(());
                     };
@@ -766,7 +794,7 @@ where
         S::writable_fields()
     }
 
-    fn link_fields(&self) -> &'static [crate::sql::m2m::LinkField] {
+    fn link_fields(&self) -> &'static [LinkField] {
         S::link_fields()
     }
 
@@ -840,7 +868,7 @@ pub trait ViewSetFilter: Send + Sync + 'static {
     /// [`Parts`]: axum::http::request::Parts
     fn filter_with(
         &self,
-        _parts: &axum::http::request::Parts,
+        _parts: &Parts,
         params: &HashMap<String, String>,
         schema: &'static ModelSchema,
     ) -> Vec<WhereExpr> {
@@ -851,11 +879,7 @@ pub trait ViewSetFilter: Send + Sync + 'static {
     ///
     /// A scope only narrows reads; without a pin a client could write a
     /// row outside it, e.g. into another user's account. Default: none.
-    fn write_pins(
-        &self,
-        _parts: &axum::http::request::Parts,
-        _schema: &'static ModelSchema,
-    ) -> Vec<WritePin> {
+    fn write_pins(&self, _parts: &Parts, _schema: &'static ModelSchema) -> Vec<WritePin> {
         Vec::new()
     }
 
@@ -1001,8 +1025,8 @@ impl OwnedBy {
         }
     }
 
-    fn ownership(&self, parts: &axum::http::request::Parts) -> Ownership {
-        let Some(principal) = crate::auth::Principal::from_parts(parts) else {
+    fn ownership(&self, parts: &Parts) -> Ownership {
+        let Some(principal) = Principal::from_parts(parts) else {
             return Ownership::Nobody;
         };
         if self.superuser_sees_all && principal.is_superuser() {
@@ -1040,7 +1064,7 @@ impl ViewSetFilter for OwnedBy {
 
     fn filter_with(
         &self,
-        parts: &axum::http::request::Parts,
+        parts: &Parts,
         _params: &HashMap<String, String>,
         schema: &'static ModelSchema,
     ) -> Vec<WhereExpr> {
@@ -1066,11 +1090,7 @@ impl ViewSetFilter for OwnedBy {
         })]
     }
 
-    fn write_pins(
-        &self,
-        parts: &axum::http::request::Parts,
-        _schema: &'static ModelSchema,
-    ) -> Vec<WritePin> {
+    fn write_pins(&self, parts: &Parts, _schema: &'static ModelSchema) -> Vec<WritePin> {
         // Same decision as `filter_with`: no owner means no write.
         match self.ownership(parts) {
             Ownership::All => Vec::new(),
@@ -1180,11 +1200,11 @@ pub struct ViewSet {
     pagination: PaginationStyle,
     /// Each contributes extra `WHERE` predicates, ANDed with the
     /// built-in filters.
-    filter_backends: Vec<std::sync::Arc<dyn ViewSetFilter>>,
+    filter_backends: Vec<Arc<dyn ViewSetFilter>>,
     /// Query keys on a filter field that a backend reads: not a lookup typo.
     backend_params: Vec<String>,
     /// Typed JSON key paths a query key may filter on, matched on the full path.
-    filter_json_paths: Vec<(String, crate::core::JsonAs)>,
+    filter_json_paths: Vec<(String, JsonAs)>,
     /// Per-action request throttles. Default: unthrottled.
     throttle: ViewSetThrottle,
     /// Read bodies and render rows instead of the default field-level
@@ -1219,11 +1239,11 @@ pub struct ViewSet {
     /// Most rows one bulk create may carry. See [`ViewSet::max_bulk_create`].
     max_bulk_create: usize,
     /// The object-permission hooks it runs. See [`ViewSet::skip_object_permissions`].
-    hooks: crate::auth::object_permissions::Hooks,
+    hooks: Hooks,
     /// Rows a list's "view" hook scan reads. See [`ViewSet::view_hook_scan_cap`].
     view_hook_scan_cap: usize,
     /// Per FK field, the rows a write may point it at. See [`ViewSet::related_filter`].
-    related_filters: Vec<(String, std::sync::Arc<dyn ViewSetFilter>)>,
+    related_filters: Vec<(String, Arc<dyn ViewSetFilter>)>,
     /// The write bodies it reads. See [`ViewSet::accept_forms`].
     bodies: Bodies,
     /// Refuse write bodies with unknown or read-only keys. See [`ViewSet::strict_bodies`].
@@ -1256,7 +1276,7 @@ pub(crate) struct RuntimePin {
 struct Prefetch {
     relation: String,
     /// The child `QuerySet<C>` from [`ViewSet::prefetch_related_filtered`].
-    children: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    children: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 /// What one request's serializer render loads, scoped to what the caller
@@ -1273,7 +1293,7 @@ struct Related {
     #[cfg(feature = "serializer")]
     links: Vec<links::LinkRead>,
     #[cfg(feature = "serializer")]
-    ctx: crate::api::serializer::SerializerContext,
+    ctx: SerializerContext,
 }
 
 impl Related {
@@ -1338,7 +1358,7 @@ impl ViewSet {
     /// their own flows may write those.
     #[must_use]
     pub fn for_model(schema: &'static ModelSchema, fields: &[&str]) -> Self {
-        crate::core::table_policy::assert_generic(schema, "ViewSet::for_model");
+        table_policy::assert_generic(schema, "ViewSet::for_model");
         let vs = Self {
             schema,
             fields: fields.iter().map(|&s| s.to_owned()).collect(),
@@ -1359,7 +1379,7 @@ impl ViewSet {
             throttle: ViewSetThrottle::default(),
             serializers: Serializers::default(),
             max_page_size: 100,
-            page_size_param: crate::query::list_params::PAGE_SIZE_KEY.to_owned(),
+            page_size_param: list_params::PAGE_SIZE_KEY.to_owned(),
             envelope: None,
             unpaged: None,
             hooked: write_hooks::Hooked::default(),
@@ -1371,8 +1391,8 @@ impl ViewSet {
             count: true,
             pk_param: "pk".to_owned(),
             max_bulk_create: 1000,
-            hooks: crate::auth::object_permissions::Hooks::All,
-            view_hook_scan_cap: crate::query::list_params::DEFAULT_VIEW_HOOK_SCAN_CAP,
+            hooks: Hooks::All,
+            view_hook_scan_cap: list_params::DEFAULT_VIEW_HOOK_SCAN_CAP,
             related_filters: Vec::new(),
             bodies: Bodies::Json,
             strict_bodies: false,
@@ -1409,8 +1429,8 @@ impl ViewSet {
     #[must_use]
     pub fn serializer<S>(mut self) -> Self
     where
-        S: crate::api::serializer::ModelSerializer + Send + Sync + 'static,
-        S::Model: crate::sql::DecodeModel,
+        S: ModelSerializer + Send + Sync + 'static,
+        S::Model: DecodeModel,
     {
         self.serializers.all = Some(bridge::<S>());
         self
@@ -1427,7 +1447,7 @@ impl ViewSet {
     #[must_use]
     pub fn select_related(mut self, paths: &[&str]) -> Self {
         let names: Vec<String> = paths.iter().map(|&p| p.to_owned()).collect();
-        let joins = crate::query::lower_select_related(self.schema, &names)
+        let joins = query::lower_select_related(self.schema, &names)
             .unwrap_or_else(|e| panic!("ViewSet `{}`: {e}", self.schema.table));
         for join in joins {
             if !self.related_joins.iter().any(|j| j.alias == join.alias) {
@@ -1467,18 +1487,14 @@ impl ViewSet {
         children: crate::query::QuerySet<C>,
     ) -> Self
     where
-        C: crate::core::Model + Send + Sync + 'static,
+        C: Model + Send + Sync + 'static,
     {
         self.push_prefetch(relation, Some(Arc::new(children)));
         self
     }
 
     #[cfg(feature = "serializer")]
-    fn push_prefetch(
-        &mut self,
-        relation: &str,
-        children: Option<Arc<dyn std::any::Any + Send + Sync>>,
-    ) {
+    fn push_prefetch(&mut self, relation: &str, children: Option<Arc<dyn Any + Send + Sync>>) {
         self.prefetch.retain(|p| p.relation != relation);
         self.prefetch.push(Prefetch {
             relation: relation.to_owned(),
@@ -1603,7 +1619,7 @@ impl ViewSet {
     /// [`ViewSetFilter`]).
     #[must_use]
     pub fn filter_backend(mut self, backend: impl ViewSetFilter) -> Self {
-        self.filter_backends.push(std::sync::Arc::new(backend));
+        self.filter_backends.push(Arc::new(backend));
         self
     }
 
@@ -1643,11 +1659,9 @@ impl ViewSet {
     /// `[A-Za-z0-9_]` or looks like a lookup, or the type is not
     /// `String`, `Number` or `Bool`.
     #[must_use]
-    pub fn filter_json_paths(mut self, paths: &[(&str, crate::core::JsonAs)]) -> Self {
+    pub fn filter_json_paths(mut self, paths: &[(&str, JsonAs)]) -> Self {
         for (path, as_) in paths {
-            if let Err(e) =
-                crate::query::list_params::check_json_filter_path(self.schema, path, *as_)
-            {
+            if let Err(e) = list_params::check_json_filter_path(self.schema, path, *as_) {
                 panic!("ViewSet filter_json_paths: {e}");
             }
             self.filter_json_paths.push(((*path).to_owned(), *as_));
@@ -1776,7 +1790,7 @@ impl ViewSet {
     fn assert_page_size_param_is_free(&self) {
         let name = self.page_size_param.as_str();
         // `page_size` itself was always reserved, also over a column of that name.
-        let taken = name != crate::query::list_params::PAGE_SIZE_KEY
+        let taken = name != list_params::PAGE_SIZE_KEY
             && (self.filter_fields.iter().any(|f| f == name)
                 || self.backend_params.iter().any(|k| k == name)
                 || self.filter_json_paths.iter().any(|(k, _)| k == name));
@@ -1806,7 +1820,7 @@ impl ViewSet {
 
     /// The `400` for an `offset` past [`Self::max_offset`], if it is.
     fn offset_refused(&self, offset: i64) -> Option<Response> {
-        crate::query::list_params::check_offset(offset, self.max_offset)
+        list_params::check_offset(offset, self.max_offset)
             .err()
             .map(|e| json_error(StatusCode::BAD_REQUEST, &e.to_string()))
     }
@@ -1824,7 +1838,7 @@ impl ViewSet {
     /// itself. The framework's own hooks still run.
     #[must_use]
     pub fn skip_object_permissions(mut self) -> Self {
-        self.hooks = crate::auth::object_permissions::Hooks::FrameworkOnly;
+        self.hooks = Hooks::FrameworkOnly;
         self
     }
 
@@ -1833,7 +1847,7 @@ impl ViewSet {
     /// or offset list is a `400`; a queryset scope or cursor pagination scales.
     #[must_use]
     pub fn view_hook_scan_cap(mut self, rows: usize) -> Self {
-        self.view_hook_scan_cap = rows.clamp(1, crate::query::list_params::MAX_VIEW_HOOK_SCAN_CAP);
+        self.view_hook_scan_cap = rows.clamp(1, list_params::MAX_VIEW_HOOK_SCAN_CAP);
         self
     }
 
@@ -1846,7 +1860,7 @@ impl ViewSet {
             self.assert_known_names("related_filter", [field], false);
         }
         self.related_filters
-            .push((field.to_owned(), std::sync::Arc::new(backend)));
+            .push((field.to_owned(), Arc::new(backend)));
         self
     }
 
@@ -1876,7 +1890,7 @@ impl ViewSet {
     /// Use [`Self::permissions`] for custom codenames or non-CRUD
     /// actions. Needs the `tenancy` feature, where `has_perm` lives.
     #[cfg(feature = "tenancy")]
-    pub fn permissions_for_model<T: crate::core::Model>(mut self) -> Self {
+    pub fn permissions_for_model<T: Model>(mut self) -> Self {
         let cn = |action: &str| crate::auth::permissions::codename_for::<T>(action);
         self.perms = ViewSetPerms {
             list: vec![cn("view")],
@@ -1982,8 +1996,7 @@ impl ViewSet {
 
     /// Each mounted action's rule. Reads without codenames are public; a
     /// write without them is undecided unless acknowledged.
-    fn action_gates(&self) -> Vec<(&'static str, crate::auth::access::Gate)> {
-        use crate::auth::access::Gate;
+    fn action_gates(&self) -> Vec<(&'static str, Gate)> {
         let p = &self.perms;
         let gate = |need: Need<'_>, write: bool| {
             if !need.is_empty() {
@@ -2043,7 +2056,7 @@ impl ViewSet {
     /// # Panics
     /// If a write action has no codenames and neither [`Self::read_only`]
     /// nor [`Self::allow_anonymous`] is set; [`Self::tenant_router`] too.
-    pub fn router(self, prefix: &str, pool: impl Into<crate::sql::Pool>) -> Router {
+    pub fn router(self, prefix: &str, pool: impl Into<Pool>) -> Router {
         let pool = pool.into();
         #[cfg(feature = "_dynmodels")]
         if let Some(pin) = &self.pinned {
@@ -2081,7 +2094,7 @@ impl ViewSet {
         );
         let gates = self.action_gates();
         let routes: Vec<_> = gates.iter().map(|(a, g)| (*a, g)).collect();
-        crate::auth::access::decided("DynRouter", self.schema.table, &routes, fix)?;
+        access::decided("DynRouter", self.schema.table, &routes, fix)?;
         Ok(Self::router_with_source(
             self,
             prefix,
@@ -2091,11 +2104,11 @@ impl ViewSet {
     }
 
     /// Strict cells for a runtime model.
-    fn cells(&self) -> crate::sql::CellDecode {
+    fn cells(&self) -> CellDecode {
         if self.is_runtime() {
-            return crate::sql::CellDecode::STRICT;
+            return CellDecode::STRICT;
         }
-        crate::sql::CellDecode::LENIENT
+        CellDecode::LENIENT
     }
 
     /// Whether it serves a runtime model.
@@ -2171,20 +2184,15 @@ impl ViewSet {
         self.assert_page_size_param_is_free();
         let gates = self.action_gates();
         let extra = self.action_route_gates();
-        let routes: Vec<(&str, &crate::auth::access::Gate)> = gates
+        let routes: Vec<(&str, &Gate)> = gates
             .iter()
             .map(|(a, g)| (*a, g))
             .chain(extra.iter().map(|(a, g)| (a.as_str(), g)))
             .collect();
-        crate::auth::access::require_decided(
-            "ViewSet",
-            self.schema.table,
-            &routes,
-            OPEN_WRITES_FIX,
-        );
+        access::require_decided("ViewSet", self.schema.table, &routes, OPEN_WRITES_FIX);
         let prefix = prefix.trim_end_matches('/').to_owned();
         if self.throttles() {
-            crate::cache::note_on_shared(crate::cache::SecurityStore::RateLimit);
+            cache::note_on_shared(crate::cache::SecurityStore::RateLimit);
         }
         let budget = match &pool_source {
             #[cfg(feature = "_dynmodels")]
@@ -2243,11 +2251,11 @@ impl ViewSet {
         #[cfg(feature = "_dynmodels")]
         if let Some(RuntimePin { schema, rules, .. }) = self.pinned {
             return router.layer(axum::middleware::from_fn(
-                move |req: axum::extract::Request, next: axum::middleware::Next| {
+                move |req: Request, next: axum::middleware::Next| {
                     let (schema, rules) = (schema.clone(), rules.clone());
                     async move {
                         let run = crate::sql::schema_alias::in_tenant_schema(schema, next.run(req));
-                        let (mut resp, stale) = crate::sql::watch_stale(rules, run).await;
+                        let (mut resp, stale) = sql::watch_stale(rules, run).await;
                         if stale {
                             resp.extensions_mut().insert(StaleSchema);
                         }
@@ -2266,7 +2274,7 @@ impl ViewSet {
 #[derive(Clone)]
 enum PoolSource {
     /// A static pool, from `router(prefix, pool)`.
-    StaticPool(crate::sql::Pool),
+    StaticPool(Pool),
     /// Each handler resolves a connection through the
     /// [`crate::tenancy::extractors::Tenant`] extractor at request time. A
     /// pool cannot be baked in because schema-mode tenants need a
@@ -2288,11 +2296,11 @@ pub(crate) struct StaleSchema;
 #[cfg(feature = "_dynmodels")]
 #[derive(Clone)]
 pub(crate) struct PinnedRequest {
-    pub(crate) pool: crate::sql::Pool,
+    pub(crate) pool: Pool,
     /// Link columns whose target the caller may not view.
     pub(crate) closed_links: Vec<String>,
     #[cfg(feature = "tenancy")]
-    pub(crate) org: Option<Arc<crate::core::tenant::Org>>,
+    pub(crate) org: Option<Arc<Org>>,
 }
 
 #[derive(Clone)]
@@ -2321,15 +2329,10 @@ enum Budget {
 }
 
 impl Budget {
-    fn name(
-        &self,
-        nested: Option<&axum::extract::NestedPath>,
-        table: &str,
-        action: &str,
-    ) -> String {
+    fn name(&self, nested: Option<&NestedPath>, table: &str, action: &str) -> String {
         match self {
             Self::Mount(prefix) => {
-                let nested = nested.map_or("", axum::extract::NestedPath::as_str);
+                let nested = nested.map_or("", NestedPath::as_str);
                 format!("{nested}{prefix}:{table}:{action}")
             }
             // No path starts with `dyn`: each has a leading slash.
@@ -2349,7 +2352,7 @@ struct ThrottleWindow {
     /// The rule's `max`, so eviction compares spend across actions.
     max: u32,
     start: Instant,
-    window: std::time::Duration,
+    window: Duration,
 }
 
 impl ThrottleWindow {
@@ -2398,7 +2401,7 @@ impl ThrottleStore {
             count: 0,
             max: rule.max,
             start: now,
-            window: std::time::Duration::from_secs(rule.window_secs),
+            window: Duration::from_secs(rule.window_secs),
         };
         let w = windows.entry(key).or_insert(fresh);
         if w.ended(now) {
@@ -2407,7 +2410,7 @@ impl ThrottleStore {
         let count = w.count.saturating_add(cost);
         if count > rule.max {
             let left = w.window.saturating_sub(now.duration_since(w.start));
-            return Err(left.as_secs().max(1));
+            return Err(ceil_secs(left).max(1));
         }
         w.count = count;
         Ok(())
@@ -2441,7 +2444,7 @@ enum Scope {
     /// A static pool: no tenant.
     Static,
     #[cfg(feature = "tenancy")]
-    Tenant(std::sync::Arc<crate::core::tenant::Org>),
+    Tenant(Arc<Org>),
     /// No tenant matched: throttled by client, then a `404`.
     #[cfg(feature = "tenancy")]
     Unknown,
@@ -2453,7 +2456,7 @@ impl Scope {
         match self {
             Self::Static => Bucket::Shared(key),
             #[cfg(feature = "tenancy")]
-            Self::Tenant(org) => match crate::core::tenant::TenantSlug::of(org) {
+            Self::Tenant(org) => match TenantSlug::of(org) {
                 Some(t) => Bucket::Tenant(t, key),
                 None => Bucket::Shared(format!("{}|{key}", org.slug)),
             },
@@ -2475,24 +2478,24 @@ struct AcquiredConn {
     pool: Pool,
     scope: Scope,
     /// Strict for a runtime model: a bad cell is a 500, not a `null`.
-    cells: crate::sql::CellDecode,
+    cells: CellDecode,
 }
 
 impl AcquiredConn {
     async fn select_rows_as_json(
         &mut self,
         q: &SelectQuery,
-        fields: &[&'static crate::core::FieldSchema],
-    ) -> Result<Vec<Value>, crate::sql::ExecError> {
-        crate::sql::select_rows_as_json_with(&self.pool, q, fields, self.cells)
+        fields: &[&'static FieldSchema],
+    ) -> Result<Vec<Value>, ExecError> {
+        sql::select_rows_as_json_with(&self.pool, q, fields, self.cells)
             .await
-            .inspect_err(crate::sql::note_stale)
+            .inspect_err(sql::note_stale)
     }
 
-    async fn count_rows(&mut self, q: &CountQuery) -> Result<i64, crate::sql::ExecError> {
-        crate::sql::count_rows_pool(q, &self.pool)
+    async fn count_rows(&mut self, q: &CountQuery) -> Result<i64, ExecError> {
+        sql::count_rows_pool(q, &self.pool)
             .await
-            .inspect_err(crate::sql::note_stale)
+            .inspect_err(sql::note_stale)
     }
 
     /// The total of a list whose `(offset, limit, rows)` page was read: by
@@ -2503,8 +2506,8 @@ impl AcquiredConn {
         q: &CountQuery,
         (offset, limit, rows): (i64, i64, usize),
         hooked: bool,
-    ) -> Result<i64, crate::sql::ExecError> {
-        let shown = crate::query::list_params::total_of_last_page(offset, limit, rows);
+    ) -> Result<i64, ExecError> {
+        let shown = list_params::total_of_last_page(offset, limit, rows);
         match shown.filter(|_| !hooked) {
             Some(total) => Ok(total),
             None => self.count_rows(q).await,
@@ -2514,8 +2517,8 @@ impl AcquiredConn {
     async fn select_one_as_json(
         &mut self,
         q: &SelectQuery,
-        fields: &[&'static crate::core::FieldSchema],
-    ) -> Result<Option<Value>, crate::sql::ExecError> {
+        fields: &[&'static FieldSchema],
+    ) -> Result<Option<Value>, ExecError> {
         let mut rows = self.select_rows_as_json(q, fields).await?;
         Ok(rows.pop())
     }
@@ -2527,14 +2530,11 @@ impl AcquiredConn {
     /// [`Self::select_rows_as_json`]. Goes through the same pool, so
     /// it inherits the same tenant scoping.
     #[cfg(feature = "serializer")]
-    async fn select_rows_typed<T>(
-        &mut self,
-        q: &SelectQuery,
-    ) -> Result<Vec<T>, crate::sql::ExecError>
+    async fn select_rows_typed<T>(&mut self, q: &SelectQuery) -> Result<Vec<T>, ExecError>
     where
-        T: crate::sql::DecodeModel,
+        T: DecodeModel,
     {
-        crate::sql::select_rows_scoped_related::<T>(q, &self.pool).await
+        sql::select_rows_scoped_related::<T>(q, &self.pool).await
     }
 
     /// Insert a row and return its primary key and the columns `q` returns;
@@ -2542,20 +2542,20 @@ impl AcquiredConn {
     async fn insert_returning(
         &mut self,
         q: &InsertQuery,
-        pk_field: &crate::core::FieldSchema,
-    ) -> Result<(SqlValue, crate::sql::InsertReturningPool), crate::sql::ExecError> {
-        crate::orm::audit::insert_returning(&self.pool, q, pk_field).await
+        pk_field: &FieldSchema,
+    ) -> Result<(SqlValue, InsertReturningPool), ExecError> {
+        audit::insert_returning(&self.pool, q, pk_field).await
     }
 }
 
 impl AcquiredConn {
-    async fn update(&mut self, q: &UpdateQuery) -> Result<u64, crate::sql::ExecError> {
-        crate::orm::audit::update(&self.pool, q).await
+    async fn update(&mut self, q: &UpdateQuery) -> Result<u64, ExecError> {
+        audit::update(&self.pool, q).await
     }
 }
 
 impl ViewSet {
-    fn effective_fields(&self) -> Vec<&'static crate::core::FieldSchema> {
+    fn effective_fields(&self) -> Vec<&'static FieldSchema> {
         self.fields
             .iter()
             .filter_map(|n| self.schema.field(n))
@@ -2564,7 +2564,7 @@ impl ViewSet {
 
     /// The fields a list shows: the field list, narrowed to what its
     /// serializer renders when one is set.
-    fn rendered_fields(&self) -> Vec<&'static crate::core::FieldSchema> {
+    fn rendered_fields(&self) -> Vec<&'static FieldSchema> {
         let mut fields = self.effective_fields();
         if let Some(bridge) = self.serializers.list() {
             let readable = bridge.readable_model_fields();
@@ -2607,7 +2607,7 @@ impl ViewSet {
             names.extend(bridge.writable_model_fields());
             names.extend(bridge.readable_model_fields());
         }
-        crate::core::table_policy::assert_no_credentials(self.schema, "ViewSet", names);
+        table_policy::assert_no_credentials(self.schema, "ViewSet", names);
     }
 
     /// A serializer must render the cursor column and the primary key.
@@ -2654,7 +2654,7 @@ impl ViewSet {
 
     /// The fields a request body may set, before per-request pins.
     /// [`WriteSet`] and the OpenAPI request schemas both read this.
-    fn body_fields(&self, kind: crate::core::WriteKind) -> Vec<&'static crate::core::FieldSchema> {
+    fn body_fields(&self, kind: WriteKind) -> Vec<&'static FieldSchema> {
         let exposed = self.effective_fields();
         let serializer = self
             .serializers
@@ -2674,7 +2674,7 @@ impl ViewSet {
     /// The JSON key a client sends for `model_field`: its serializer
     /// name when a `source` rename gave it one.
     #[cfg(feature = "openapi")]
-    fn body_key(&self, model_field: &'static str, kind: crate::core::WriteKind) -> &'static str {
+    fn body_key(&self, model_field: &'static str, kind: WriteKind) -> &'static str {
         self.serializers
             .write(kind)
             .and_then(|b| {
@@ -2689,7 +2689,7 @@ impl ViewSet {
 }
 
 impl ViewSetState {
-    fn effective_fields(&self) -> Vec<&'static crate::core::FieldSchema> {
+    fn effective_fields(&self) -> Vec<&'static FieldSchema> {
         self.vs.effective_fields()
     }
 
@@ -2699,7 +2699,7 @@ impl ViewSetState {
     // Only the `tenancy`-gated `PoolSource::Tenant` arm reads `parts`,
     // so an admin-only build sees an unused parameter.
     #[cfg_attr(not(feature = "tenancy"), allow(unused_variables))]
-    async fn resolve(&self, parts: &axum::http::request::Parts) -> Result<Scope, Response> {
+    async fn resolve(&self, parts: &Parts) -> Result<Scope, Response> {
         match &self.pool_source {
             PoolSource::StaticPool(_) => Ok(Scope::Static),
             #[cfg(feature = "_dynmodels")]
@@ -2713,26 +2713,19 @@ impl ViewSetState {
                 )),
             },
             #[cfg(feature = "tenancy")]
-            PoolSource::Tenant => {
-                use crate::tenancy::extractors::TenantRejection;
-                match crate::tenancy::middleware::request_org(parts, &parts.extensions).await {
-                    Some(Ok(Some(org))) => Ok(Scope::Tenant(org)),
-                    Some(Ok(None)) => Ok(Scope::Unknown),
-                    Some(Err(e)) => Err(TenantRejection::from(e).into_response()),
-                    None => Err(TenantRejection::MissingContext.into_response()),
-                }
-            }
+            PoolSource::Tenant => match middleware::request_org(parts, &parts.extensions).await {
+                Some(Ok(Some(org))) => Ok(Scope::Tenant(org)),
+                Some(Ok(None)) => Ok(Scope::Unknown),
+                Some(Err(e)) => Err(TenantRejection::from(e).into_response()),
+                None => Err(TenantRejection::MissingContext.into_response()),
+            },
         }
     }
 
     /// The pool handle for a resolved `scope`. A cheap clone in
     /// static-pool mode; the tenant's scoped pool in tenant mode.
     #[cfg_attr(not(feature = "tenancy"), allow(unused_variables))]
-    async fn connect(
-        &self,
-        scope: Scope,
-        parts: &axum::http::request::Parts,
-    ) -> Result<AcquiredConn, Response> {
+    async fn connect(&self, scope: Scope, parts: &Parts) -> Result<AcquiredConn, Response> {
         let pool = match (&self.pool_source, &scope) {
             (PoolSource::StaticPool(pool), _) => pool.clone(),
             #[cfg(feature = "_dynmodels")]
@@ -2750,11 +2743,10 @@ impl ViewSetState {
             }
             #[cfg(feature = "tenancy")]
             (PoolSource::Tenant, scope) => {
-                use crate::tenancy::extractors::TenantRejection;
                 let Scope::Tenant(org) = scope else {
                     return Err(TenantRejection::NotFound.into_response());
                 };
-                match crate::tenancy::middleware::request_pool(&parts.extensions, org).await {
+                match middleware::request_pool(&parts.extensions, org).await {
                     Some(Ok(pool)) => pool,
                     Some(Err(e)) => return Err(TenantRejection::from(e).into_response()),
                     None => return Err(TenantRejection::MissingContext.into_response()),
@@ -2771,7 +2763,7 @@ impl ViewSetState {
     async fn check_perm(
         &self,
         need: Need<'_>,
-        parts: &axum::http::request::Parts,
+        parts: &Parts,
         conn: &mut AcquiredConn,
     ) -> PermOutcome {
         // Empty is public: a read, or a write mount let through as anonymous.
@@ -2780,9 +2772,8 @@ impl ViewSetState {
         }
         match Self::caller(parts, conn) {
             Ok(caller) => {
-                let perms = crate::auth::access::RequestPerms::of(&parts.extensions);
-                crate::auth::access::check_codenames(need, caller.as_ref(), &conn.pool, &perms)
-                    .await
+                let perms = RequestPerms::of(&parts.extensions);
+                access::check_codenames(need, caller.as_ref(), &conn.pool, &perms).await
             }
             Err(refused) => refused,
         }
@@ -2794,10 +2785,7 @@ impl ViewSetState {
     async fn related(
         &self,
         shape: Shape,
-        (parts, params): (
-            &axum::http::request::Parts,
-            Option<&HashMap<String, String>>,
-        ),
+        (parts, params): (&Parts, Option<&HashMap<String, String>>),
         conn: &mut AcquiredConn,
     ) -> Related {
         #[cfg(not(feature = "serializer"))]
@@ -2814,10 +2802,7 @@ impl ViewSetState {
     async fn serializer_related(
         &self,
         shape: Shape,
-        (parts, params): (
-            &axum::http::request::Parts,
-            Option<&HashMap<String, String>>,
-        ),
+        (parts, params): (&Parts, Option<&HashMap<String, String>>),
         conn: &mut AcquiredConn,
     ) -> Related {
         let plan = self.plans.of(shape);
@@ -2842,7 +2827,7 @@ impl ViewSetState {
                 None => ctx.with_request(parts),
             }
         } else {
-            crate::api::serializer::SerializerContext::anonymous()
+            SerializerContext::anonymous()
         };
         let links = plan
             .links
@@ -2860,18 +2845,13 @@ impl ViewSetState {
     /// The signed-in caller and the codenames they hold here; anonymous
     /// when none. A failed read holds nothing, so `requires_perm` fields hide.
     #[cfg(feature = "serializer")]
-    async fn serializer_context(
-        &self,
-        parts: &axum::http::request::Parts,
-        conn: &AcquiredConn,
-    ) -> crate::api::serializer::SerializerContext {
-        use crate::api::serializer::SerializerContext;
+    async fn serializer_context(&self, parts: &Parts, conn: &AcquiredConn) -> SerializerContext {
         let Ok(Some(caller)) = Self::caller(parts, conn) else {
             return SerializerContext::anonymous();
         };
         #[cfg(feature = "tenancy")]
         {
-            let perms = crate::auth::access::RequestPerms::of(&parts.extensions);
+            let perms = RequestPerms::of(&parts.extensions);
             match perms
                 .get(
                     crate::auth::grants::Holder::TenantUser(caller.id),
@@ -2903,12 +2883,7 @@ impl ViewSetState {
 
     /// The serializer fields this caller may not write: their
     /// `requires_perm` codename is not held.
-    async fn perm_locked(
-        &self,
-        kind: crate::core::WriteKind,
-        parts: &axum::http::request::Parts,
-        conn: &AcquiredConn,
-    ) -> PermLocked {
+    async fn perm_locked(&self, kind: WriteKind, parts: &Parts, conn: &AcquiredConn) -> PermLocked {
         let Some(bridge) = self.vs.serializers.write(kind) else {
             return PermLocked::default();
         };
@@ -2947,14 +2922,11 @@ impl ViewSetState {
     }
 
     /// The signed-in caller codenames are read for, on this connection's scope.
-    fn caller(
-        parts: &axum::http::request::Parts,
-        conn: &AcquiredConn,
-    ) -> Result<Option<crate::auth::access::Caller>, PermOutcome> {
+    fn caller(parts: &Parts, conn: &AcquiredConn) -> Result<Option<Caller>, PermOutcome> {
         match &conn.scope {
-            Scope::Static => crate::auth::access::Caller::on_fixed(parts),
+            Scope::Static => Caller::on_fixed(parts),
             #[cfg(feature = "tenancy")]
-            Scope::Tenant(org) => crate::auth::access::Caller::on_tenant(parts, org),
+            Scope::Tenant(org) => Caller::on_tenant(parts, org),
             #[cfg(feature = "tenancy")]
             Scope::Unknown => Err(PermOutcome::Forbidden),
         }
@@ -2962,23 +2934,20 @@ impl ViewSetState {
 
     /// Run `delete`, which for a runtime model also follows the links of its
     /// table: they are in the database only.
-    async fn with_links(
-        &self,
-        pool: &crate::sql::Pool,
-        delete: impl std::future::Future<Output = Response>,
-    ) -> Response {
+    async fn with_links(&self, pool: &Pool, delete: impl Future<Output = Response>) -> Response {
         #[cfg(feature = "_dynmodels")]
         if let Some(pin) = &self.vs.pinned {
             if self.vs.schema.soft_delete_column.is_none() {
-                return match pin.links.links(pool).await {
-                    Ok(links) => links.scope(delete).await,
-                    Err(e) => crate::http::api_errors::ApiError::logged(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "viewset::destroy::links",
-                        &e,
-                    )
-                    .into_response(),
+                use crate::__dynmodels::LinksError;
+                const AT: &str = "viewset::destroy::links";
+                let e = match pin.links.links_or_why(pool).await {
+                    Ok(links) => return links.scope(delete).await,
+                    Err(LinksError::Database(e)) => ApiError::fault(AT, &e),
+                    Err(LinksError::Logged(e)) => {
+                        ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, AT, &e)
+                    }
                 };
+                return e.into_response();
             }
         }
         let _ = pool;
@@ -2989,30 +2958,18 @@ impl ViewSetState {
     /// caller lacks; none when destroy names no codenames.
     async fn cascade_denied(
         &self,
-        parts: &axum::http::request::Parts,
+        parts: &Parts,
         conn: &AcquiredConn,
-    ) -> Result<
-        Vec<(
-            &'static str,
-            crate::auth::object_permissions::cascade::Cascaded,
-        )>,
-        PermOutcome,
-    > {
+    ) -> Result<Vec<(&'static str, Cascaded)>, PermOutcome> {
         if self.vs.perms.destroy_need().is_empty() {
             return Ok(Vec::new());
         }
         let caller = Self::caller(parts, conn)?;
-        let perms = crate::auth::access::RequestPerms::of(&parts.extensions);
-        crate::auth::access::lacking_cascade_perms(
-            self.vs.schema,
-            caller.as_ref(),
-            &conn.pool,
-            &perms,
-        )
-        .await
+        let perms = RequestPerms::of(&parts.extensions);
+        access::lacking_cascade_perms(self.vs.schema, caller.as_ref(), &conn.pool, &perms).await
     }
 
-    fn pk_field(&self) -> Option<&'static crate::core::FieldSchema> {
+    fn pk_field(&self) -> Option<&'static FieldSchema> {
         self.vs.schema.primary_key()
     }
 
@@ -3056,7 +3013,7 @@ fn json_error(status: StatusCode, msg: &str) -> Response {
 /// A 500 whose cause is logged under `context`, not sent; a 503 when the
 /// database is busy or away.
 fn json_server_error<E: std::fmt::Display + 'static>(context: &str, e: &E) -> Response {
-    if let Some(e) = (e as &dyn std::any::Any).downcast_ref::<crate::sql::ExecError>() {
+    if let Some(e) = (e as &dyn Any).downcast_ref::<ExecError>() {
         return ApiError::fault(context, e).into_response();
     }
     ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, context, e).into_response()
@@ -3064,19 +3021,19 @@ fn json_server_error<E: std::fmt::Display + 'static>(context: &str, e: &E) -> Re
 
 /// A `422` from serializer validation, as every `validation_failed` is.
 /// `details` is `{"<field>": ["msg", …], …, "non_field_errors": [ … ]}`.
-fn json_form_errors(errs: &crate::forms::FormErrors) -> Response {
+fn json_form_errors(errs: &FormErrors) -> Response {
     ApiError::invalid(errs).into_response()
 }
 
 /// [`json_form_errors`] with its own message.
-fn json_form_errors_msg(message: &str, errs: &crate::forms::FormErrors) -> Response {
+fn json_form_errors_msg(message: &str, errs: &FormErrors) -> Response {
     ApiError::invalid(errs)
         .map_message(|_| message.to_owned())
         .into_response()
 }
 
 /// The `400` of a strict body, with each offending key in `details`.
-fn strict_refusal(message: &str, errs: &crate::forms::FormErrors) -> Response {
+fn strict_refusal(message: &str, errs: &FormErrors) -> Response {
     ApiError::bad_request(message)
         .with_details(errs.to_details())
         .into_response()
@@ -3172,29 +3129,27 @@ fn public_form_error(bridge: Option<&Bridged>, e: FormError) -> FormError {
 }
 
 /// Run the serializer's input validation on the body.
-/// `entry` is a bulk index, named in the error.
+/// `create` is set on an INSERT; `entry` is a bulk index, named in the error.
 fn serializer_validate(
     bridge: Option<&Bridged>,
     json: &Value,
+    create: Option<Create>,
     entry: Option<usize>,
 ) -> Result<(), Response> {
     if let Some(bridge) = bridge {
-        bridge.validate_body(json).map_err(|errs| match entry {
-            Some(i) => json_form_errors_msg(&format!("bulk entry {i}: invalid input"), &errs),
-            None => json_form_errors(&errs),
-        })?;
+        bridge
+            .validate_body(json, create)
+            .map_err(|errs| match entry {
+                Some(i) => json_form_errors_msg(&format!("bulk entry {i}: invalid input"), &errs),
+                None => json_form_errors(&errs),
+            })?;
     }
     Ok(())
 }
 
 /// The body the serializer validates: the JSON as sent, or a form
 /// typed by its model fields, so a form cannot skip validation.
-fn write_json(
-    state: &ViewSetState,
-    kind: crate::core::WriteKind,
-    form: &BodyMap,
-    json: Option<Value>,
-) -> Value {
+fn write_json(state: &ViewSetState, kind: WriteKind, form: &BodyMap, json: Option<Value>) -> Value {
     if let Some(json) = json {
         return json;
     }
@@ -3229,9 +3184,9 @@ struct WriteSet {
     /// The serializer this write's body is read with.
     bridge: Option<Bridged>,
     /// The field list ∩ the serializer's writable fields, minus the pinned.
-    writable: Vec<&'static crate::core::FieldSchema>,
+    writable: Vec<&'static FieldSchema>,
     /// Forced by a filter backend; never read from the body.
-    pinned: Vec<(&'static crate::core::FieldSchema, SqlValue)>,
+    pinned: Vec<(&'static FieldSchema, SqlValue)>,
     /// Superuser-only fields this principal may not write, as in the admin.
     superuser_only: Vec<&'static str>,
     /// Serializer fields whose `requires_perm` codename this principal lacks.
@@ -3239,10 +3194,7 @@ struct WriteSet {
     /// FK fields whose target rows are narrowed for this principal.
     fk_targets: Vec<FkTarget>,
     /// The request and hooks a target's "view" hook judges with.
-    view_gate: (
-        axum::http::request::Parts,
-        crate::auth::object_permissions::Hooks,
-    ),
+    view_gate: (Parts, Hooks),
     /// The rows of this model the request reaches.
     owner_scope: Vec<WhereExpr>,
     /// Its `many(writable)` fields.
@@ -3263,11 +3215,11 @@ struct PermLocked {
 /// `related_filter`s. Others need no read.
 fn fk_targets(
     state: &ViewSetState,
-    parts: &axum::http::request::Parts,
-    writable: &[&'static crate::core::FieldSchema],
+    parts: &Parts,
+    writable: &[&'static FieldSchema],
 ) -> Vec<FkTarget> {
     let no_params = HashMap::new();
-    let related = |field: &'static crate::core::FieldSchema, model| {
+    let related = |field: &'static FieldSchema, model| {
         state
             .vs
             .related_filters
@@ -3296,14 +3248,10 @@ fn fk_targets(
     not(all(feature = "admin", feature = "tenancy")),
     allow(unused_variables)
 )]
-fn superuser_only_fields(
-    table: &str,
-    write: crate::core::WriteKind,
-    parts: &axum::http::request::Parts,
-) -> Vec<&'static str> {
+fn superuser_only_fields(table: &str, write: WriteKind, parts: &Parts) -> Vec<&'static str> {
     // A superuser of the tenant this request was routed to, not of any tenant.
     #[cfg(feature = "tenancy")]
-    if crate::auth::object_permissions::is_superuser(parts) {
+    if object_permissions::is_superuser(parts) {
         return Vec::new();
     }
     superuser_fields(table, write)
@@ -3311,15 +3259,15 @@ fn superuser_only_fields(
 
 /// The admin's superuser-only fields of `table`.
 #[cfg_attr(not(feature = "admin"), allow(unused_variables))]
-fn superuser_fields(table: &str, write: crate::core::WriteKind) -> Vec<&'static str> {
+fn superuser_fields(table: &str, write: WriteKind) -> Vec<&'static str> {
     #[cfg(feature = "admin")]
     {
         use crate::auth::object_permissions::AdminWrite;
         let action = match write {
-            crate::core::WriteKind::Insert => AdminWrite::Add,
-            crate::core::WriteKind::Update => AdminWrite::Change,
+            WriteKind::Insert => AdminWrite::Add,
+            WriteKind::Update => AdminWrite::Change,
         };
-        crate::auth::object_permissions::superuser_fields(table, action)
+        object_permissions::superuser_fields(table, action)
     }
     #[cfg(not(feature = "admin"))]
     Vec::new()
@@ -3329,12 +3277,12 @@ impl WriteSet {
     /// `Err` is a `403` when a backend denies the write.
     fn for_request(
         state: &ViewSetState,
-        parts: &axum::http::request::Parts,
-        write: crate::core::WriteKind,
+        parts: &Parts,
+        write: WriteKind,
         perm_locked: PermLocked,
     ) -> Result<Self, Response> {
         let schema = state.vs.schema;
-        let mut pinned: Vec<(&'static crate::core::FieldSchema, SqlValue)> = Vec::new();
+        let mut pinned: Vec<(&'static FieldSchema, SqlValue)> = Vec::new();
         for backend in &state.vs.filter_backends {
             for pin in backend.write_pins(parts, schema) {
                 match pin {
@@ -3366,7 +3314,7 @@ impl WriteSet {
             }
         }
         let superuser_only = superuser_only_fields(schema.table, write, parts);
-        let writable: Vec<&'static crate::core::FieldSchema> = state
+        let writable: Vec<&'static FieldSchema> = state
             .vs
             .body_fields(write)
             .into_iter()
@@ -3410,10 +3358,10 @@ impl WriteSet {
     async fn check_fk_targets(
         &self,
         acq: &mut AcquiredConn,
-        tx: Option<&mut crate::sql::PoolTx<'_>>,
+        tx: Option<&mut PoolTx<'_>>,
         values: &[(&'static str, SqlValue)],
-        stored: Option<(&'static crate::core::FieldSchema, &SqlValue)>,
-    ) -> Result<Result<(), Refusal>, crate::sql::ExecError> {
+        stored: Option<(&'static FieldSchema, &SqlValue)>,
+    ) -> Result<Result<(), Refusal>, ExecError> {
         let writes = [fk_target::FkWrite { values, stored }];
         let hidden = self.first_fk_refusal(acq, tx, &writes).await?;
         Ok(hidden.map_or(Ok(()), |(_, refusal)| Err(refusal)))
@@ -3424,9 +3372,9 @@ impl WriteSet {
     async fn first_fk_refusal(
         &self,
         acq: &mut AcquiredConn,
-        tx: Option<&mut crate::sql::PoolTx<'_>>,
+        tx: Option<&mut PoolTx<'_>>,
         writes: &[fk_target::FkWrite<'_>],
-    ) -> Result<Option<(usize, Refusal)>, crate::sql::ExecError> {
+    ) -> Result<Option<(usize, Refusal)>, ExecError> {
         let (parts, hooks) = &self.view_gate;
         let admits =
             |t: &FkTarget, row: &Value| hooks.allows(t.rows.model.table, "view", parts, Some(row));
@@ -3472,9 +3420,9 @@ impl WriteSet {
         &self,
         state: &ViewSetState,
         form: &BodyMap,
-        kind: crate::core::WriteKind,
-    ) -> crate::forms::FormErrors {
-        let mut errs = crate::forms::FormErrors::default();
+        kind: WriteKind,
+    ) -> FormErrors {
+        let mut errs = FormErrors::default();
         if !state.vs.strict_bodies {
             return errs;
         }
@@ -3497,7 +3445,7 @@ impl WriteSet {
         &self,
         state: &ViewSetState,
         form: &BodyMap,
-        kind: crate::core::WriteKind,
+        kind: WriteKind,
     ) -> Result<(), Response> {
         let errs = self.strict_offenders(state, form, kind);
         if errs.fields().is_empty() {
@@ -3518,20 +3466,15 @@ impl WriteSet {
             .iter()
             .filter(|n| form.contains_key(**n))
             .filter_map(|n| self.schema.field(n))
-            .any(|f| {
-                !f.nullable
-                    && f.default.is_none()
-                    && !f.auto
-                    && f.ty != crate::core::FieldType::Bool
-            })
+            .any(|f| !f.nullable && f.default.is_none() && !f.auto && f.ty != FieldType::Bool)
     }
 
     /// The fields an UPDATE writes when the body carries them.
-    fn updatable(&self) -> impl Iterator<Item = &'static crate::core::FieldSchema> + '_ {
+    fn updatable(&self) -> impl Iterator<Item = &'static FieldSchema> + '_ {
         self.writable
             .iter()
             .copied()
-            .filter(|f| f.accepts_input(crate::core::WriteKind::Update))
+            .filter(|f| f.accepts_input(WriteKind::Update))
     }
 
     /// `body` cut to the keys the UPDATE writes, so PATCH validation
@@ -3564,7 +3507,7 @@ impl WriteSet {
     ) -> Result<Vec<(&'static str, SqlValue)>, Response> {
         let bridge = self.bridge.as_ref();
         self.refuse_perm_locked(json)?;
-        serializer_validate(bridge, json, entry)?;
+        serializer_validate(bridge, json, Some((self.schema, encoding)), entry)?;
         // Translate `source`-renamed writable keys (serializer field name →
         // model column) so the client can POST the serializer field name.
         let renamed = serializer_input_renamed_form(bridge, form);
@@ -3594,19 +3537,15 @@ impl WriteSet {
         out.retain(|(c, _)| !self.pinned.iter().any(|(f, _)| f.column == *c));
         out.extend(self.pinned.iter().map(|(f, v)| (f.column, v.clone())));
         #[cfg(feature = "admin")]
-        crate::auth::object_permissions::default_locked_flags(
-            self.schema,
-            &self.superuser_only,
-            &mut out,
-        );
+        object_permissions::default_locked_flags(self.schema, &self.superuser_only, &mut out);
         self.check(&out)?;
         Ok(out)
     }
 
     /// The columns no write hook may set, and why.
-    fn locked_for_hooks(&self, kind: crate::core::WriteKind) -> Vec<(&'static str, &'static str)> {
+    fn locked_for_hooks(&self, kind: WriteKind) -> Vec<(&'static str, &'static str)> {
         let superuser = superuser_fields(self.schema.table, kind);
-        let edit = kind == crate::core::WriteKind::Update;
+        let edit = kind == WriteKind::Update;
         self.schema
             .scalar_fields()
             .filter_map(|f| {
@@ -3700,7 +3639,7 @@ impl Refusal {
                 &format!("{prefix}{}", public_form_error(bridge, e)),
             ),
             Self::Invalid { field, message } => {
-                let mut errs = crate::forms::FormErrors::default();
+                let mut errs = FormErrors::default();
                 errs.add(
                     serializer_public_field_name(bridge, field).unwrap_or(field),
                     message,
@@ -3727,7 +3666,7 @@ macro_rules! or_500 {
 /// and every filter backend's predicates, ANDed into whatever query the action runs.
 fn scope_filters(
     state: &ViewSetState,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     params: &HashMap<String, String>,
 ) -> Vec<WhereExpr> {
     // A soft-deleted row reads as gone to every action.
@@ -3745,7 +3684,7 @@ fn scope_filters(
 /// `pk IN (pks)`, or no row when `pks` is empty: SQL has no `IN ()`.
 fn pk_in(
     schema: &'static ModelSchema,
-    pk_field: &'static crate::core::FieldSchema,
+    pk_field: &'static FieldSchema,
     pks: Vec<SqlValue>,
 ) -> WhereExpr {
     if pks.is_empty() {
@@ -3769,10 +3708,10 @@ use crate::auth::access::Outcome as PermOutcome;
 /// the permission gate. Read handlers bind it as `_body`.
 async fn enter(
     state: &Arc<ViewSetState>,
-    req: axum::extract::Request,
+    req: Request,
     need: Need<'_>,
     action: &str,
-) -> Result<(axum::http::request::Parts, Body, AcquiredConn), Response> {
+) -> Result<(Parts, Body, AcquiredConn), Response> {
     let (mut parts, body) = req.into_parts();
     // Resolve, throttle, then connect: the budget is per tenant, and a
     // throttled request must not touch the tenant pool.
@@ -3782,7 +3721,7 @@ async fn enter(
     // tenant's. The marker binds the hooks to this tenant.
     #[cfg(feature = "tenancy")]
     {
-        use crate::core::tenant::{RequestTenant, TenantSlug};
+        use crate::core::tenant::RequestTenant;
         let marker = match &scope {
             Scope::Tenant(org) => {
                 use crate::auth::access::Binding;
@@ -3796,7 +3735,7 @@ async fn enter(
             }
             // Shared data: the host's tenant must not make its credentials
             // count here. A tenant-routed request keeps saying so (`Unknown`).
-            _ if crate::auth::access::routed_to_tenant(&parts.extensions) => RequestTenant::Unknown,
+            _ if access::routed_to_tenant(&parts.extensions) => RequestTenant::Unknown,
             _ => RequestTenant::Global,
         };
         parts.extensions.insert(marker);
@@ -3806,7 +3745,7 @@ async fn enter(
     }
     let mut acq = state.connect(scope, &parts).await?;
     // One codename read serves this gate, the cascade and read-back checks.
-    crate::auth::access::RequestPerms::install(&mut parts.extensions);
+    RequestPerms::install(&mut parts.extensions);
     match state.check_perm(need, &parts, &mut acq).await {
         PermOutcome::Allow => {}
         refused => return Err(perm_refusal(refused, &parts)),
@@ -3816,7 +3755,7 @@ async fn enter(
 }
 
 /// A refused permission check's answer.
-fn perm_refusal(refused: PermOutcome, parts: &axum::http::request::Parts) -> Response {
+fn perm_refusal(refused: PermOutcome, parts: &Parts) -> Response {
     match refused {
         // 401 means "authenticate", 403 means "you may not". A token
         // client treats 401 as its cue to refresh, so answering 403
@@ -3840,7 +3779,7 @@ fn perm_refusal(refused: PermOutcome, parts: &axum::http::request::Parts) -> Res
 async fn check_throttle(
     state: &ViewSetState,
     action: &str,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     scope: &Scope,
 ) -> Option<Response> {
     state.vs.throttle_rule(action)?;
@@ -3882,8 +3821,8 @@ async fn spend_shared(
     rule: ThrottleRule,
     cost: u32,
 ) -> Option<Result<(), u64>> {
-    let cache = crate::cache::shared_store()?;
-    let window = std::time::Duration::from_secs(rule.window_secs);
+    let cache = cache::shared_store()?;
+    let window = Duration::from_secs(rule.window_secs);
     let limiter =
         crate::middleware::rate_limit_cache::CacheRateLimitLayer::new(cache, rule.max, window)
             .key_prefix(format!("viewset:{budget}"));
@@ -3898,9 +3837,9 @@ async fn spend_shared(
 
 /// A refusal is how the app is set up, so it is said once; a failing cache
 /// is said every time.
-fn warn_counting_in_process(e: &crate::cache::CacheError) {
-    static REFUSED: std::sync::Once = std::sync::Once::new();
-    if matches!(e, crate::cache::CacheError::Refused(_)) {
+fn warn_counting_in_process(e: &CacheError) {
+    static REFUSED: Once = Once::new();
+    if matches!(e, CacheError::Refused(_)) {
         REFUSED.call_once(|| {
             tracing::warn!(target: "rustango::viewset", error = %e, "ViewSet throttles count per process: the cache cannot count inside the request's transaction (`atomic_requests`). Give the DatabaseCache a pool of its own");
         });
@@ -3914,40 +3853,38 @@ fn warn_counting_in_process(e: &crate::cache::CacheError) {
 struct ThrottleClient {
     who: Bucket,
     /// The `nest` the request came through, for [`Budget::name`].
-    nested: Option<axum::extract::NestedPath>,
+    nested: Option<NestedPath>,
 }
 
 impl ThrottleClient {
     /// The user under [`ThrottleKey::User`], else the trusted client IP
     /// (IPv6 by /64), else one shared bucket. Never a raw forwarding
     /// header.
-    fn new(by: ThrottleKey, parts: &axum::http::request::Parts, scope: &Scope) -> Self {
+    fn new(by: ThrottleKey, parts: &Parts, scope: &Scope) -> Self {
         let user = match by {
             ThrottleKey::User => Self::user(parts, scope),
             ThrottleKey::Ip => None,
         };
         Self {
-            who: user.unwrap_or_else(|| {
-                scope.bucket(crate::middleware::rate_limit::client_ip_key(parts))
-            }),
+            who: user.unwrap_or_else(|| scope.bucket(rate_limit::client_ip_key(parts))),
             nested: parts.extensions.get().cloned(),
         }
     }
 
     /// The user an auth layer proved, in the tenant their id belongs to;
     /// `None` when there is no user, or that tenant is not known.
-    fn user(parts: &axum::http::request::Parts, scope: &Scope) -> Option<Bucket> {
-        let key = crate::middleware::rate_limit::user_key(parts)?;
+    fn user(parts: &Parts, scope: &Scope) -> Option<Bucket> {
+        let key = rate_limit::user_key(parts)?;
         match scope {
             // Shared rows, any tenant's caller: the credential names the tenant.
             #[cfg(feature = "tenancy")]
             Scope::Static => {
-                let bound = crate::auth::Principal::from_parts(parts)
+                let bound = Principal::from_parts(parts)
                     .and_then(|p| p.tenant_slug().cloned())
-                    .or_else(|| crate::auth::object_permissions::credential_tenant(parts));
+                    .or_else(|| object_permissions::credential_tenant(parts));
                 match bound {
                     Some(t) => Some(Bucket::Tenant(t, key)),
-                    None if crate::auth::access::routed_to_tenant(&parts.extensions) => None,
+                    None if access::routed_to_tenant(&parts.extensions) => None,
                     None => Some(Bucket::Shared(key)),
                 }
             }
@@ -3972,19 +3909,19 @@ fn throttled_response(retry_after_secs: u64) -> Response {
 async fn parse_pk_or_400(
     state: &ViewSetState,
     acq: &AcquiredConn,
-    field: &'static crate::core::FieldSchema,
+    field: &'static FieldSchema,
     raw: &str,
-) -> Result<crate::core::SqlValue, Response> {
+) -> Result<SqlValue, Response> {
     let key = parse_pk_string(field, raw)
         .map_err(|e| json_error(StatusCode::BAD_REQUEST, &e.to_string()))?;
-    crate::sql::stored_key(&acq.pool, state.vs.schema, field, key, raw)
+    sql::stored_key(&acq.pool, state.vs.schema, field, key, raw)
         .await
         .map_err(|e| json_server_error("viewset::pk", &e))?
         .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "not found"))
 }
 
 /// The model's primary-key field, or a `500` if it has none.
-fn pk_field_or_500(state: &ViewSetState) -> Result<&'static crate::core::FieldSchema, Response> {
+fn pk_field_or_500(state: &ViewSetState) -> Result<&'static FieldSchema, Response> {
     state.pk_field().ok_or_else(|| {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -4007,7 +3944,7 @@ enum FilterError {
     UnknownLookup,
     /// The value does not parse, or the lookup does not fit the field.
     Invalid(String),
-    TooLong(crate::query::list_params::InListTooLong),
+    TooLong(InListTooLong),
 }
 
 impl FilterError {
@@ -4038,14 +3975,14 @@ impl FilterError {
 /// it would parse to NULL and `col = NULL` matches nothing.
 /// An unknown lookup or a bad value is an error, never a dropped filter.
 fn build_lookup_filter(
-    field: &'static crate::core::FieldSchema,
+    field: &'static FieldSchema,
     lookup: Option<&str>,
     raw: &str,
 ) -> Result<Option<WhereExpr>, FilterError> {
     if raw.is_empty() {
         return Ok(None);
     }
-    crate::query::list_params::reject_nul(raw).map_err(|e| FilterError::Invalid(e.to_string()))?;
+    list_params::reject_nul(raw).map_err(|e| FilterError::Invalid(e.to_string()))?;
     let column = field.column;
     let predicate = |op: Op, value: SqlValue| WhereExpr::Predicate(Filter { column, op, value });
     let parse =
@@ -4067,11 +4004,11 @@ fn build_lookup_filter(
         Some((token, trailing)) => (token, Some(trailing)),
         None => (lookup, None),
     };
-    if let Some(transform) = crate::query::date_transform_fn(token) {
+    if let Some(transform) = query::date_transform_fn(token) {
         return date_part_filter(field, transform, trailing, raw).map(Some);
     }
     // The binary comparisons share the ORM's suffix table.
-    if let Some(op) = crate::query::date_compare_op(lookup) {
+    if let Some(op) = query::date_compare_op(lookup) {
         return match parse(raw) {
             Ok(value) => Ok(Some(predicate(op, value))),
             Err(e) => whole_day_bound(field, op, raw)
@@ -4080,7 +4017,7 @@ fn build_lookup_filter(
         };
     }
     let parse_list = || -> Result<Vec<SqlValue>, FilterError> {
-        crate::query::list_params::split_in_list(raw)
+        list_params::split_in_list(raw)
             .map_err(FilterError::TooLong)?
             .into_iter()
             .map(parse)
@@ -4127,7 +4064,7 @@ fn build_lookup_filter(
         "endswith" => escaped_like("%", "", raw, false),
         "iendswith" => escaped_like("%", "", raw, true),
         "isnull" => {
-            let is_null = crate::query::list_params::parse_bool_param(raw)
+            let is_null = list_params::parse_bool_param(raw)
                 .ok_or_else(|| FilterError::Invalid("expects `true` or `false`".into()))?;
             predicate(Op::IsNull, SqlValue::Bool(is_null))
         }
@@ -4137,15 +4074,14 @@ fn build_lookup_filter(
 
 /// `__year=2024`, `__date__gte=2024-01-01` and the other date parts.
 fn date_part_filter(
-    field: &'static crate::core::FieldSchema,
-    transform: crate::core::ScalarFn,
+    field: &'static FieldSchema,
+    transform: ScalarFn,
     trailing: Option<&str>,
     raw: &str,
 ) -> Result<WhereExpr, FilterError> {
-    use crate::core::ScalarFn;
     let op = match trailing {
         None => Op::Eq,
-        Some(t) => crate::query::date_compare_op(t).ok_or(FilterError::UnknownLookup)?,
+        Some(t) => query::date_compare_op(t).ok_or(FilterError::UnknownLookup)?,
     };
     let time_part = matches!(
         transform,
@@ -4167,7 +4103,7 @@ fn date_part_filter(
         )));
     }
     let value = if transform == ScalarFn::TruncDate {
-        chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+        NaiveDate::parse_from_str(raw, "%Y-%m-%d")
             .map(SqlValue::Date)
             .map_err(|_| FilterError::Invalid(format!("`{raw}` is not a date (YYYY-MM-DD)")))?
     } else {
@@ -4175,7 +4111,7 @@ fn date_part_filter(
             .map(SqlValue::I64)
             .map_err(|_| FilterError::Invalid(format!("`{raw}` is not an integer")))?
     };
-    Ok(crate::query::date_transform_where(
+    Ok(query::date_transform_where(
         field.column,
         transform,
         op,
@@ -4185,11 +4121,11 @@ fn date_part_filter(
 
 /// A plain date on a datetime `__gte` / `__lte` covers that whole UTC
 /// day. Other comparisons stay an error: `__gt=<day>` is ambiguous.
-fn whole_day_bound(field: &crate::core::FieldSchema, op: Op, raw: &str) -> Option<(Op, SqlValue)> {
+fn whole_day_bound(field: &FieldSchema, op: Op, raw: &str) -> Option<(Op, SqlValue)> {
     if field.ty != FieldType::DateTime {
         return None;
     }
-    let day = chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?;
+    let day = NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?;
     let (op, day) = match op {
         Op::Gte => (Op::Gte, day),
         Op::Lte => (Op::Lt, day.succ_opt()?),
@@ -4206,7 +4142,7 @@ fn whole_day_bound(field: &crate::core::FieldSchema, op: Op, raw: &str) -> Optio
 async fn handle_list(
     State(state): State<Arc<ViewSetState>>,
     Query(params): Query<HashMap<String, String>>,
-    req: axum::extract::Request,
+    req: Request,
 ) -> Response {
     let (parts, _body, acq) = match enter(&state, req, state.vs.perms.list_need(), "list").await {
         Ok(x) => x,
@@ -4224,7 +4160,7 @@ async fn run_list(
     state: Arc<ViewSetState>,
     params: HashMap<String, String>,
     mut acq: AcquiredConn,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
 ) -> Response {
     // Clamp to the ViewSet's own ceiling. The default page size is
     // clamped too, so a `page_size` larger than `max_page_size`
@@ -4245,18 +4181,15 @@ async fn run_list(
     //   ?title__icontains=hello      — pattern lookups
     //   ?published_at__isnull=true   — IS NULL / IS NOT NULL
     let mut filters: Vec<WhereExpr> = Vec::new();
-    let in_budget =
-        crate::query::list_params::in_values_budget(acq.pool.dialect().max_bind_params());
+    let in_budget = list_params::in_values_budget(acq.pool.dialect().max_bind_params());
     let mut in_values = 0_usize;
     for (param_key, raw_val) in &params {
         // `list_params::is_reserved_list_key` is the single source of
         // truth, shared with template_views.
-        if crate::query::list_params::is_reserved_list_key(param_key)
-            || *param_key == state.vs.page_size_param
-        {
+        if list_params::is_reserved_list_key(param_key) || *param_key == state.vs.page_size_param {
             continue;
         }
-        if let Some(built) = crate::query::list_params::json_path_filter(
+        if let Some(built) = list_params::json_path_filter(
             state.vs.schema,
             &state.vs.filter_json_paths,
             param_key,
@@ -4312,7 +4245,12 @@ async fn run_list(
     }
     // Every list value is a bind, so the sum must fit the dialect too.
     if in_values > in_budget {
-        let e = crate::query::list_params::InListTooLong::Total(in_budget);
+        let e = InListTooLong::Total(in_budget);
+        return json_error(StatusCode::BAD_REQUEST, &e.to_string());
+    }
+
+    // A backend reads any parameter, and Postgres refuses NUL in text.
+    if let Err(e) = list_params::reject_nul_in(params.values()) {
         return json_error(StatusCode::BAD_REQUEST, &e.to_string());
     }
 
@@ -4332,7 +4270,7 @@ async fn run_list(
     // No `search_fields`: `?search=` is not a filter here.
     let search = match params
         .get("search")
-        .map(|s| crate::query::list_params::reject_nul(s))
+        .map(|s| list_params::reject_nul(s))
         .transpose()
     {
         Ok(s) => s
@@ -4366,11 +4304,9 @@ async fn run_list(
         .await;
     let related = &related;
     let ordering_allowlist = state.ordering_allowlist(related);
-    let order_by: Vec<crate::core::OrderItem> = params
+    let order_by: Vec<OrderItem> = params
         .get("ordering")
-        .map(|raw| {
-            crate::query::list_params::parse_ordering(raw, &ordering_allowlist, state.vs.schema)
-        })
+        .map(|raw| list_params::parse_ordering(raw, &ordering_allowlist, state.vs.schema))
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| default_order_by(&state.vs));
     // The PK breaks ties so rows cannot repeat or vanish across pages.
@@ -4394,14 +4330,8 @@ async fn run_list(
             state.vs.view_hook_scan_cap,
             in_budget.saturating_sub(in_values),
         );
-        match crate::auth::object_permissions::view_hook_rows(
-            &acq.pool,
-            hooks,
-            state.vs.schema,
-            query,
-            limits,
-        )
-        .await
+        match object_permissions::view_hook_rows(&acq.pool, hooks, state.vs.schema, query, limits)
+            .await
         {
             Ok(ViewHookRows::All) => {}
             Ok(ViewHookRows::Only(f)) => where_clause.push_and(WhereExpr::Predicate(f)),
@@ -4429,8 +4359,8 @@ async fn run_list(
 
     match &state.vs.pagination {
         PaginationStyle::PageNumber => {
-            let page = crate::query::list_params::parse_page(&params);
-            let offset = crate::query::list_params::page_offset(page, page_size);
+            let page = list_params::parse_page(&params);
+            let offset = list_params::page_offset(page, page_size);
             if let Some(refused) = state.vs.offset_refused(offset) {
                 return refused;
             }
@@ -4469,7 +4399,7 @@ async fn run_list(
             let (count, last_page) = if state.vs.count {
                 let window = (offset, page_size, results.len());
                 let count = or_500!(acq.total(&count_q, window, hooked).await);
-                (Some(count), Some(((count - 1).max(0) / page_size) + 1))
+                (Some(count), Some(list_params::last_page(count, page_size)))
             } else {
                 (None, None)
             };
@@ -4563,10 +4493,10 @@ async fn run_list(
 /// a row may have changed since the scan.
 async fn render_admitted(
     state: &ViewSetState,
-    (acq, parts, related): (&mut AcquiredConn, &axum::http::request::Parts, &Related),
+    (acq, parts, related): (&mut AcquiredConn, &Parts, &Related),
     window: SelectQuery,
-    fields: &[&'static crate::core::FieldSchema],
-) -> Result<Vec<Value>, crate::sql::ExecError> {
+    fields: &[&'static FieldSchema],
+) -> Result<Vec<Value>, ExecError> {
     let schema = state.vs.schema;
     let Some(pk_field) = schema.primary_key() else {
         return Ok(Vec::new());
@@ -4577,7 +4507,7 @@ async fn render_admitted(
     let admitted: Vec<SqlValue> = rows
         .iter()
         .filter(|row| hooks.allows(schema.table, "view", parts, Some(row)))
-        .filter_map(|row| crate::auth::object_permissions::row_pk(row, pk_field))
+        .filter_map(|row| object_permissions::row_pk(row, pk_field))
         .collect();
     let q = SelectQuery {
         where_clause: pk_in(schema, pk_field, admitted),
@@ -4588,7 +4518,7 @@ async fn render_admitted(
 }
 
 /// `.ordering(..)`, else the model's `default_order`, as ListView and the admin do.
-fn default_order_by(vs: &ViewSet) -> Vec<crate::core::OrderItem> {
+fn default_order_by(vs: &ViewSet) -> Vec<OrderItem> {
     let schema = vs.schema;
     let builder: Vec<(&str, bool)> = vs
         .default_ordering
@@ -4605,7 +4535,7 @@ fn default_order_by(vs: &ViewSet) -> Vec<crate::core::OrderItem> {
             schema
                 .field(name)
                 .or_else(|| schema.field_by_column(name))
-                .map(|f| crate::core::OrderItem::column(f.column, *desc))
+                .map(|f| OrderItem::column(f.column, *desc))
         })
         .collect()
 }
@@ -4616,10 +4546,7 @@ fn default_order_by(vs: &ViewSet) -> Vec<crate::core::OrderItem> {
 /// `GET /things?status=draft&ordering=-created` would. Permissions
 /// and throttles reuse the `list` codenames.
 #[cfg(feature = "admin")]
-async fn handle_query(
-    State(state): State<Arc<ViewSetState>>,
-    req: axum::extract::Request,
-) -> Response {
+async fn handle_query(State(state): State<Arc<ViewSetState>>, req: Request) -> Response {
     // `enter` reads only `parts`, so the body is still unconsumed
     // and the params can be parsed from it here. QUERY spends the list
     // throttle: it returns the same rows as GET.
@@ -4635,59 +4562,29 @@ async fn handle_query(
 }
 
 /// Parse a QUERY body into the same param map `run_list` takes for
-/// GET. Dispatches on `Content-Type`: urlencoded (or none) goes
-/// through the querystring path, a JSON object is flattened to
-/// strings (arrays comma-joined, so `{"status__in":["a","b"]}`
-/// matches `status__in=a,b`), and anything else is a 415.
+/// GET, by the rules of [`params::Params`](crate::http::params::Params): a
+/// JSON object is flattened to strings (arrays comma-joined, so
+/// `{"status__in":["a","b"]}` matches `status__in=a,b`).
 #[cfg(feature = "admin")]
 async fn parse_query_body_params(
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     body: Body,
 ) -> Result<HashMap<String, String>, Response> {
+    use crate::http::params::BodyKind;
     const CAP: usize = 1 << 20;
-    let essence = crate::http::content_negotiation::media_type(
-        parts
-            .headers
-            .get(axum::http::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or(""),
-    );
-    let bytes = match axum::body::to_bytes(body, CAP).await {
-        Ok(b) => b,
-        Err(_) => {
-            return Err(json_error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "QUERY body too large",
-            ))
-        }
-    };
-
-    if crate::http::content_negotiation::is_json(&essence) {
-        let value: Value = serde_json::from_slice(&bytes).map_err(|e| {
-            json_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                &format!("invalid JSON QUERY body: {e}"),
-            )
-        })?;
-        let Value::Object(obj) = value else {
-            return Err(json_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "QUERY JSON body must be an object of criteria",
-            ));
-        };
-        Ok(obj
-            .iter()
-            .map(|(k, v)| (k.clone(), json_value_to_param(v)))
-            .collect())
-    } else if essence.is_empty() || essence == "application/x-www-form-urlencoded" {
-        serde_urlencoded::from_bytes::<HashMap<String, String>>(&bytes)
-            .map_err(|e| json_error(StatusCode::BAD_REQUEST, &format!("invalid QUERY body: {e}")))
-    } else {
-        Err(json_error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "QUERY body must be application/x-www-form-urlencoded or application/json",
-        ))
+    let kind = BodyKind::of(&parts.headers).map_err(IntoResponse::into_response)?;
+    let bytes = body::to_bytes(body, CAP)
+        .await
+        .map_err(|_| ApiError::too_large(Some(CAP)).into_response())?;
+    match kind {
+        BodyKind::Json => kind.parse::<HashMap<String, Value>>(&bytes).map(|obj| {
+            obj.iter()
+                .map(|(k, v)| (k.clone(), json_value_to_param(v)))
+                .collect()
+        }),
+        BodyKind::UrlEncoded => kind.parse(&bytes),
     }
+    .map_err(IntoResponse::into_response)
 }
 
 /// Flatten a JSON value to the string form the filter parser wants:
@@ -4709,11 +4606,11 @@ fn json_value_to_param(v: &Value) -> String {
 
 async fn handle_list_cursor(
     state: &ViewSetState,
-    (acq, parts, related): (&mut AcquiredConn, &axum::http::request::Parts, &Related),
+    (acq, parts, related): (&mut AcquiredConn, &Parts, &Related),
     params: HashMap<String, String>,
     where_clause: WhereExpr,
     search_clause: Option<SearchClause>,
-    fields: Vec<&'static crate::core::FieldSchema>,
+    fields: Vec<&'static FieldSchema>,
     page_size: i64,
     cursor_field: &str,
     desc: bool,
@@ -4782,9 +4679,9 @@ async fn handle_list_cursor(
 
     // Order by the cursor field, then the tiebreaker. The ORDER BY
     // must match the comparison above, or "strictly after" is wrong.
-    let mut order_by = vec![crate::core::OrderItem::column(cursor_schema.column, desc)];
+    let mut order_by = vec![OrderItem::column(cursor_schema.column, desc)];
     if let Some(pk) = tiebreak {
-        order_by.push(crate::core::OrderItem::column(pk.column, desc));
+        order_by.push(OrderItem::column(pk.column, desc));
     }
 
     if state.vs.hooks.any(state.vs.schema.table, "view") {
@@ -4895,11 +4792,7 @@ async fn handle_list_cursor(
 /// after a row, ties included. No tiebreak when the cursor is the PK, or
 /// the token is an older one that carries no pk component.
 fn cursor_after(
-    (cursor, tiebreak, desc): (
-        &'static crate::core::FieldSchema,
-        Option<&'static crate::core::FieldSchema>,
-        bool,
-    ),
+    (cursor, tiebreak, desc): (&'static FieldSchema, Option<&'static FieldSchema>, bool),
     v: SqlValue,
     pk_v: Option<SqlValue>,
 ) -> WhereExpr {
@@ -4926,14 +4819,10 @@ const CURSOR_HIDDEN_WINDOWS: usize = 10;
 /// admits. `next` resumes after the last admitted row, never a hidden one.
 async fn cursor_page_admitted(
     state: &ViewSetState,
-    (acq, parts, related): (&mut AcquiredConn, &axum::http::request::Parts, &Related),
+    (acq, parts, related): (&mut AcquiredConn, &Parts, &Related),
     (scan, filters): (SelectQuery, WhereExpr),
-    cursor: (
-        &'static crate::core::FieldSchema,
-        Option<&'static crate::core::FieldSchema>,
-        bool,
-    ),
-    (fields, page_size): (&[&'static crate::core::FieldSchema], i64),
+    cursor: (&'static FieldSchema, Option<&'static FieldSchema>, bool),
+    (fields, page_size): (&[&'static FieldSchema], i64),
 ) -> Response {
     let schema = state.vs.schema;
     let (cursor_field, tiebreak, _) = cursor;
@@ -4948,7 +4837,7 @@ async fn cursor_page_admitted(
     let scalar: Vec<_> = schema.scalar_fields().collect();
     let hooks = state.vs.hooks;
     // The value of `field` in a read row, parsed back into a bind.
-    let value_of = |row: &Value, field: &'static crate::core::FieldSchema| {
+    let value_of = |row: &Value, field: &'static FieldSchema| {
         cursor_value_of(row, field.name).and_then(|v| parse_cursor_scalar(&v, field.ty))
     };
     let mut window = SelectQuery {
@@ -4990,11 +4879,11 @@ async fn cursor_page_admitted(
         None
     };
     if truncated && admitted.is_empty() {
-        crate::auth::object_permissions::warn_scan_cap(schema.table, cap);
+        object_permissions::warn_scan_cap(schema.table, cap);
     }
     let pks: Vec<SqlValue> = page
         .iter()
-        .filter_map(|row| crate::auth::object_permissions::row_pk(row, pk_field))
+        .filter_map(|row| object_permissions::row_pk(row, pk_field))
         .collect();
     let q = SelectQuery {
         where_clause: pk_in(schema, pk_field, pks),
@@ -5090,7 +4979,7 @@ pub(crate) fn cursor_field_supported(ty: FieldType) -> bool {
 fn encode_cursor(value: &str, tiebreak: Option<&str>) -> String {
     use base64::Engine;
     let payload = match tiebreak {
-        Some(pk) => serde_json::json!([value, pk]).to_string(),
+        Some(pk) => json!([value, pk]).to_string(),
         None => value.to_owned(),
     };
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.as_bytes())
@@ -5135,8 +5024,8 @@ fn parse_cursor_scalar(s: &str, ty: FieldType) -> Option<SqlValue> {
         }
         FieldType::DateTime => chrono::DateTime::parse_from_rfc3339(s)
             .ok()
-            .map(|dt| SqlValue::DateTime(dt.with_timezone(&chrono::Utc))),
-        FieldType::Date => chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+            .map(|dt| SqlValue::DateTime(dt.with_timezone(&Utc))),
+        FieldType::Date => NaiveDate::parse_from_str(s, "%Y-%m-%d")
             .ok()
             .map(SqlValue::Date),
         FieldType::Uuid => s.parse::<uuid::Uuid>().ok().map(SqlValue::Uuid),
@@ -5163,16 +5052,14 @@ fn cursor_value_of(row: &Value, field_name: &str) -> Option<String> {
 /// `None` on a singleton's route, which has no key.
 struct ItemPk(Option<String>);
 
-impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ItemPk {
+impl<S: Send + Sync> FromRequestParts<S> for ItemPk {
     type Rejection = Response;
 
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        state: &S,
-    ) -> Result<Self, Self::Rejection> {
-        let raw = <axum::extract::RawPathParams as axum::extract::FromRequestParts<S>>::from_request_parts(parts, state)
-            .await
-            .map_err(axum::response::IntoResponse::into_response)?;
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let raw =
+            <axum::extract::RawPathParams as FromRequestParts<S>>::from_request_parts(parts, state)
+                .await
+                .map_err(IntoResponse::into_response)?;
         Ok(Self(raw.iter().last().map(|(_, v)| v.to_owned())))
     }
 }
@@ -5180,7 +5067,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ItemPk {
 async fn handle_retrieve(
     State(state): State<Arc<ViewSetState>>,
     ItemPk(pk_raw): ItemPk,
-    req: axum::extract::Request,
+    req: Request,
 ) -> Response {
     let (parts, _body, mut acq) =
         match enter(&state, req, state.vs.perms.retrieve_need(), "retrieve").await {
@@ -5224,19 +5111,16 @@ enum ItemRead<'t> {
     IfHooked,
     /// Always; locked in `tx` when the write holds one, so the hooks judge
     /// the row the write changes and no other.
-    Always(Option<&'t mut crate::sql::PoolTx<'static>>),
+    Always(Option<&'t mut PoolTx<'static>>),
     /// Locked in the transaction, and kept for the serializer's PATCH check.
-    Kept(
-        &'t mut crate::sql::PoolTx<'static>,
-        &'t dyn SerializerBridge,
-    ),
+    Kept(&'t mut PoolTx<'static>, &'t dyn SerializerBridge),
 }
 
 /// `q`, locking the rows it selects for the write that follows.
 fn locking(mut q: SelectQuery) -> SelectQuery {
-    q.lock_mode = Some(crate::core::LockMode {
+    q.lock_mode = Some(LockMode {
         silent_on_sqlite: true,
-        ..crate::core::LockMode::default()
+        ..LockMode::default()
     });
     q
 }
@@ -5246,8 +5130,8 @@ fn locking(mut q: SelectQuery) -> SelectQuery {
 async fn gate_item(
     state: &ViewSetState,
     acq: &mut AcquiredConn,
-    parts: &axum::http::request::Parts,
-    (pk_field, pk): (&'static crate::core::FieldSchema, &SqlValue),
+    parts: &Parts,
+    (pk_field, pk): (&'static FieldSchema, &SqlValue),
     (scope, read): (&[WhereExpr], ItemRead<'_>),
     action: Option<&'static str>,
 ) -> Result<Option<StoredModel>, Response> {
@@ -5280,17 +5164,14 @@ async fn gate_item(
     }
 }
 
-async fn handle_create(
-    State(state): State<Arc<ViewSetState>>,
-    req: axum::extract::Request,
-) -> Response {
+async fn handle_create(State(state): State<Arc<ViewSetState>>, req: Request) -> Response {
     let (parts, body, mut acq) =
         match enter(&state, req, state.vs.perms.create_need(), "create").await {
             Ok(x) => x,
             Err(resp) => return resp,
         };
 
-    let kind = crate::core::WriteKind::Insert;
+    let kind = WriteKind::Insert;
     let (read_back, write_set) = match create_prep(&state, &parts, &mut acq).await {
         Ok(x) => x,
         Err(resp) => return resp,
@@ -5394,13 +5275,13 @@ async fn handle_create(
 /// The create's read-back and write rules for this request.
 async fn create_prep(
     state: &Arc<ViewSetState>,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     acq: &mut AcquiredConn,
 ) -> Result<(ReadBack, WriteSet), Response> {
     // The read-back is scoped: a row created outside it is not echoed.
     let scope = scope_filters(state, parts, &HashMap::new());
     let read_back = ReadBack::for_write(state, parts, acq, scope).await;
-    let kind = crate::core::WriteKind::Insert;
+    let kind = WriteKind::Insert;
     let perm_locked = state.perm_locked(kind, parts, acq).await;
     let write_set = WriteSet::for_request(state, parts, kind, perm_locked)?;
     Ok((read_back, write_set))
@@ -5410,10 +5291,10 @@ async fn create_prep(
 fn create_hooks<'a>(
     state: &'a ViewSetState,
     acq: &AcquiredConn,
-    parts: &'a axum::http::request::Parts,
+    parts: &'a Parts,
     write_set: &'a WriteSet,
 ) -> Result<(Option<AppCode<'a>>, WrittenRow), Response> {
-    let kind = crate::core::WriteKind::Insert;
+    let kind = WriteKind::Insert;
     let app = AppCode::of(state, acq, parts, (Some(write_set), kind));
     let add_hooks = match WrittenRow::created(state, parts)? {
         h if app.as_ref().is_some_and(AppCode::has_hooks) => h.inside_filters(state, parts),
@@ -5429,7 +5310,7 @@ enum NewAt<'a> {
     /// At the URL a `PUT` created it on; `key` is the value the URL names.
     Put {
         url: &'a str,
-        key: Option<(&'static crate::core::FieldSchema, SqlValue)>,
+        key: Option<(&'static FieldSchema, SqlValue)>,
     },
 }
 
@@ -5440,8 +5321,8 @@ async fn insert_one(
     acq: &mut AcquiredConn,
     (add_hooks, claims): (&WrittenRow, &RoutingClaims),
     (columns, values): (Vec<&'static str>, Vec<SqlValue>),
-    (pk_field, returning): (&'static crate::core::FieldSchema, Vec<&'static str>),
-) -> Result<(SqlValue, crate::sql::InsertReturningPool), ApiError> {
+    (pk_field, returning): (&'static FieldSchema, Vec<&'static str>),
+) -> Result<(SqlValue, InsertReturningPool), ApiError> {
     let query = InsertQuery {
         model: state.vs.schema,
         columns,
@@ -5466,9 +5347,9 @@ async fn insert_one(
 /// transaction: in the queryset scopes, admitted by the "view" hook and, on a
 /// create, by "add" (which also judges the request first).
 struct WrittenRow {
-    hooks: crate::auth::object_permissions::Hooks,
+    hooks: Hooks,
     /// The request, kept only when there is something to check.
-    parts: Option<axum::http::request::Parts>,
+    parts: Option<Parts>,
     /// The queryset scopes the written row must stay inside.
     scope: Vec<WhereExpr>,
     action: Option<&'static str>,
@@ -5476,7 +5357,7 @@ struct WrittenRow {
 
 impl WrittenRow {
     /// For a create. `Err` is a `403` when a hook refuses the request itself.
-    fn created(state: &ViewSetState, parts: &axum::http::request::Parts) -> Result<Self, Response> {
+    fn created(state: &ViewSetState, parts: &Parts) -> Result<Self, Response> {
         if !state
             .vs
             .hooks
@@ -5488,15 +5369,11 @@ impl WrittenRow {
     }
 
     /// For an update: "change" judged the row before the write.
-    fn edited(state: &ViewSetState, parts: &axum::http::request::Parts) -> Self {
+    fn edited(state: &ViewSetState, parts: &Parts) -> Self {
         Self::of(state, parts, None)
     }
 
-    fn of(
-        state: &ViewSetState,
-        parts: &axum::http::request::Parts,
-        action: Option<&'static str>,
-    ) -> Self {
+    fn of(state: &ViewSetState, parts: &Parts, action: Option<&'static str>) -> Self {
         let (table, hooks) = (state.vs.schema.table, state.vs.hooks);
         // The queryset scopes alone, which every write must stay inside.
         let scope = hooks.scope_where(table, parts);
@@ -5516,7 +5393,7 @@ impl WrittenRow {
 
     /// The written row must also stay inside every filter backend: with
     /// hooks, as app code may have moved it, and always on a runtime model.
-    fn inside_filters(mut self, state: &ViewSetState, parts: &axum::http::request::Parts) -> Self {
+    fn inside_filters(mut self, state: &ViewSetState, parts: &Parts) -> Self {
         let no_params = HashMap::new();
         for backend in &state.vs.filter_backends {
             self.scope
@@ -5535,11 +5412,11 @@ impl WrittenRow {
     /// Whether the row `pk` as written in `tx` passes this check.
     async fn admit(
         &self,
-        tx: &mut crate::sql::PoolTx<'_>,
+        tx: &mut PoolTx<'_>,
         model: &'static ModelSchema,
-        pk_field: &'static crate::core::FieldSchema,
+        pk_field: &'static FieldSchema,
         pk: SqlValue,
-    ) -> Result<bool, crate::sql::ExecError> {
+    ) -> Result<bool, ExecError> {
         let Some(parts) = &self.parts else {
             return Ok(true);
         };
@@ -5552,17 +5429,13 @@ impl WrittenRow {
 
 /// The key alone, and a log line: the row is saved, so an error answer would
 /// make a client write it twice.
-fn saved_but(
-    pk_field: &'static crate::core::FieldSchema,
-    pk: &SqlValue,
-    e: &crate::sql::ExecError,
-) -> Value {
+fn saved_but(pk_field: &'static FieldSchema, pk: &SqlValue, e: &ExecError) -> Value {
     tracing::error!(target: "rustango::viewset", error = %e, "saved, but the answer failed; echoing the key only");
     key_only(pk_field, pk)
 }
 
 /// `{pk: value}`, for a created row the read-back does not show.
-fn key_only(pk_field: &'static crate::core::FieldSchema, pk: &SqlValue) -> Value {
+fn key_only(pk_field: &'static FieldSchema, pk: &SqlValue) -> Value {
     let value = match pk {
         SqlValue::I16(n) => json!(n),
         SqlValue::I32(n) => json!(n),
@@ -5576,7 +5449,7 @@ fn key_only(pk_field: &'static crate::core::FieldSchema, pk: &SqlValue) -> Value
 /// `rustango_org_hosts` claims, as the admin's; nothing for other tables.
 struct RoutingClaims {
     #[cfg(feature = "tenancy")]
-    claims: crate::tenancy::org_host::AdminClaims,
+    claims: AdminClaims,
 }
 
 /// Why a claimed write failed.
@@ -5585,7 +5458,7 @@ enum ClaimFailed {
     /// message says which.
     #[cfg(feature = "tenancy")]
     Taken(String),
-    Driver(crate::sql::ExecError),
+    Driver(ExecError),
 }
 
 impl ClaimFailed {
@@ -5602,16 +5475,15 @@ impl ClaimFailed {
     }
 }
 
-impl From<crate::sql::ExecError> for ClaimFailed {
-    fn from(e: crate::sql::ExecError) -> Self {
+impl From<ExecError> for ClaimFailed {
+    fn from(e: ExecError) -> Self {
         Self::Driver(e)
     }
 }
 
 #[cfg(feature = "tenancy")]
-impl From<crate::tenancy::org_host::ClaimError> for ClaimFailed {
-    fn from(e: crate::tenancy::org_host::ClaimError) -> Self {
-        use crate::tenancy::org_host::ClaimError;
+impl From<ClaimError> for ClaimFailed {
+    fn from(e: ClaimError) -> Self {
         match e {
             ClaimError::Taken(key) => {
                 Self::Taken(format!("{key} is already used by another tenant"))
@@ -5633,7 +5505,6 @@ impl RoutingClaims {
     ) -> Result<Self, Response> {
         #[cfg(feature = "tenancy")]
         {
-            use crate::tenancy::org_host::AdminClaims;
             let claims = if edit {
                 AdminClaims::of_edit(table, values)
             } else {
@@ -5652,16 +5523,13 @@ impl RoutingClaims {
 
     /// The transaction of a write to `table` that claims inside it, once
     /// the hooks ran.
-    async fn begin_open(
-        table: &str,
-        pool: &Pool,
-    ) -> Result<crate::sql::WriteTx, crate::sql::ExecError> {
+    async fn begin_open(table: &str, pool: &Pool) -> Result<WriteTx, ExecError> {
         #[cfg(feature = "tenancy")]
-        if crate::tenancy::org_host::is_claimed_table(table) {
-            return crate::sql::claim_write_tx(pool).await;
+        if org_host::is_claimed_table(table) {
+            return sql::claim_write_tx(pool).await;
         }
         let _ = table;
-        crate::sql::write_tx(pool).await
+        sql::write_tx(pool).await
     }
 
     /// Whether the write claims anything, and so needs its own transaction.
@@ -5673,22 +5541,18 @@ impl RoutingClaims {
     }
 
     /// The write's transaction, an edited tenant's values already claimed.
-    async fn begin(&self, pool: &Pool, pk: &SqlValue) -> Result<crate::sql::WriteTx, ClaimFailed> {
+    async fn begin(&self, pool: &Pool, pk: &SqlValue) -> Result<WriteTx, ClaimFailed> {
         #[cfg(feature = "tenancy")]
         return Ok(self.claims.begin(pool, pk).await?);
         #[cfg(not(feature = "tenancy"))]
         {
             let _ = pk;
-            Ok(crate::sql::write_tx(pool).await?)
+            Ok(sql::write_tx(pool).await?)
         }
     }
 
     /// Claim or check what only the written row in `tx` could claim.
-    async fn after_write(
-        &self,
-        tx: &mut crate::sql::PoolTx<'_>,
-        pk: &SqlValue,
-    ) -> Result<(), ClaimFailed> {
+    async fn after_write(&self, tx: &mut PoolTx<'_>, pk: &SqlValue) -> Result<(), ClaimFailed> {
         #[cfg(feature = "tenancy")]
         return Ok(self.claims.after_write(tx, pk).await?);
         #[cfg(not(feature = "tenancy"))]
@@ -5699,11 +5563,7 @@ impl RoutingClaims {
     }
 
     /// Claim all of it in a `tx` opened before the claim was known.
-    async fn claim_in(
-        &self,
-        tx: &mut crate::sql::PoolTx<'_>,
-        pk: &SqlValue,
-    ) -> Result<(), ClaimFailed> {
+    async fn claim_in(&self, tx: &mut PoolTx<'_>, pk: &SqlValue) -> Result<(), ClaimFailed> {
         #[cfg(feature = "tenancy")]
         return Ok(self.claims.claim_in(tx, pk).await?);
         #[cfg(not(feature = "tenancy"))]
@@ -5721,8 +5581,8 @@ async fn insert_admitted(
     add_hooks: &WrittenRow,
     claims: &RoutingClaims,
     query: &InsertQuery,
-    pk_field: &'static crate::core::FieldSchema,
-) -> Result<(SqlValue, crate::sql::InsertReturningPool), ApiError> {
+    pk_field: &'static FieldSchema,
+) -> Result<(SqlValue, InsertReturningPool), ApiError> {
     // MySQL breaks two claims of one free value with a deadlock: retry once.
     let mut retry = claims.any();
     loop {
@@ -5730,12 +5590,12 @@ async fn insert_admitted(
             .begin(&acq.pool, &SqlValue::Null)
             .await
             .map_err(|e| e.into_failure("viewset::create"))?;
-        let inserted = crate::orm::audit::insert_returning_tx(&mut tx, query, pk_field).await;
+        let inserted = audit::insert_returning_tx(&mut tx, query, pk_field).await;
         let (pk, row) = match inserted {
             Ok(inserted) => inserted,
             Err(e) => {
                 let _ = tx.rollback().await;
-                if e.is_deadlock() && std::mem::take(&mut retry) {
+                if e.is_deadlock() && mem::take(&mut retry) {
                     continue;
                 }
                 return Err(write_failure("viewset::create", &e));
@@ -5757,7 +5617,7 @@ async fn insert_admitted(
         }
         if let Err(e) = claims.after_write(&mut tx, &pk).await {
             let _ = tx.rollback().await;
-            if e.is_deadlock() && std::mem::take(&mut retry) {
+            if e.is_deadlock() && mem::take(&mut retry) {
                 continue;
             }
             return Err(e.into_failure("viewset::create"));
@@ -5773,7 +5633,7 @@ async fn insert_admitted(
 /// A failed INSERT/UPDATE: as [`ApiError::database`], where a refusal by the
 /// database is the client's `400`.
 /// Field rules are checked before the write, by `WriteSet::check`.
-fn write_failure(context: &str, e: &crate::sql::ExecError) -> ApiError {
+fn write_failure(context: &str, e: &ExecError) -> ApiError {
     ApiError::database(context, e, StatusCode::BAD_REQUEST)
 }
 
@@ -5785,7 +5645,7 @@ async fn create_one(
     acq: &mut AcquiredConn,
     (write_set, add_hooks, app): (&WriteSet, &WrittenRow, Option<&AppCode<'_>>),
     (form, json, encoding): (&BodyMap, &Value, Encoding),
-    pk_field: &'static crate::core::FieldSchema,
+    pk_field: &'static FieldSchema,
     read_back: &ReadBack,
     at: NewAt<'_>,
 ) -> Response {
@@ -5793,7 +5653,7 @@ async fn create_one(
     if let Err(resp) = write_set.refuse_perm_locked(json) {
         return resp;
     }
-    if let Err(resp) = write_set.refuse_strict(state, form, crate::core::WriteKind::Insert) {
+    if let Err(resp) = write_set.refuse_strict(state, form, WriteKind::Insert) {
         return resp;
     }
     let mut collected = match write_set.new_values((form, json, encoding), None) {
@@ -5893,7 +5753,7 @@ async fn create_many(
     acq: &mut AcquiredConn,
     (write_set, add_hooks, app): (&WriteSet, &WrittenRow, Option<&AppCode<'_>>),
     rows: &[(BodyMap, Value)],
-    pk_field: &'static crate::core::FieldSchema,
+    pk_field: &'static FieldSchema,
     read_back: &ReadBack,
 ) -> Response {
     if rows.is_empty() {
@@ -5906,10 +5766,10 @@ async fn create_many(
     // so a bad row near the end of the list doesn't leave half the
     // INSERTs committed: validate the whole list before any save.
     // Strict bodies: every bad entry is named, not only the first.
-    let mut bad = crate::forms::FormErrors::default();
+    let mut bad = FormErrors::default();
     let mut bad_rows = Vec::new();
     for (i, (row, _)) in rows.iter().enumerate() {
-        let errs = write_set.strict_offenders(state, row, crate::core::WriteKind::Insert);
+        let errs = write_set.strict_offenders(state, row, WriteKind::Insert);
         for (key, msgs) in errs.fields() {
             for m in msgs {
                 bad.add(format!("{i}.{key}"), m.clone());
@@ -6006,7 +5866,7 @@ async fn create_many(
     let (tx, pks) = 'attempt: loop {
         let begun = match claiming {
             Some(c) => c.begin(&acq.pool, &SqlValue::Null).await,
-            None => crate::sql::write_tx(&acq.pool).await.map_err(Into::into),
+            None => sql::write_tx(&acq.pool).await.map_err(Into::into),
         };
         let mut tx = match begun {
             Ok(tx) => tx,
@@ -6028,7 +5888,7 @@ async fn create_many(
                 generated: vec![],
                 table_lock_wait: None,
             };
-            match crate::orm::audit::insert_tx_on(&mut tx, &query, pk_field).await {
+            match audit::insert_tx_on(&mut tx, &query, pk_field).await {
                 Ok(pk) => match add_hooks
                     .admit(&mut tx, query.model, pk_field, pk.clone())
                     .await
@@ -6036,7 +5896,7 @@ async fn create_many(
                     Ok(true) => {
                         if let Err(e) = claims.after_write(&mut tx, &pk).await {
                             let _ = tx.rollback().await;
-                            if e.is_deadlock() && std::mem::take(&mut retry) {
+                            if e.is_deadlock() && mem::take(&mut retry) {
                                 continue 'attempt;
                             }
                             return e
@@ -6061,7 +5921,7 @@ async fn create_many(
                     // Drop every row this request wrote, including the ones
                     // that succeeded before entry `i`.
                     let _ = tx.rollback().await;
-                    if e.is_deadlock() && std::mem::take(&mut retry) {
+                    if e.is_deadlock() && mem::take(&mut retry) {
                         continue 'attempt;
                     }
                     // The entry index is what the caller can act on; the
@@ -6082,7 +5942,7 @@ async fn create_many(
         break (tx, pks);
     };
     if let Err(e) = tx.commit().await {
-        return json_server_error("viewset::bulk_create::commit", &e);
+        return write_failure("viewset::bulk_create::commit", &e.into()).into_response();
     }
     wrote(state);
 
@@ -6094,9 +5954,9 @@ async fn create_many(
 async fn created_many(
     state: &ViewSetState,
     acq: &mut AcquiredConn,
-    pk_field: &'static crate::core::FieldSchema,
+    pk_field: &'static FieldSchema,
     pks: Vec<SqlValue>,
-    fields: &[&'static crate::core::FieldSchema],
+    fields: &[&'static FieldSchema],
     read_back: &ReadBack,
 ) -> Response {
     match fetch_many_by_pk_scoped(state, acq, pk_field, pks.clone(), fields, read_back).await {
@@ -6117,11 +5977,11 @@ const READ_BACK_CHUNK: usize = 500;
 async fn fetch_many_by_pk_scoped(
     state: &ViewSetState,
     acq: &mut AcquiredConn,
-    pk_field: &'static crate::core::FieldSchema,
+    pk_field: &'static FieldSchema,
     pks: Vec<SqlValue>,
-    fields: &[&'static crate::core::FieldSchema],
+    fields: &[&'static FieldSchema],
     read_back: &ReadBack,
-) -> Result<Vec<Value>, crate::sql::ExecError> {
+) -> Result<Vec<Value>, ExecError> {
     let key = |row: &Value| match row.get(pk_field.name)? {
         Value::Number(n) => Some(n.to_string()),
         Value::String(s) => Some(s.clone()),
@@ -6160,7 +6020,7 @@ async fn fetch_many_by_pk_scoped(
 async fn handle_update(
     State(state): State<Arc<ViewSetState>>,
     ItemPk(pk_raw): ItemPk,
-    req: axum::extract::Request,
+    req: Request,
 ) -> Response {
     update_inner(state, pk_raw, req, false).await
 }
@@ -6168,7 +6028,7 @@ async fn handle_update(
 async fn handle_partial_update(
     State(state): State<Arc<ViewSetState>>,
     ItemPk(pk_raw): ItemPk,
-    req: axum::extract::Request,
+    req: Request,
 ) -> Response {
     update_inner(state, pk_raw, req, true).await
 }
@@ -6176,7 +6036,7 @@ async fn handle_partial_update(
 async fn update_inner(
     state: Arc<ViewSetState>,
     pk_raw: Option<String>,
-    req: axum::extract::Request,
+    req: Request,
     partial: bool,
 ) -> Response {
     // An upserting PUT lets either codename on; `PutRights` sorts them out.
@@ -6201,7 +6061,7 @@ async fn update_inner(
     // Scope first: an update must not reach a row this principal cannot see.
     let scope = scope_filters(&state, &parts, &HashMap::new());
     let read_back = ReadBack::for_write(&state, &parts, &mut acq, scope.clone()).await;
-    let kind = crate::core::WriteKind::Update;
+    let kind = WriteKind::Update;
     let perm_locked = state.perm_locked(kind, &parts, &acq).await;
     let write_set = match WriteSet::for_request(&state, &parts, kind, perm_locked) {
         Ok(w) => w,
@@ -6258,14 +6118,14 @@ async fn update_inner(
             None => read_back.whole_row(&state, &acq).unwrap_or_default(),
         },
     };
-    let mut retry = app.is_some() && !crate::sql::in_atomic(&acq.pool);
+    let mut retry = app.is_some() && !sql::in_atomic(&acq.pool);
     let edited = loop {
         // Locked in the UPDATE's transaction, so the hooks judge the row the
         // write changes. A model audited only on a pool is read and updated
         // unlocked, rather than lose its audit entry, and only when it has
         // no row to re-check.
         let rechecks = app.is_some() || state.vs.hooks.update_rechecks(state.vs.schema.table);
-        let recorder = match crate::orm::audit::TxUpdate::for_model(state.vs.schema, rechecks) {
+        let recorder = match TxUpdate::for_model(state.vs.schema, rechecks) {
             Ok(r) => r,
             Err(e) => {
                 return write_failure("viewset::update", &e).into_response();
@@ -6288,13 +6148,9 @@ async fn update_inner(
                 // With no hook, an edit that wrote nothing just releases the row lock.
                 let keep = edited.written() || app.is_some();
                 if let Some(tx) = tx.filter(|_| keep) {
-                    if let Err(e) = crate::sql::commit_then(&acq.pool, tx, after).await {
-                        return match app {
-                            Some(_) => {
-                                Failed::write("viewset::update::commit", &e, None).into_response()
-                            }
-                            None => json_server_error("viewset::update::commit", &e),
-                        };
+                    if let Err(e) = sql::commit_then(&acq.pool, tx, after).await {
+                        // A deferred rule of the table is only checked here.
+                        return Failed::write("viewset::update::commit", &e, None).into_response();
                     }
                 }
                 break edited;
@@ -6340,7 +6196,7 @@ async fn update_inner(
 /// How an update attempt that did not fail ended.
 enum Edited {
     /// With the row as written, when the UPDATE returned it.
-    Written(Option<crate::sql::InsertReturningPool>),
+    Written(Option<InsertReturningPool>),
     /// Nothing to store: answer with the row as it is.
     Unchanged,
 }
@@ -6354,14 +6210,14 @@ impl Edited {
 /// One PUT or PATCH, ready to run in a transaction, again if need be.
 struct Edit<'a> {
     state: &'a ViewSetState,
-    parts: &'a axum::http::request::Parts,
-    buffered: &'a Result<axum::body::Bytes, BodyError>,
+    parts: &'a Parts,
+    buffered: &'a Result<Bytes, BodyError>,
     partial: bool,
     /// The URL's key, when the `PUT` may also create.
     url_key: Option<&'a upsert::UrlKey>,
     write_set: &'a WriteSet,
     scope: &'a [WhereExpr],
-    item: (&'static crate::core::FieldSchema, &'a SqlValue),
+    item: (&'static FieldSchema, &'a SqlValue),
     app: Option<&'a AppCode<'a>>,
     /// What the UPDATE returns for the answer; empty to read the row back.
     returning: Vec<&'static str>,
@@ -6371,16 +6227,13 @@ impl Edit<'_> {
     async fn attempt(
         &self,
         acq: &mut AcquiredConn,
-        mut locked: Option<(
-            crate::orm::audit::TxUpdate,
-            &mut crate::sql::PoolTx<'static>,
-        )>,
-        after: &mut Vec<crate::sql::AfterCommit>,
+        mut locked: Option<(TxUpdate, &mut PoolTx<'static>)>,
+        after: &mut Vec<AfterCommit>,
     ) -> Result<Edited, Failed> {
         let (state, write_set, partial) = (self.state, self.write_set, self.partial);
         let (pk_field, pk_val) = self.item;
         let (schema, hooked) = (state.vs.schema, self.app.is_some());
-        let kind = crate::core::WriteKind::Update;
+        let kind = WriteKind::Update;
         let bridge = write_set.bridge.as_ref();
         // The row, read before the body is parsed: hidden is a 404 before any
         // field or FK check can answer.
@@ -6427,7 +6280,7 @@ impl Edit<'_> {
                 let stored = match stored {
                     Some(stored) => Some(stored),
                     None => {
-                        let mut tx = crate::sql::write_tx(&acq.pool)
+                        let mut tx = sql::write_tx(&acq.pool)
                             .await
                             .map_err(|e| Failed::read(hooked, "viewset::update::begin", &e))?;
                         let row = bridge.read_stored(&mut tx, &stored_row).await;
@@ -6444,7 +6297,7 @@ impl Edit<'_> {
                 body
             }
             _ => {
-                serializer_validate(bridge, &json, None)?;
+                serializer_validate(bridge, &json, None, None)?;
                 json
             }
         };
@@ -6532,7 +6385,7 @@ impl Edit<'_> {
         let Some((recorder, tx)) = locked else {
             // No transaction to claim in: refuse rather than skip it.
             if claims.any() {
-                let e = crate::sql::ExecError::AuditUnsupported {
+                let e = ExecError::AuditUnsupported {
                     table: schema.table,
                     reason: "a claimed update needs an in-transaction audit",
                 };
@@ -6564,7 +6417,7 @@ impl Edit<'_> {
                     true => Ok((1, None)),
                 }
             };
-            let (n, row) = crate::orm::audit::with_link_changes(links, row)
+            let (n, row) = audit::with_link_changes(links, row)
                 .await
                 .map_err(|e| Failed::write("viewset::update", &e, None))?;
             found(n)?;
@@ -6575,7 +6428,7 @@ impl Edit<'_> {
                 .map_err(|e| Failed::write("viewset::update::links", &e, None))?;
         }
         let mut written_row = WrittenRow::edited(state, self.parts);
-        let admit = async |tx: &mut crate::sql::PoolTx<'static>, row: &WrittenRow| {
+        let admit = async |tx: &mut PoolTx<'static>, row: &WrittenRow| {
             // A write may not move the row out of the scopes or the "view" hook.
             match row.admit(tx, schema, pk_field, pk_val.clone()).await {
                 Ok(true) => Ok(()),
@@ -6615,7 +6468,7 @@ fn found(n: u64) -> Result<(), Failed> {
 async fn handle_destroy(
     State(state): State<Arc<ViewSetState>>,
     ItemPk(pk_raw): ItemPk,
-    req: axum::extract::Request,
+    req: Request,
 ) -> Response {
     let (parts, _body, acq) =
         match enter(&state, req, state.vs.perms.destroy_need(), "destroy").await {
@@ -6630,7 +6483,7 @@ async fn handle_destroy(
 async fn destroy(
     state: &Arc<ViewSetState>,
     pk_raw: Option<&str>,
-    parts: axum::http::request::Parts,
+    parts: Parts,
     mut acq: AcquiredConn,
 ) -> Response {
     let scope = scope_filters(state, &parts, &HashMap::new());
@@ -6654,7 +6507,7 @@ async fn destroy(
             Err(refused) => return perm_refusal(refused, &parts),
         },
     };
-    let app = AppCode::of(state, &acq, &parts, (None, crate::core::WriteKind::Update));
+    let app = AppCode::of(state, &acq, &parts, (None, WriteKind::Update));
     let removal = Removal {
         state,
         parts: &parts,
@@ -6663,9 +6516,9 @@ async fn destroy(
         denied: &denied,
         app: app.as_ref(),
     };
-    let mut retry = app.is_some() && !crate::sql::in_atomic(&acq.pool);
+    let mut retry = app.is_some() && !sql::in_atomic(&acq.pool);
     loop {
-        let mut tx = match crate::sql::write_tx(&acq.pool).await {
+        let mut tx = match sql::write_tx(&acq.pool).await {
             Ok(tx) => tx,
             Err(e) => {
                 return Failed::read(app.is_some(), "viewset::destroy::begin", &e).into_response()
@@ -6673,7 +6526,7 @@ async fn destroy(
         };
         let mut after = Vec::new();
         let failed = match removal.attempt(&mut acq, &mut tx, &mut after).await {
-            Ok(()) => match crate::sql::commit_then(&acq.pool, tx, after).await {
+            Ok(()) => match sql::commit_then(&acq.pool, tx, after).await {
                 Ok(()) => {
                     wrote(state);
                     return no_content();
@@ -6692,10 +6545,10 @@ async fn destroy(
 }
 
 /// Rows still pointing at it are the client's conflict, not a 500.
-fn destroy_failure(hooked: bool, e: &crate::sql::ExecError) -> Failed {
+fn destroy_failure(hooked: bool, e: &ExecError) -> Failed {
     if e.is_still_referenced() {
         tracing::warn!(target: "rustango::viewset", error = %e, "destroy refused");
-        return json_error(StatusCode::CONFLICT, crate::sql::STILL_REFERENCED).into();
+        return json_error(StatusCode::CONFLICT, sql::STILL_REFERENCED).into();
     }
     Failed::read(hooked, "viewset::destroy", e)
 }
@@ -6703,13 +6556,10 @@ fn destroy_failure(hooked: bool, e: &crate::sql::ExecError) -> Failed {
 /// One DELETE, ready to run in a transaction, again if need be.
 struct Removal<'a> {
     state: &'a ViewSetState,
-    parts: &'a axum::http::request::Parts,
+    parts: &'a Parts,
     scope: &'a [WhereExpr],
-    item: (&'static crate::core::FieldSchema, &'a SqlValue),
-    denied: &'a [(
-        &'static str,
-        crate::auth::object_permissions::cascade::Cascaded,
-    )],
+    item: (&'static FieldSchema, &'a SqlValue),
+    denied: &'a [(&'static str, Cascaded)],
     app: Option<&'a AppCode<'a>>,
 }
 
@@ -6717,8 +6567,8 @@ impl Removal<'_> {
     async fn attempt(
         &self,
         acq: &mut AcquiredConn,
-        tx: &mut crate::sql::PoolTx<'static>,
-        after: &mut Vec<crate::sql::AfterCommit>,
+        tx: &mut PoolTx<'static>,
+        after: &mut Vec<AfterCommit>,
     ) -> Result<(), Failed> {
         let (schema, parts) = (self.state.vs.schema, self.parts);
         let (pk_field, pk_val) = self.item;
@@ -6748,13 +6598,13 @@ impl Removal<'_> {
                 col,
                 pk_field.column,
                 pk_val.clone(),
-                Some(chrono::Utc::now()),
+                Some(Utc::now()),
             );
             query.where_clause = narrow(query.where_clause, self.scope.to_vec());
             query
         });
         if stamp.is_none() {
-            let refusal = crate::auth::object_permissions::cascade::cascade_refusal(
+            let refusal = cascade::cascade_refusal(
                 tx,
                 (parts, self.state.vs.hooks),
                 schema,
@@ -6765,12 +6615,11 @@ impl Removal<'_> {
                 .await
                 .map_err(|e| Failed::read(self.app.is_some(), "viewset::destroy::cascade", &e))?;
             if let Some((table, how)) = refused {
-                let msg =
-                    crate::auth::object_permissions::cascade::refusal_message(table, how.perm());
+                let msg = cascade::refusal_message(table, how.perm());
                 return Err(json_error(StatusCode::FORBIDDEN, &msg).into());
             }
         }
-        let n = crate::orm::audit::remove_rows_tx(tx, schema, (row, by_pk), stamp.as_ref())
+        let n = audit::remove_rows_tx(tx, schema, (row, by_pk), stamp.as_ref())
             .await
             .map_err(|e| destroy_failure(self.app.is_some(), &e))?;
         found(n)?;
@@ -6788,7 +6637,7 @@ impl Removal<'_> {
 /// After a committed write: the tenant resolver caches hold Org rows.
 fn wrote(state: &ViewSetState) {
     #[cfg(feature = "tenancy")]
-    crate::tenancy::org_host::routing_written(state.vs.schema.table);
+    org_host::routing_written(state.vs.schema.table);
     #[cfg(not(feature = "tenancy"))]
     let _ = state;
 }
@@ -6801,13 +6650,13 @@ struct ReadBack {
     /// What the echoed row's serializer loads.
     related: Related,
     /// The request, kept only when a "view" hook judges the row.
-    view_gate: Option<axum::http::request::Parts>,
+    view_gate: Option<Parts>,
 }
 
 impl ReadBack {
     async fn for_write(
         state: &ViewSetState,
-        parts: &axum::http::request::Parts,
+        parts: &Parts,
         acq: &mut AcquiredConn,
         scope: Vec<WhereExpr>,
     ) -> Self {
@@ -6846,7 +6695,7 @@ impl ReadBack {
     /// without RETURNING, and for a runtime model, which reads strictly.
     fn whole_row(&self, state: &ViewSetState, acq: &AcquiredConn) -> Option<Vec<&'static str>> {
         let alone = self.scope.is_empty() && self.view_gate.is_none() && self.related.is_empty();
-        let shown = |f: &&crate::core::FieldSchema| !self.pk_only || f.primary_key;
+        let shown = |f: &&FieldSchema| !self.pk_only || f.primary_key;
         (alone && !state.vs.is_runtime() && acq.pool.dialect().supports_returning()).then(|| {
             let shown = state.vs.schema.scalar_fields().filter(shown);
             shown.map(|f| f.column).collect()
@@ -6856,16 +6705,16 @@ impl ReadBack {
     /// The answer from the row a write returned with [`Self::whole_row`].
     fn echo(
         &self,
-        row: &crate::sql::InsertReturningPool,
-        pk_field: &'static crate::core::FieldSchema,
-        fields: &[&'static crate::core::FieldSchema],
-    ) -> Option<Result<Value, crate::sql::ExecError>> {
+        row: &InsertReturningPool,
+        pk_field: &'static FieldSchema,
+        fields: &[&'static FieldSchema],
+    ) -> Option<Result<Value, ExecError>> {
         if self.pk_only {
-            return row.json(&[pk_field]).map(Ok);
+            return row.json(&[pk_field]);
         }
         match &self.related.plan.bridge {
             Some(bridge) => bridge.render_written(row, &self.related),
-            None => row.json(fields).map(Ok),
+            None => row.json(fields),
         }
     }
 
@@ -6884,9 +6733,9 @@ impl ReadBack {
         &self,
         state: &ViewSetState,
         acq: &mut AcquiredConn,
-        pk_field: &'static crate::core::FieldSchema,
+        pk_field: &'static FieldSchema,
         pks: &[SqlValue],
-    ) -> Result<Vec<SqlValue>, crate::sql::ExecError> {
+    ) -> Result<Vec<SqlValue>, ExecError> {
         let Some(parts) = &self.view_gate else {
             return Ok(pks.to_vec());
         };
@@ -6899,7 +6748,7 @@ impl ReadBack {
         Ok(rows
             .iter()
             .filter(|row| hooks.allows(schema.table, "view", parts, Some(row)))
-            .filter_map(|row| crate::auth::object_permissions::row_pk(row, pk_field))
+            .filter_map(|row| object_permissions::row_pk(row, pk_field))
             .collect())
     }
 
@@ -6908,9 +6757,9 @@ impl ReadBack {
         &self,
         acq: &mut AcquiredConn,
         q: &SelectQuery,
-        pk_field: &'static crate::core::FieldSchema,
-        fields: &[&'static crate::core::FieldSchema],
-    ) -> Result<Vec<Value>, crate::sql::ExecError> {
+        pk_field: &'static FieldSchema,
+        fields: &[&'static FieldSchema],
+    ) -> Result<Vec<Value>, ExecError> {
         if self.pk_only {
             acq.select_rows_as_json(q, &[pk_field]).await
         } else {
@@ -6924,11 +6773,11 @@ impl ReadBack {
 async fn fetch_by_pk_scoped(
     state: &ViewSetState,
     acq: &mut AcquiredConn,
-    pk_field: &'static crate::core::FieldSchema,
+    pk_field: &'static FieldSchema,
     pk_val: SqlValue,
-    fields: &[&'static crate::core::FieldSchema],
+    fields: &[&'static FieldSchema],
     read_back: &ReadBack,
-) -> Result<Option<Value>, crate::sql::ExecError> {
+) -> Result<Option<Value>, ExecError> {
     let visible = read_back
         .visible(state, acq, pk_field, std::slice::from_ref(&pk_val))
         .await?;
@@ -6951,8 +6800,8 @@ async fn fetch_by_pk_scoped(
 async fn render_list(
     acq: &mut AcquiredConn,
     (select_q, related): (&SelectQuery, &Related),
-    fields: &[&'static crate::core::FieldSchema],
-) -> Result<Vec<Value>, crate::sql::ExecError> {
+    fields: &[&'static FieldSchema],
+) -> Result<Vec<Value>, ExecError> {
     match &related.plan.bridge {
         Some(bridge) => bridge.render_rows(acq, select_q, related).await,
         None => acq.select_rows_as_json(select_q, fields).await,
@@ -6965,8 +6814,8 @@ async fn render_list(
 async fn render_single(
     acq: &mut AcquiredConn,
     (select_q, related): (&SelectQuery, &Related),
-    fields: &[&'static crate::core::FieldSchema],
-) -> Result<Option<Value>, crate::sql::ExecError> {
+    fields: &[&'static FieldSchema],
+) -> Result<Option<Value>, ExecError> {
     match &related.plan.bridge {
         Some(bridge) => Ok(bridge
             .render_rows(acq, select_q, related)
@@ -7001,7 +6850,7 @@ impl From<&str> for BodyError {
 impl BodyError {
     fn into_response(self) -> Response {
         match self {
-            Self::TooLarge => json_error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
+            Self::TooLarge => ApiError::too_large(None).into_response(),
             Self::UnsupportedMediaType(Bodies::Json) => json_error(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 "request body must be application/json",
@@ -7018,7 +6867,7 @@ impl BodyError {
 /// Extract form data from both `application/x-www-form-urlencoded` and
 /// `application/json` request bodies.
 async fn extract_form_body(
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     body: Body,
     typed: Option<BodyTypes>,
     bodies: Bodies,
@@ -7048,10 +6897,7 @@ pub(crate) enum CreateBody {
 const DEFAULT_BODY_CAP: usize = 4 * 1024 * 1024;
 
 /// The whole body, up to the `BodyLimitLayer` cap or [`DEFAULT_BODY_CAP`].
-async fn read_capped(
-    parts: &axum::http::request::Parts,
-    body: Body,
-) -> Result<axum::body::Bytes, BodyError> {
+async fn read_capped(parts: &Parts, body: Body) -> Result<Bytes, BodyError> {
     // A `BodyLimitLayer`'s cap, raised or lowered, replaces the default.
     #[cfg(feature = "_http_layers")]
     let cap = crate::middleware::body_limit::stream_cap(&parts.extensions);
@@ -7060,7 +6906,7 @@ async fn read_capped(
         let _ = parts;
         None
     };
-    axum::body::to_bytes(body, cap.unwrap_or(DEFAULT_BODY_CAP))
+    body::to_bytes(body, cap.unwrap_or(DEFAULT_BODY_CAP))
         .await
         .map_err(|e| {
             // Our own cap or an outer `BodyLimitLayer` stream cap.
@@ -7073,7 +6919,7 @@ async fn read_capped(
 }
 
 pub(crate) async fn extract_create_body(
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     body: Body,
     typed: Option<BodyTypes>,
     bodies: Bodies,
@@ -7093,9 +6939,9 @@ pub(crate) async fn extract_create_body(
     let bytes = read_capped(parts, body).await?;
 
     if json {
-        let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         // Postgres refuses NUL in text: a 400 on every backend, not its 500.
-        crate::query::list_params::reject_nul_json(&value).map_err(|e| e.to_string())?;
+        list_params::reject_nul_json(&value).map_err(|e| e.to_string())?;
         // A Decimal number is read from its text; the Value holds an f64.
         let decimals =
             typed.is_some_and(|t| t.schema.scalar_fields().any(|f| f.ty == FieldType::Decimal));
@@ -7138,7 +6984,7 @@ pub(crate) async fn extract_create_body(
         // form-urlencoded (`accept_forms`): single only, no typed JSON value.
         let form = serde_urlencoded::from_bytes::<HashMap<String, String>>(&bytes)
             .map_err(|e| e.to_string())?;
-        crate::query::list_params::reject_nul_in(form.values()).map_err(|e| e.to_string())?;
+        list_params::reject_nul_in(form.values()).map_err(|e| e.to_string())?;
         let form = form
             .into_iter()
             .map(|(k, v)| (k, BodyValue::Text(v)))
@@ -7179,7 +7025,7 @@ struct FormBody<'a> {
 }
 
 impl FormBody<'_> {
-    fn read(&self, field: &crate::core::FieldSchema) -> Result<SqlValue, FormError> {
+    fn read(&self, field: &FieldSchema) -> Result<SqlValue, FormError> {
         read_member(field, self.form.get(field.name), self.encoding)
     }
 }
@@ -7194,7 +7040,7 @@ pub(crate) struct BodyTypes {
 }
 
 impl BodyTypes {
-    fn field(self, key: &str) -> Option<&'static crate::core::FieldSchema> {
+    fn field(self, key: &str) -> Option<&'static FieldSchema> {
         let column = match self.serializer {
             None => key,
             Some((names, columns)) => columns.get(names.iter().position(|n| *n == key)?)?,
@@ -7204,7 +7050,7 @@ impl BodyTypes {
 }
 
 /// The types a JSON body is decoded by, so a Json field keeps a JSON string.
-fn body_types(state: &ViewSetState, kind: crate::core::WriteKind) -> BodyTypes {
+fn body_types(state: &ViewSetState, kind: WriteKind) -> BodyTypes {
     BodyTypes {
         schema: state.vs.schema,
         serializer: state
@@ -7219,6 +7065,7 @@ fn body_types(state: &ViewSetState, kind: crate::core::WriteKind) -> BodyTypes {
 #[cfg(test)]
 mod envelope_tests {
     use super::{json_error, json_server_error, throttled_response, StatusCode};
+    use axum::http::header;
     use axum::response::IntoResponse as _;
 
     async fn body(r: axum::response::Response) -> serde_json::Value {
@@ -7233,7 +7080,7 @@ mod envelope_tests {
         let e = crate::sql::ExecError::Driver(sqlx::Error::PoolTimedOut);
         let resp = super::write_failure("t", &e).into_response();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(resp.headers()[axum::http::header::RETRY_AFTER], "1");
+        assert_eq!(resp.headers()[header::RETRY_AFTER], "1");
         assert_eq!(body(resp).await["message"], "conflict, try again");
     }
 
@@ -7266,7 +7113,7 @@ mod envelope_tests {
     #[tokio::test]
     async fn a_throttle_carries_retry_after() {
         let r = throttled_response(5);
-        assert_eq!(r.headers()[axum::http::header::RETRY_AFTER], "5");
+        assert_eq!(r.headers()[header::RETRY_AFTER], "5");
         let v = body(r).await;
         assert_eq!(
             (v["error"].as_str(), v["details"]["retry_after"].as_u64()),
@@ -7278,9 +7125,10 @@ mod envelope_tests {
 #[cfg(all(test, feature = "admin"))]
 mod body_tests {
     use super::{extract_create_body, Bodies, Body, BodyError, StatusCode};
+    use axum::http::Request;
 
     fn json_parts() -> axum::http::request::Parts {
-        let req = axum::http::Request::builder()
+        let req = Request::builder()
             .header("content-type", "application/json")
             .body(())
             .unwrap();
@@ -7319,7 +7167,7 @@ mod body_tests {
         };
         let big = format!(r#"{{"title":"{}"}}"#, "x".repeat(5 << 20));
         let post = || {
-            axum::http::Request::post("/")
+            Request::post("/")
                 .header("content-type", "application/json")
                 .body(Body::from(big.clone()))
                 .unwrap()
@@ -7336,7 +7184,7 @@ mod body_tests {
         );
         // A cap below the default lowers it.
         let small = || {
-            axum::http::Request::post("/")
+            Request::post("/")
                 .header("content-type", "application/json")
                 .body(Body::from(format!(
                     r#"{{"title":"{}"}}"#,
@@ -7367,7 +7215,7 @@ mod body_tests {
 
     /// The status a body of `content_type` gets; `None` sends no header.
     async fn status(content_type: Option<&str>, body: &'static str, bodies: Bodies) -> u16 {
-        let mut req = axum::http::Request::builder();
+        let mut req = Request::builder();
         if let Some(ct) = content_type {
             req = req.header("content-type", ct);
         }
@@ -7419,7 +7267,7 @@ mod body_tests {
     /// The 415 has the framework's error shape.
     #[tokio::test]
     async fn the_415_is_an_api_error() {
-        let parts = axum::http::Request::builder()
+        let parts = Request::builder()
             .header("content-type", "text/plain")
             .body(())
             .unwrap()
@@ -7499,6 +7347,17 @@ mod throttle_store_tests {
         assert!((0..3).all(|n| windows.contains_key(&format!("s{n}"))));
     }
 
+    /// Part of a second left counts as a whole one, or the client comes back
+    /// too early.
+    #[test]
+    fn retry_after_rounds_up() {
+        let (store, now) = (ThrottleStore::new(4), Instant::now());
+        let rule = ThrottleRule::new(1, 10);
+        store.spend("k".into(), rule, 1, now).unwrap();
+        let later = now + Duration::from_millis(5_100);
+        assert_eq!(store.spend("k".into(), rule, 1, later), Err(5));
+    }
+
     /// A rejected spend charges nothing.
     #[test]
     fn a_rejected_spend_is_free() {
@@ -7531,6 +7390,7 @@ mod throttle_store_tests {
 ))]
 mod shared_throttle_tests {
     use super::*;
+    use crate::auth::User;
     #[cfg(feature = "runtime")]
     use crate::cache::CacheError;
     use crate::cache::{testing, with_test_shared, BoxedCache};
@@ -7542,20 +7402,18 @@ mod shared_throttle_tests {
     async fn replica(mount: &str) -> Router {
         use crate::core::Model as _;
         let pool = Pool::connect("sqlite::memory:").await.unwrap();
-        ViewSet::for_model(crate::auth::User::SCHEMA, &["id"])
+        ViewSet::for_model(User::SCHEMA, &["id"])
             .allow_anonymous()
             .list_action(
                 RouteAction::new("ping", axum::http::Method::GET),
-                |_: ListCtx<crate::auth::User>| async { Ok::<_, HookError>("pong") },
+                |_: ListCtx<User>| async { Ok::<_, HookError>("pong") },
             )
             .throttle_all(2, 3600)
             .router(mount, pool)
     }
 
     async fn hit(app: &Router, uri: &str, user: i64) -> StatusCode {
-        let mut req = axum::http::Request::get(uri)
-            .body(axum::body::Body::empty())
-            .unwrap();
+        let mut req = axum::http::Request::get(uri).body(Body::empty()).unwrap();
         req.extensions_mut()
             .insert(crate::auth::AuthenticatedUser::new(
                 crate::auth::UserId::new(user),
@@ -7908,7 +7766,15 @@ mod no_tenancy_tests {
 #[cfg(all(test, feature = "sso"))]
 mod sso_table_tests {
     use super::ViewSet;
+    #[cfg(all(feature = "mcp", feature = "totp"))]
+    use crate::admin::totp_store::AdminTotp;
     use crate::core::{Model as _, ModelSchema};
+    #[cfg(all(feature = "mcp", feature = "totp"))]
+    use crate::tenancy::agents::Agent;
+    #[cfg(all(feature = "mcp", feature = "totp"))]
+    use crate::tenancy::auth_backends::ApiKey;
+    #[cfg(all(feature = "mcp", feature = "totp"))]
+    use crate::tenancy::{DbServer, OperatorTotp};
 
     fn refused(schema: &'static ModelSchema) -> bool {
         let r = std::panic::catch_unwind(|| ViewSet::for_model(schema, &["id"]));
@@ -7940,12 +7806,12 @@ mod sso_table_tests {
     #[test]
     fn viewset_refuses_credential_and_never_served_tables() {
         for s in [
-            crate::tenancy::auth_backends::ApiKey::SCHEMA,
-            crate::tenancy::agents::Agent::SCHEMA,
-            crate::tenancy::DbServer::SCHEMA,
+            ApiKey::SCHEMA,
+            Agent::SCHEMA,
+            DbServer::SCHEMA,
             crate::tenancy::TenantDatabase::SCHEMA,
-            crate::admin::totp_store::AdminTotp::SCHEMA,
-            crate::tenancy::OperatorTotp::SCHEMA,
+            AdminTotp::SCHEMA,
+            OperatorTotp::SCHEMA,
         ] {
             assert!(refused(s), "{} must be refused", s.table);
         }
@@ -7956,16 +7822,13 @@ mod sso_table_tests {
     #[test]
     fn framework_secret_columns_are_credentials() {
         for (s, f) in [
-            (crate::tenancy::auth_backends::ApiKey::SCHEMA, "key_hash"),
-            (crate::tenancy::agents::Agent::SCHEMA, "secret_hash"),
-            (crate::tenancy::DbServer::SCHEMA, "admin_password"),
-            (crate::admin::totp_store::AdminTotp::SCHEMA, "secret_base32"),
-            (
-                crate::admin::totp_store::AdminTotp::SCHEMA,
-                "pending_secret_base32",
-            ),
-            (crate::tenancy::OperatorTotp::SCHEMA, "secret"),
-            (crate::tenancy::OperatorTotp::SCHEMA, "pending_secret"),
+            (ApiKey::SCHEMA, "key_hash"),
+            (Agent::SCHEMA, "secret_hash"),
+            (DbServer::SCHEMA, "admin_password"),
+            (AdminTotp::SCHEMA, "secret_base32"),
+            (AdminTotp::SCHEMA, "pending_secret_base32"),
+            (OperatorTotp::SCHEMA, "secret"),
+            (OperatorTotp::SCHEMA, "pending_secret"),
             (
                 crate::auth::sso::provider::SsoProvider::SCHEMA,
                 "client_secret",
@@ -8000,6 +7863,7 @@ mod sso_table_tests {
 #[cfg(all(test, feature = "tenancy"))]
 mod tenant_router_tests {
     use super::*;
+    use crate::auth::User;
 
     /// Smoke: building a tenant_router shouldn't panic and must
     /// produce a usable `Router` value. The full CRUD round-trip
@@ -8011,7 +7875,7 @@ mod tenant_router_tests {
         use crate::core::Model as _;
         // Use the framework's own User schema as a stand-in —
         // it's always available and has a PK.
-        let _r = ViewSet::for_model(crate::auth::User::SCHEMA, &["id", "username"])
+        let _r = ViewSet::for_model(User::SCHEMA, &["id", "username"])
             .read_only()
             .tenant_router("/api/users");
     }
@@ -8022,7 +7886,7 @@ mod tenant_router_tests {
     #[test]
     fn tenant_router_carries_over_full_builder_chain() {
         use crate::core::Model as _;
-        let _r = ViewSet::for_model(crate::auth::User::SCHEMA, &["id", "username"])
+        let _r = ViewSet::for_model(User::SCHEMA, &["id", "username"])
             .allow_anonymous()
             .filter_fields(&["username"])
             .search_fields(&["username"])
@@ -8038,7 +7902,7 @@ mod tenant_router_tests {
         use crate::core::Model as _;
         // We can't compare PoolSource directly (no PartialEq), but we
         // can assert the discriminant via matches!.
-        let static_state = ViewSet::for_model(crate::auth::User::SCHEMA, &["id", "username"]);
+        let static_state = ViewSet::for_model(User::SCHEMA, &["id", "username"]);
         // Static can't be tested without a real PgPool; just confirm
         // the tenant variant exists and matches what we expect.
         let vs = static_state.read_only();
@@ -8052,7 +7916,6 @@ mod tenant_router_tests {
 #[cfg(all(test, feature = "mysql", feature = "tenancy"))]
 mod created_pk_tests {
     use super::*;
-    use crate::core::Model as _;
 
     #[test]
     fn a_submitted_string_pk_is_not_replaced_by_last_insert_id() {
@@ -8067,8 +7930,8 @@ mod created_pk_tests {
             vec![pk.column],
             vec![SqlValue::String("rust".into())],
         );
-        let got = crate::sql::inserted_pk(&q, &crate::sql::InsertReturningPool::MySqlAutoId(0), pk)
-            .expect("submitted pk");
+        let got =
+            sql::inserted_pk(&q, &InsertReturningPool::MySqlAutoId(0), pk).expect("submitted pk");
         assert!(
             matches!(got, SqlValue::String(ref s) if s == "rust"),
             "{got:?}"
@@ -8348,7 +8211,7 @@ mod lookup_tests {
         static AT: FieldSchema = FieldSchema::new("at", "at", FieldType::DateTime);
         let at = &AT;
         let day = |d: u32| {
-            chrono::NaiveDate::from_ymd_opt(2024, 1, d)
+            NaiveDate::from_ymd_opt(2024, 1, d)
                 .unwrap()
                 .and_time(chrono::NaiveTime::MIN)
                 .and_utc()
@@ -8620,7 +8483,8 @@ mod credential_field_tests {
 #[cfg(all(test, feature = "tenancy", feature = "sqlite"))]
 mod without_action_tests {
     use super::{ViewSet, WriteAction};
-    use crate::sql::Auto;
+    use crate::sql::{Auto, Pool};
+    use axum::body::Body;
     use axum::http::{header, Method, Request, StatusCode};
     use tower::ServiceExt as _;
 
@@ -8638,19 +8502,19 @@ mod without_action_tests {
         ViewSet::for_model(<Item as crate::core::Model>::SCHEMA, &["id", "title"]).allow_anonymous()
     }
 
-    fn req(method: Method, uri: &str) -> Request<axum::body::Body> {
+    fn req(method: Method, uri: &str) -> Request<Body> {
         Request::builder()
             .method(method)
             .uri(uri)
             .header(header::CONTENT_TYPE, "application/json")
-            .body(axum::body::Body::from(r#"{"title":"x"}"#))
+            .body(Body::from(r#"{"title":"x"}"#))
             .unwrap()
     }
 
     /// A dropped verb is refused and absent from OpenAPI; the rest still work.
     #[tokio::test]
     async fn a_dropped_action_is_not_mounted() {
-        let pool = crate::sql::Pool::connect("sqlite:file:vs_without?mode=memory&cache=shared")
+        let pool = Pool::connect("sqlite:file:vs_without?mode=memory&cache=shared")
             .await
             .unwrap();
         crate::testkit::matrix::fresh_table::<Item>(&pool).await;
@@ -8683,14 +8547,14 @@ mod without_action_tests {
     #[tokio::test]
     async fn viewset_errors_use_the_error_format() {
         use crate::http::error_format::{ErrorFormat, ErrorFormatRouterExt as _};
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let app = vs()
             .without(WriteAction::Destroy)
             .router("/items", pool)
             .error_format(ErrorFormat::ProblemDetails);
         let not_json = Request::post("/items")
             .header(header::CONTENT_TYPE, "text/plain")
-            .body(axum::body::Body::from("x"))
+            .body(Body::from("x"))
             .unwrap();
         for (req, want) in [
             (not_json, StatusCode::UNSUPPORTED_MEDIA_TYPE),

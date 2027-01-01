@@ -12,13 +12,16 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
-use std::sync::Arc;
+use rustango::tenancy::session::SessionSecret;
+use rustango::testkit;
+use std::sync::{Arc, OnceLock};
+use tokio::sync::Mutex;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::routing::get;
 use axum::Router;
-use rustango::auth::permissions::set_user_perm;
+use rustango::auth::permissions::{set_user_perm, UserId};
 use rustango::auth::principal::CurrentUser;
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::auth_backends::{
@@ -62,9 +65,9 @@ fn basic(user: &str, pass: &str) -> String {
 /// Every test here drops and re-seeds the *same* `cache=shared` database, so
 /// they cannot run unserialised — one test's `DROP TABLE` lands between a
 /// neighbour's seed and its read.
-fn lock() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    M.get_or_init(|| tokio::sync::Mutex::new(()))
+fn lock() -> &'static Mutex<()> {
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(()))
 }
 
 /// In-memory SQLite with the user table + permission tables, two users, and a
@@ -80,10 +83,10 @@ async fn setup() -> (Pool, i64) {
                 .await;
     }
     // rustango_users from `User::SCHEMA` (no hand-written DDL to drift).
-    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
+    testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("create users");
-    rustango::testkit::migrate_framework(&pool)
+    testkit::migrate_framework(&pool)
         .await
         .expect("ensure perm tables");
     ensure_api_keys_table(&pool)
@@ -95,7 +98,7 @@ async fn setup() -> (Pool, i64) {
     let alice_id = user_id(&pool, "alice").await;
     set_user_perm(
         rustango::auth::permissions::Grantor::System,
-        rustango::auth::permissions::UserId::new(alice_id),
+        UserId::new(alice_id),
         "post.add",
         true,
         &pool,
@@ -164,7 +167,7 @@ impl rustango::tenancy::OrgResolver for SoleTenant {
         _parts: &axum::http::request::Parts,
         _registry: &Pool,
     ) -> Result<Option<rustango::core::tenant::Org>, rustango::tenancy::TenancyError> {
-        Ok(Some(rustango::testkit::org_with(|o| {
+        Ok(Some(testkit::org_with(|o| {
             o.id = rustango::sql::Auto::Set(1);
             o.slug = "sole".into();
             o.display_name = "sole".into();
@@ -192,12 +195,8 @@ fn app() -> Router {
             .url_template(SOLE_TENANT_URL),
         ),
         rustango::tenancy::ChainResolver::new().push(SoleTenant),
-        rustango::tenancy::session::SessionSecret::from_bytes(
-            b"auth_backends_doc_secret_32byte!".to_vec(),
-        ),
-        rustango::tenancy::session::SessionSecret::from_bytes(
-            b"auth_backends_doc_operator_32by!".to_vec(),
-        ),
+        SessionSecret::from_bytes(b"auth_backends_doc_secret_32byte!".to_vec()),
+        SessionSecret::from_bytes(b"auth_backends_doc_operator_32by!".to_vec()),
     ));
 
     // `/admin` additionally needs the `post.add` permission. require_perm is
@@ -266,14 +265,9 @@ async fn api_key_backend_authenticates_bearer() {
     let _g = lock().lock().await;
     let (pool, alice_id) = setup().await;
     // Issue a key for alice — the plaintext token is returned once.
-    let token = create_api_key(
-        rustango::auth::permissions::UserId::new(alice_id),
-        "ci-key",
-        None,
-        &pool,
-    )
-    .await
-    .expect("create_api_key");
+    let token = create_api_key(UserId::new(alice_id), "ci-key", None, &pool)
+        .await
+        .expect("create_api_key");
     let app = app();
     let _keep = pool;
 

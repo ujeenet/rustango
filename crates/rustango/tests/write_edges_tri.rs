@@ -5,8 +5,10 @@
 
 use chrono::{DateTime, Utc};
 use rustango::prelude::*;
-use rustango::sql::{Auto, ExecError, Pool};
+use rustango::sql::{Auto, DialectKind, ExecError, Pool};
+use rustango::testkit::matrix;
 use rustango::{tri_dialect_test, Model};
+use std::time::Duration;
 use uuid::Uuid;
 
 #[derive(Model, Debug, Clone)]
@@ -60,10 +62,10 @@ pub struct Mark {
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Tag>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Mark>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Post>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Page>(pool).await;
+    matrix::fresh_table::<Tag>(pool).await;
+    matrix::fresh_table::<Mark>(pool).await;
+    matrix::fresh_table::<Post>(pool).await;
+    matrix::fresh_table::<Page>(pool).await;
 }
 
 fn is_not_found<T: std::fmt::Debug>(r: &Result<T, ExecError>) -> bool {
@@ -115,7 +117,7 @@ async fn upsert_reads_back_the_stored_created_at(pool: &Pool) {
     first.upsert(pool).await.unwrap();
     let stored: Page = Page::objects().fetch(pool).await.unwrap().remove(0);
     let t0 = *stored.created_at.get().expect("stored created_at");
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
 
     let mut second = page("two");
     second.upsert(pool).await.unwrap();
@@ -138,7 +140,7 @@ async fn upsert_of_identical_data_keeps_the_stored_created_at(pool: &Pool) {
     let mut first = page("same");
     first.upsert(pool).await.unwrap();
     let t0 = *first.created_at.get().expect("insert reads created_at");
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
 
     let mut again = page("same");
     again.upsert(pool).await.unwrap();
@@ -164,7 +166,7 @@ async fn uuid_pk_upsert_reads_the_stamp_on_insert_and_conflict(pool: &Pool) {
     let t0 = *a.created_at.get().expect("stamp on insert");
     let stored: Tag = Tag::objects().fetch(pool).await.unwrap().remove(0);
     assert_eq!(stored.created_at.get(), Some(&t0));
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
 
     let mut b = Tag {
         id: a.id,
@@ -213,9 +215,9 @@ async fn exec_error_names_not_found_and_the_db_code(pool: &Pool) {
     let err = page().insert(pool).await.unwrap_err();
     assert!(!err.is_not_found());
     let want = match pool.dialect().kind() {
-        rustango::sql::DialectKind::Postgres => "23505",
-        rustango::sql::DialectKind::Mysql => "23000",
-        rustango::sql::DialectKind::Sqlite => "2067",
+        DialectKind::Postgres => "23505",
+        DialectKind::Mysql => "23000",
+        DialectKind::Sqlite => "2067",
         other => panic!("no code expected for {other:?}"),
     };
     assert_eq!(err.db_code().as_deref(), Some(want), "{err}");

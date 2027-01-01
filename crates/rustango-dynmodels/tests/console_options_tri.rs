@@ -8,6 +8,7 @@
 mod fixture;
 
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use fixture::Site;
 use rustango::auth::permissions::{set_user_perm, Grantor};
@@ -101,7 +102,7 @@ async fn world<DB: TenantDb>(tt: &TwoTenants<DB>) -> World {
     }
     let row = json!({ "place": "Rome", "pay": "hidden-pay", "gone_at": "a word", "staff_id": 1 });
     add(&pool, "ud_visits", &row).await;
-    let jobs = TenantJobs::new().idle_poll_max(std::time::Duration::from_millis(100));
+    let jobs = TenantJobs::new().idle_poll_max(Duration::from_millis(100));
     console().jobs(&jobs).await;
     World { pool, tables, jobs }
 }
@@ -478,7 +479,7 @@ async fn an_older_question_keeps_the_options<DB: TenantDb>(tt: &TwoTenants<DB>) 
         if note.is_some_and(|n| n.finished_at.is_some()) {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let note = w
         .tables
@@ -500,7 +501,7 @@ async fn why_of(w: &World, table: &str) -> String {
         if let Some(why) = note.and_then(|n| n.error) {
             return why;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("it did not fail");
 }
@@ -575,7 +576,7 @@ async fn an_import_deletes_only_with_the_right<DB: TenantDb>(tt: &TwoTenants<DB>
             if all.iter().filter(|u| ends.contains(&u.state)).count() == n {
                 return all;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("the imports are not over");
     };

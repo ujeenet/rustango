@@ -15,6 +15,7 @@
 //! [`OAuth2Provider::new`]: super::OAuth2Provider::new
 //! [`OAuth2Provider::with_user_mapper`]: super::OAuth2Provider::with_user_mapper
 
+use serde_json::Value;
 use std::sync::Arc;
 
 use super::{IssuerRule, NormalizedUser, OAuth2Provider, OAuthError, TokenResponse};
@@ -123,22 +124,21 @@ pub fn github(
 
 fn github_mapper(
     provider: &str,
-    raw: serde_json::Value,
+    raw: Value,
     _tokens: &TokenResponse,
 ) -> Result<NormalizedUser, OAuthError> {
     let id = raw
         .get("id")
-        .and_then(serde_json::Value::as_i64)
+        .and_then(Value::as_i64)
         .ok_or(OAuthError::MissingField("id"))?
         .to_string();
     // Only `/user/emails` says whether an address is verified.
-    let emails = raw.get("emails").and_then(serde_json::Value::as_array);
-    let verified =
-        |e: &serde_json::Value| e.get("verified") == Some(&serde_json::Value::Bool(true));
+    let emails = raw.get("emails").and_then(Value::as_array);
+    let verified = |e: &Value| e.get("verified") == Some(&Value::Bool(true));
     let primary = emails
         .and_then(|l| {
             l.iter()
-                .find(|e| verified(e) && e.get("primary") == Some(&serde_json::Value::Bool(true)))
+                .find(|e| verified(e) && e.get("primary") == Some(&Value::Bool(true)))
         })
         .and_then(|e| e.get("email"))
         .and_then(|v| v.as_str());
@@ -195,7 +195,7 @@ pub fn discord(
 
 fn discord_mapper(
     provider: &str,
-    raw: serde_json::Value,
+    raw: Value,
     _tokens: &TokenResponse,
 ) -> Result<NormalizedUser, OAuthError> {
     let id = raw
@@ -206,7 +206,7 @@ fn discord_mapper(
     let email = raw.get("email").and_then(|v| v.as_str()).map(str::to_owned);
     let email_verified = raw
         .get("verified")
-        .and_then(serde_json::Value::as_bool)
+        .and_then(Value::as_bool)
         .unwrap_or(false);
     let name = raw
         .get("global_name")
@@ -299,7 +299,7 @@ pub fn facebook(
 
 fn facebook_mapper(
     provider: &str,
-    raw: serde_json::Value,
+    raw: Value,
     _tokens: &TokenResponse,
 ) -> Result<NormalizedUser, OAuthError> {
     let id = raw
@@ -356,6 +356,7 @@ pub fn keycloak(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn google_preset_endpoints() {
@@ -390,7 +391,7 @@ mod tests {
 
     #[test]
     fn github_mapper_extracts_user() {
-        let raw = serde_json::json!({
+        let raw = json!({
             "id": 583231_i64,
             "login": "octocat",
             "name": "The Octocat",
@@ -426,7 +427,7 @@ mod tests {
 
     #[test]
     fn github_mapper_reads_verified_from_user_emails() {
-        let raw = serde_json::json!({
+        let raw = json!({
             "id": 1_i64,
             "email": "public@example.com",
             "emails": [
@@ -439,7 +440,7 @@ mod tests {
         assert!(u.email_verified);
 
         // An unverified primary is not upgraded by anything else.
-        let raw = serde_json::json!({
+        let raw = json!({
             "id": 1_i64,
             "email": "victim@example.com",
             "emails": [{"email": "victim@example.com", "primary": true, "verified": false}],
@@ -451,7 +452,7 @@ mod tests {
 
     #[test]
     fn facebook_email_is_not_assumed_verified() {
-        let raw = serde_json::json!({"id": "1", "email": "alice@fb.com"});
+        let raw = json!({"id": "1", "email": "alice@fb.com"});
         let u = facebook_mapper("facebook", raw, &no_tokens()).unwrap();
         assert!(!u.email_verified);
     }
@@ -467,7 +468,7 @@ mod tests {
 
     #[test]
     fn github_mapper_falls_back_to_login_for_name() {
-        let raw = serde_json::json!({"id": 1_i64, "login": "alice"});
+        let raw = json!({"id": 1_i64, "login": "alice"});
         let tokens = TokenResponse {
             access_token: "x".into(),
             refresh_token: None,
@@ -484,7 +485,7 @@ mod tests {
 
     #[test]
     fn discord_mapper_builds_avatar_url() {
-        let raw = serde_json::json!({
+        let raw = json!({
             "id": "80351110224678912",
             "username": "Nelly",
             "global_name": "Nelly!",
@@ -512,7 +513,7 @@ mod tests {
 
     #[test]
     fn discord_mapper_falls_back_to_username_when_no_global_name() {
-        let raw = serde_json::json!({
+        let raw = json!({
             "id": "1",
             "username": "alice",
         });
@@ -537,7 +538,7 @@ mod tests {
 
     #[test]
     fn facebook_mapper_pulls_nested_avatar() {
-        let raw = serde_json::json!({
+        let raw = json!({
             "id": "10001",
             "name": "Alice",
             "email": "alice@fb.com",

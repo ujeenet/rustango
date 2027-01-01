@@ -6,12 +6,15 @@
 
 #![cfg(all(feature = "sqlite", feature = "manage"))]
 
+use rustango::migrate::file;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use tokio::sync::Mutex;
 
 use rustango::migrate::callbacks::MigrationCallbackFut;
-use rustango::register_migration_callback;
 use rustango::sql::Pool;
+use rustango::{register_migration_callback, sql};
 use serde_json::{json, Value};
 
 fn root(tag: &str) -> PathBuf {
@@ -27,8 +30,8 @@ fn scratch(label: &str) -> PathBuf {
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)
     ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
     dir
 }
 
@@ -37,7 +40,7 @@ fn copy_of(tag: &str, sub: &str) -> PathBuf {
     let dst = scratch(&format!("{tag}_{sub}").replace(['.', '/'], "_"));
     for entry in std::fs::read_dir(root(tag).join(sub)).unwrap() {
         let path = entry.unwrap().path();
-        std::fs::copy(&path, dst.join(path.file_name().unwrap())).unwrap();
+        fs::copy(&path, dst.join(path.file_name().unwrap())).unwrap();
     }
     dst
 }
@@ -54,7 +57,7 @@ async fn manage(pool: &Pool, dir: &Path, args: &[&str]) -> Result<String, String
 static SEEDED: AtomicUsize = AtomicUsize::new(0);
 
 /// Held across a v1 apply so parallel tests count only their own callback run.
-static SEED_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SEED_LOCK: Mutex<()> = Mutex::const_new(());
 
 fn seed(_pool: Pool) -> MigrationCallbackFut {
     Box::pin(async {
@@ -74,15 +77,14 @@ register_migration_callback!("fmt_unseed", unseed);
 /// set applies on a fresh database.
 async fn v1_files_load_and_apply(tag: &str) {
     let dir = copy_of(tag, "v1");
-    let mut names: Vec<_> = std::fs::read_dir(&dir)
+    let mut names: Vec<_> = fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
     names.sort();
     assert_eq!(names.len(), 3, "{tag}: {names:?}");
     for path in &names {
-        rustango::migrate::file::load(path)
-            .unwrap_or_else(|e| panic!("{tag} {}: {e}", path.display()));
+        file::load(path).unwrap_or_else(|e| panic!("{tag} {}: {e}", path.display()));
     }
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
     let _seed = SEED_LOCK.lock().await;
@@ -114,7 +116,7 @@ async fn v1_files_from_0_80_load_and_apply() {
 async fn v1_placed_files_from_0_95_load_and_sqlite_refuses_them() {
     let dir = copy_of("v0.95.0", "v1");
     let path = dir.join("0001_initial.json");
-    let mig = rustango::migrate::file::load(&path).expect("loads");
+    let mig = file::load(&path).expect("loads");
     let fact = mig.snapshot.table("fmt_fact").expect("fmt_fact");
     assert_eq!(fact.schema.as_deref(), Some("data_warehouse"));
     assert_eq!(
@@ -132,7 +134,7 @@ async fn v1_placed_files_from_0_95_load_and_sqlite_refuses_them() {
         .await
         .expect_err("SQLite holds one database");
     assert!(err.contains("SQLite"), "{err}");
-    let made: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let made: Vec<(String,)> = sql::raw_query_pool(
         "SELECT name FROM sqlite_master WHERE name LIKE 'fmt_%'",
         vec![],
         &pool,
@@ -168,7 +170,7 @@ async fn v2_files_from_0_80_apply() {
 }
 
 fn read_file(dir: &Path, name: &str) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap()
+    serde_json::from_str(&fs::read_to_string(dir.join(name)).unwrap()).unwrap()
 }
 
 /// 0.95.0 placed tables: a schema'd `create_table` and the `was` of a
@@ -215,7 +217,7 @@ async fn v2_placed_files_from_0_95_load_and_sqlite_refuses_them() {
 
 /// `(id, state, state_after_hash)` of the project's ledger rows.
 async fn ledger(pool: &Pool) -> Vec<(String, String, String)> {
-    rustango::sql::raw_query_pool(
+    sql::raw_query_pool(
         "SELECT id, state, state_after_hash FROM __rustango_migrations_v2 ORDER BY seq",
         vec![],
         pool,
@@ -251,10 +253,10 @@ async fn v2_checkpoints_from_0_71_apply_with_the_same_state_hash() {
         let dir = copy_of("v0.71.0", "checkpoints/squash");
         let pool = Pool::connect("sqlite::memory:").await.unwrap();
         if from_files {
-            let text = std::fs::read(dir.join("0002_squash.json")).unwrap();
-            std::fs::remove_file(dir.join("0002_squash.json")).unwrap();
+            let text = fs::read(dir.join("0002_squash.json")).unwrap();
+            fs::remove_file(dir.join("0002_squash.json")).unwrap();
             manage(&pool, &dir, &["dbmigrate", "apply"]).await.unwrap();
-            std::fs::write(dir.join("0002_squash.json"), text).unwrap();
+            fs::write(dir.join("0002_squash.json"), text).unwrap();
         }
         manage(&pool, &dir, &["dbmigrate", "apply"]).await.unwrap();
         let rows = ledger(&pool).await;
@@ -262,7 +264,7 @@ async fn v2_checkpoints_from_0_71_apply_with_the_same_state_hash() {
         assert!(rows.iter().all(|(_, state, _)| state == "applied"));
         let status = manage(&pool, &dir, &["dbmigrate", "status"]).await.unwrap();
         assert!(!status.contains("pending"), "{status}");
-        rustango::sql::raw_execute_pool("UPDATE fmt_post SET rank = 1", vec![], &pool)
+        sql::raw_execute_pool("UPDATE fmt_post SET rank = 1", vec![], &pool)
             .await
             .expect("the squashed column is there");
     }
@@ -276,13 +278,13 @@ async fn an_apply_0_71_left_midway_resumes() {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
     let dump = read_file(&root("v0.71.0"), "checkpoints/adopt_midway.json");
     for sql in dump.as_array().unwrap() {
-        rustango::sql::raw_execute_pool(sql.as_str().unwrap(), vec![], &pool)
+        sql::raw_execute_pool(sql.as_str().unwrap(), vec![], &pool)
             .await
             .unwrap_or_else(|e| panic!("{e}: {sql}"));
     }
     let views = || async {
         let rows: Vec<(i64,)> =
-            rustango::sql::raw_query_pool("SELECT views FROM fmt_post ORDER BY id", vec![], &pool)
+            sql::raw_query_pool("SELECT views FROM fmt_post ORDER BY id", vec![], &pool)
                 .await
                 .unwrap();
         rows.into_iter().map(|(v,)| v).collect::<Vec<_>>()
@@ -299,7 +301,7 @@ async fn an_apply_0_71_left_midway_resumes() {
     let after = ledger(&pool).await;
     assert_eq!(before[1].2, after[1].2, "the state hash stays");
     assert_eq!(states(after), ["applied", "applied"]);
-    let kinds: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let kinds: Vec<(String,)> = sql::raw_query_pool(
         "SELECT kind FROM __rustango_migrations_v2_events WHERE kind = 'resumed'",
         vec![],
         &pool,
@@ -317,8 +319,7 @@ async fn v2_file_from_a_newer_release_says_upgrade() {
     for bump in ["format", "op"] {
         let dir = copy_of("v0.80.0", "v2");
         let path = dir.join("0001_initial.json");
-        let mut file: Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut file: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         // A newer release adds a key along with the bump.
         if bump == "format" {
             file["format"] = json!(999);
@@ -327,7 +328,7 @@ async fn v2_file_from_a_newer_release_says_upgrade() {
             file["operations"][0]["v"] = json!(999);
             file["operations"][0]["added_later"] = json!(true);
         }
-        std::fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).unwrap();
+        fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).unwrap();
         let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let err = manage(&pool, &dir, &["dbmigrate", "check", "--offline"])
             .await
@@ -340,7 +341,7 @@ async fn v2_file_from_a_newer_release_says_upgrade() {
 
 #[allow(dead_code)]
 fn read_json(tag: &str, rel: &str) -> Value {
-    let text = std::fs::read_to_string(root(tag).join(rel)).unwrap();
+    let text = fs::read_to_string(root(tag).join(rel)).unwrap();
     serde_json::from_str(&text).unwrap()
 }
 
@@ -451,7 +452,7 @@ fn oauth2_flow_from_older_releases_decodes() {
 #[test]
 fn signed_values_from_older_releases_load() {
     for tag in PAYLOAD_TAGS {
-        let token = std::fs::read_to_string(root(tag).join("payloads/signing_dumps.txt")).unwrap();
+        let token = fs::read_to_string(root(tag).join("payloads/signing_dumps.txt")).unwrap();
         let v: Value =
             rustango::crypto::signing::loads(token.trim(), "fmt.salt", b"k3y", None).unwrap();
         assert_eq!(v, json!({"user": 9}), "{tag}");

@@ -7,10 +7,12 @@
 //! and this asserts the two really do land on one table rather than two
 //! code paths that merely look alike.
 
+#[cfg(feature = "manage")]
+use std::env;
 use std::sync::Arc;
 
 use rustango::sql::{sqlx, Pool};
-use rustango::tenancy::{org_host, TenantPools};
+use rustango::tenancy::{manage, org_host, TenantPools};
 
 struct Booted {
     pools: Arc<TenantPools<sqlx::Sqlite>>,
@@ -30,7 +32,7 @@ async fn boot() -> Booted {
     let migrations = tempfile::tempdir().expect("migrations dir");
 
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
+    manage::run_with_writer(
         pools.as_ref(),
         &url,
         migrations.path(),
@@ -54,7 +56,7 @@ impl Booted {
     async fn run(&self, args: &[&str]) -> Result<String, String> {
         let mut buf: Vec<u8> = Vec::new();
         let argv = rustango::testkit::routed_args(args);
-        rustango::tenancy::manage::run_with_writer(
+        manage::run_with_writer(
             self.pools.as_ref(),
             &self.url,
             self.migrations.path(),
@@ -396,7 +398,7 @@ async fn purge_deletes_brand_files_from_the_cli_store() {
     let store: BoxedStorage = Arc::new(InMemoryStorage::new());
     store.save("brandco/logo.png", b"png").await.unwrap();
     // The only test here that reads the env.
-    std::env::set_var("DATABASE_URL", &b.url);
+    env::set_var("DATABASE_URL", &b.url);
     let ran = rustango::manage::Cli::new()
         .tenancy()
         .migrations_dir(b.migrations.path())
@@ -413,7 +415,7 @@ async fn purge_deletes_brand_files_from_the_cli_store() {
             .to_vec(),
         )
         .await;
-    std::env::remove_var("DATABASE_URL");
+    env::remove_var("DATABASE_URL");
     ran.expect("purge");
     assert!(!store.exists("brandco/logo.png").await.unwrap());
 }

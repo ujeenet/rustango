@@ -11,6 +11,9 @@ mod uploads;
 mod words;
 mod workers;
 
+#[cfg(feature = "tenancy")]
+use rustango::tenancy::TenancyError;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::OnceLock;
@@ -24,7 +27,7 @@ use rustango::__dynmodels::{
 };
 use rustango::admin::AdminViewCtx;
 use rustango::core::ModelSchema;
-use rustango::sql::Pool;
+use rustango::sql::{Pool, RetryError as _};
 use rustango::storage::BoxedStorage;
 
 use super::{DynModelError, DynSpecs, DynTable, ReflectOptions, TableRules};
@@ -65,8 +68,8 @@ pub struct Console {
     schedules: Option<rustango_schedules::Schedules>,
 }
 
-impl std::fmt::Debug for Console {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Console {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Console")
             .field("rules", &self.rules)
             .field("max_upload", &self.max_upload)
@@ -164,16 +167,20 @@ impl Console {
     /// # Errors
     /// Reading the specs or writing a row failed.
     #[cfg(feature = "tenancy")]
-    pub async fn sync_permissions(
-        &self,
-        pool: &Pool,
-    ) -> Result<(), rustango::tenancy::TenancyError> {
-        use rustango::tenancy::TenancyError;
+    pub async fn sync_permissions(&self, pool: &Pool) -> Result<(), TenancyError> {
         let names = self.specs.labels(pool).await;
         for (table, _) in names.map_err(|e| TenancyError::Validation(e.to_string()))? {
             rights::list(&table, pool).await?;
         }
         Ok(())
+    }
+}
+
+/// `e` for the admin; a database that is busy or away is told apart.
+fn failed(what: &str, e: DynModelError) -> AdminTableError {
+    match e {
+        DynModelError::Exec(e) if e.__is_try_later() => AdminTableError::Database(*e),
+        e => AdminTableError::Logged(format!("{what}: {e}")),
     }
 }
 
@@ -208,7 +215,7 @@ impl AdminTables for Console {
                          {what}."
                     ))
                 }
-                e => AdminTableError::Logged(format!("runtime table `{table}`: {e}")),
+                e => failed(&format!("runtime table `{table}`"), e),
             })?;
             Ok(found.map(|t| AdminTable {
                 model: t.model.schema(),
@@ -227,15 +234,14 @@ impl AdminTables for Console {
     ) -> AdminFound<'a, RowLinks> {
         Box::pin(async move {
             let links = self.specs.admin_links(table, pool).await;
-            let why = |e| AdminTableError::Logged(format!("links to `{}`: {e}", table.table));
-            links.map_err(why)
+            links.map_err(|e| failed(&format!("links to `{}`", table.table), e))
         })
     }
 
     fn names<'a>(&'a self, pool: &'a Pool) -> AdminFound<'a, Vec<AdminTableName>> {
         Box::pin(async move {
             let names = self.specs.labels(pool).await;
-            let names = names.map_err(|e| AdminTableError::Logged(format!("runtime tables: {e}")));
+            let names = names.map_err(|e| failed("runtime tables", e));
             let one = |(name, label)| AdminTableName { name, label };
             Ok(names?.into_iter().map(one).collect())
         })

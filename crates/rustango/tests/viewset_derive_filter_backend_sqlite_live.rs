@@ -10,7 +10,7 @@ use http_body_util::BodyExt;
 use rustango::api::viewset::ViewSetFilter;
 use rustango::core::{Filter, ModelSchema, Op, SqlValue, WhereExpr};
 use rustango::sql::{Auto, Pool};
-use rustango::{Model, ViewSet};
+use rustango::{sql, Model, ViewSet};
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -57,14 +57,14 @@ async fn get(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
 #[tokio::test]
 async fn derive_filter_backend_scopes_list_and_retrieve() {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TABLE vsfb_post (id INTEGER PRIMARY KEY AUTOINCREMENT, status TEXT NOT NULL)",
         Vec::new(),
         &pool,
     )
     .await
     .unwrap();
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "INSERT INTO vsfb_post (status) VALUES ('published'), ('draft')",
         Vec::new(),
         &pool,

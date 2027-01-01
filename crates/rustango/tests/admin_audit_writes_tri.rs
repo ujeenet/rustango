@@ -9,11 +9,18 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::Router;
+use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
+use rustango::admin::Builder;
+use rustango::core::{Assignment, Filter, InsertQuery, Op, SqlValue, UpdateQuery, WhereExpr};
+use rustango::orm::audit;
 use rustango::orm::audit::AuditLog;
 use rustango::prelude::*;
-use rustango::sql::{Auto, Pool};
-use rustango::{tri_dialect_test, Model};
+use rustango::sql::{Auto, DialectKind, Pool};
+use rustango::testkit::matrix;
+use rustango::{sql, tri_dialect_test, Model};
+use serde_json::json;
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -82,7 +89,38 @@ pub struct Memo {
     #[rustango(max_length = 32)]
     pub body: String,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
+}
+
+/// Typed values and a field the admin shows as a password.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "aaw_sheet", admin(formfield_overrides = "pin:password"))]
+#[allow(dead_code)]
+pub struct Sheet {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub pin: String,
+    pub meta: serde_json::Value,
+    #[rustango(max_digits = 8, decimal_places = 2)]
+    pub price: rust_decimal::Decimal,
+}
+
+/// The same password field, logged by the ORM on its own.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "aaw_safe",
+    audit(track = "pin, note"),
+    admin(formfield_overrides = "pin:password")
+)]
+#[allow(dead_code)]
+pub struct Safe {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub pin: String,
+    #[rustango(max_length = 32)]
+    pub note: String,
 }
 
 /// A custom action that writes in the admin's transaction.
@@ -115,7 +153,7 @@ pub struct Step {
     #[rustango(max_length = 32)]
     pub note: String,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 rustango::register_admin_inline!(
@@ -169,9 +207,9 @@ async fn setup(pool: &Pool) {
     fresh_table::<Note>(pool).await;
     fresh_table::<Memo>(pool).await;
     fresh_table::<Card>(pool).await;
-    rustango::orm::audit::ensure_table(pool)
-        .await
-        .expect("audit table");
+    fresh_table::<Sheet>(pool).await;
+    fresh_table::<Safe>(pool).await;
+    audit::ensure_table(pool).await.expect("audit table");
     for t in [
         "aaw_order",
         "aaw_line",
@@ -181,6 +219,8 @@ async fn setup(pool: &Pool) {
         "aaw_step",
         "aaw_card",
         "aaw_item",
+        "aaw_sheet",
+        "aaw_safe",
     ] {
         AuditLog::delete_where("entity_table", t, pool)
             .await
@@ -191,20 +231,18 @@ async fn setup(pool: &Pool) {
 /// Make the next audit write fail: a too-long key on PG and MySQL, which
 /// check `entity_pk`'s length; no audit table on the private SQLite pool.
 async fn break_audit(pool: &Pool) -> String {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
-        rustango::testkit::matrix::drop_table(pool, "rustango_audit_log").await;
+    if pool.dialect().kind() == DialectKind::Sqlite {
+        matrix::drop_table(pool, "rustango_audit_log").await;
     }
     "k".repeat(300)
 }
 
 async fn post(pool: &Pool, uri: &str, form: &str) -> (StatusCode, String) {
-    let app = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("")
-        .build();
+    let app = Builder::new(pool.clone()).admin_prefix("").build();
     post_to(app, uri, form).await
 }
 
-async fn post_to(app: axum::Router, uri: &str, form: &str) -> (StatusCode, String) {
+async fn post_to(app: Router, uri: &str, form: &str) -> (StatusCode, String) {
     let req = Request::builder()
         .method("POST")
         .uri(uri)
@@ -352,15 +390,13 @@ async fn inline_writes_of_an_unaudited_child_are_logged(pool: &Pool) {
 
     // Best-effort: a failed audit write keeps the save. On PG a failed write
     // inside the transaction would abort it, so the save would be lost.
-    rustango::testkit::matrix::drop_table(pool, "rustango_audit_log").await;
+    matrix::drop_table(pool, "rustango_audit_log").await;
     let form = format!(
         "name=o&aaw_item-TOTAL_FORMS=1&aaw_item-INITIAL_FORMS=1\
          &aaw_item-0-id={i1}&aaw_item-0-qty=9"
     );
     let (status, body) = post(pool, &format!("/aaw_order/{o}"), &form).await;
-    rustango::orm::audit::ensure_table(pool)
-        .await
-        .expect("audit table");
+    audit::ensure_table(pool).await.expect("audit table");
     assert!(status.is_redirection(), "{status}: {body}");
     let qty: Vec<i32> = Item::objects()
         .filter("qty", 9)
@@ -388,9 +424,7 @@ async fn blank_rows_stop_at_max_num(pool: &Pool) {
             .uri(format!("/aaw_order/{o}/edit"))
             .body(Body::empty())
             .unwrap();
-        let app = rustango::admin::Builder::new(pool.clone())
-            .admin_prefix("")
-            .build();
+        let app = Builder::new(pool.clone()).admin_prefix("").build();
         let res = app.oneshot(req).await.unwrap();
         let html = res.into_body().collect().await.unwrap().to_bytes();
         let html = String::from_utf8_lossy(&html);
@@ -445,16 +479,13 @@ async fn a_rolled_back_inline_save_leaves_no_history(pool: &Pool) {
 /// An inline DELETE or UPDATE whose audit row cannot be written saves
 /// nothing.
 async fn inline_delete_and_update_audit_failure_save_nothing(pool: &Pool) {
-    use rustango::core::InsertQuery;
     let o = seed_order(pool).await;
     let base = break_audit(pool).await;
     let key = |i: usize| format!("{i}{}", &base[1..]);
     for i in 0..2 {
         let values = vec![key(i).into(), o.into(), "n".into()];
         let q = InsertQuery::new(Tag::SCHEMA, vec!["code", "order_id", "note"], values);
-        rustango::sql::insert_pool(&q, pool)
-            .await
-            .expect("seed tag");
+        sql::insert_pool(&q, pool).await.expect("seed tag");
     }
     let tag = |code: String| async move {
         Tag::objects()
@@ -505,14 +536,13 @@ async fn inline_child_audit_failure_saves_nothing(pool: &Pool) {
 
 /// One note and one live memo under `code`, written without an audit row.
 async fn seed_note_and_memo(pool: &Pool, code: &str) {
-    use rustango::core::InsertQuery;
     for (table, schema) in [("note", Note::SCHEMA), ("memo", Memo::SCHEMA)] {
         let q = InsertQuery::new(
             schema,
             vec!["code", "body"],
             vec![code.into(), table.into()],
         );
-        rustango::sql::insert_pool(&q, pool).await.expect("seed");
+        sql::insert_pool(&q, pool).await.expect("seed");
     }
 }
 
@@ -599,7 +629,7 @@ async fn deletes_and_bulk_actions_are_audited(pool: &Pool) {
 /// The status a refused write answers with: the missing-table page on
 /// SQLite (no audit table), a 500 on PG and MySQL (an overlong key).
 fn refusal_status(pool: &Pool) -> StatusCode {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         StatusCode::SERVICE_UNAVAILABLE
     } else {
         StatusCode::INTERNAL_SERVER_ERROR
@@ -610,7 +640,6 @@ fn refusal_status(pool: &Pool) -> StatusCode {
 /// writes nothing. Each write gets its own rows; leaks are
 /// collected so one run shows every path that commits.
 async fn delete_audit_failure_keeps_the_row(pool: &Pool) {
-    use rustango::core::{Assignment, Filter, Op, SqlValue, UpdateQuery, WhereExpr};
     let base = break_audit(pool).await;
     let key = |i: usize| format!("{i}{}", &base[1..]);
     let note_gone = |code: String| async move {
@@ -629,13 +658,11 @@ async fn delete_audit_failure_keeps_the_row(pool: &Pool) {
         Memo::SCHEMA,
         vec![Assignment::new(
             "deleted_at",
-            SqlValue::DateTime(chrono::Utc::now()),
+            SqlValue::DateTime(Utc::now()),
         )],
         WhereExpr::Predicate(Filter::new("code", Op::Eq, SqlValue::String(key(4)))),
     );
-    rustango::sql::update_pool(&stamp, pool)
-        .await
-        .expect("trash");
+    sql::update_pool(&stamp, pool).await.expect("trash");
 
     let mut leaks = Vec::new();
     let refused = refusal_status(pool);
@@ -662,9 +689,8 @@ async fn delete_audit_failure_keeps_the_row(pool: &Pool) {
 }
 
 /// An admin whose `stamp` action writes in the admin's transaction.
-fn stamping_admin(pool: &Pool) -> axum::Router {
-    use rustango::core::{Assignment, Filter, Op, SqlValue, UpdateQuery, WhereExpr};
-    rustango::admin::Builder::new(pool.clone())
+fn stamping_admin(pool: &Pool) -> Router {
+    Builder::new(pool.clone())
         .admin_prefix("")
         .register_action(
             "aaw_card",
@@ -678,7 +704,7 @@ fn stamping_admin(pool: &Pool) -> axum::Router {
                         vec![Assignment::new("body", SqlValue::String("stamped".into()))],
                         WhereExpr::Predicate(Filter::new("code", Op::In, SqlValue::List(pks))),
                     );
-                    rustango::sql::update_tx(&q, ctx.tx())
+                    sql::update_tx(&q, ctx.tx())
                         .await
                         .map_err(|e| rustango::admin::AdminError::Internal(e.to_string()))?;
                     Ok(())
@@ -696,7 +722,6 @@ async fn card_body(pool: &Pool, code: &str) -> String {
 /// A tx action audits in its own write's transaction, so a failed audit
 /// row undoes the action's write.
 async fn tx_action_audits_in_its_transaction(pool: &Pool) {
-    use rustango::core::InsertQuery;
     let long = "k".repeat(300);
     for code in ["a", long.as_str()] {
         let q = InsertQuery::new(
@@ -704,7 +729,7 @@ async fn tx_action_audits_in_its_transaction(pool: &Pool) {
             vec!["code", "body"],
             vec![code.into(), "card".into()],
         );
-        rustango::sql::insert_pool(&q, pool).await.expect("seed");
+        sql::insert_pool(&q, pool).await.expect("seed");
     }
     let (status, body) = post_to(
         stamping_admin(pool),
@@ -770,6 +795,55 @@ async fn inline_delete_stamps_a_soft_delete_child(pool: &Pool) {
     );
 }
 
+/// The log holds what was stored: JSON as JSON, a decimal at its scale.
+async fn a_logged_value_is_the_stored_one(pool: &Pool) {
+    let form = "pin=first&meta=%7B%22a%22%3A%5B1%5D%7D&price=1.5";
+    let (status, body) = post(pool, "/aaw_sheet", form).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let id = Sheet::objects().fetch(pool).await.expect("sheet")[0].id;
+    let id = id.get().expect("pk");
+    let form = "pin=second&meta=%7B%22a%22%3A%5B2%5D%7D&price=1.50";
+    let (status, body) = post(pool, &format!("/aaw_sheet/{id}"), form).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let rows = audit_rows(pool, "aaw_sheet").await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let (created, updated) = (&rows[0].2, &rows[1].2);
+    assert_eq!(created["meta"], json!({"a": [1]}), "{created}");
+    let meta = json!({"before": {"a": [1]}, "after": {"a": [2]}});
+    assert_eq!(updated["meta"], meta, "{updated}");
+    assert!(updated.get("price").is_none(), "1.5 is 1.50: {updated}");
+    for changes in [created, updated] {
+        let text = changes.to_string();
+        assert!(
+            !text.contains("first") && !text.contains("second"),
+            "{text}"
+        );
+    }
+}
+
+/// A field the admin shows as a password is masked in the ORM's own entries.
+async fn an_orm_write_masks_a_password_field(pool: &Pool) {
+    let mut safe = Safe {
+        id: Auto::default(),
+        pin: "first".into(),
+        note: "a".into(),
+    };
+    safe.save(pool).await.expect("insert");
+    safe.pin = "second".into();
+    safe.note = "b".into();
+    safe.save(pool).await.expect("update");
+    let rows = audit_rows(pool, "aaw_safe").await;
+    assert!(!rows.is_empty(), "no entry");
+    for (_, _, changes) in &rows {
+        let text = changes.to_string();
+        assert!(
+            !text.contains("first") && !text.contains("second"),
+            "{text}"
+        );
+        assert!(changes.get("pin").is_some(), "the change is named: {text}");
+    }
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -783,5 +857,7 @@ tri_dialect_test! {
         delete_audit_failure_keeps_the_row,
         inline_delete_stamps_a_soft_delete_child,
         tx_action_audits_in_its_transaction,
+        a_logged_value_is_the_stored_one,
+        an_orm_write_masks_a_password_field,
     ],
 }

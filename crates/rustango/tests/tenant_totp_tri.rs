@@ -11,6 +11,8 @@ mod refuse_updates;
 mod secrets;
 
 use std::sync::Arc;
+use std::time::SystemTime;
+use tokio::sync::Mutex;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
@@ -24,8 +26,8 @@ use rustango::tenancy::auth_routes::{Config, JwtAuth};
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, routes::RouteConfig, tenant_console, ChainResolver,
-    SubdomainResolver, TenantDb,
+    admin::TenantAdminBuilder, authenticate_user, routes::RouteConfig, tenant_console,
+    Authenticated, ChainResolver, SubdomainResolver, TenantDb,
 };
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::tri_dialect_test;
@@ -36,14 +38,14 @@ const SECRET: &[u8] = b"tenant-totp-tri-session-secret-32";
 const PENDING: &str = "rustango_tenant_totp";
 
 /// The login throttle is process-global.
-static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SUITE: Mutex<()> = Mutex::const_new(());
 
 async fn setup(_pool: &Pool) {
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
 }
 
 fn unique(prefix: &str) -> String {
-    let n = std::time::SystemTime::now()
+    let n = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
@@ -180,6 +182,7 @@ struct Reply {
     session: Option<String>,
     pending: Option<String>,
     retry_after: bool,
+    allow: String,
     body: String,
 }
 
@@ -229,9 +232,15 @@ impl Site {
         let session = set_cookie(&res, tenant_console::COOKIE_NAME);
         let pending = set_cookie(&res, PENDING);
         let retry_after = res.headers().contains_key(header::RETRY_AFTER);
+        let allow = res
+            .headers()
+            .get(header::ALLOW)
+            .map(|v| v.to_str().unwrap().to_owned())
+            .unwrap_or_default();
         let bytes = to_bytes(res.into_body(), 1 << 20).await.unwrap();
         Reply {
             status,
+            allow,
             location,
             session,
             pending,
@@ -328,6 +337,19 @@ impl Site {
         (secret, after)
     }
 
+    /// `totp_failed` audit rows on `user` in the tenant's database.
+    async fn failed_code_rows(&self, user: &User) -> usize {
+        use rustango::sql::FetcherPool as _;
+        rustango::orm::audit::AuditLog::objects()
+            .filter("entity_pk", user.id.get().unwrap().to_string())
+            .fetch(&self.db)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.changes["action"] == "totp_failed")
+            .count()
+    }
+
     async fn jwt_login(&self, user: &User, code: Option<&str>) -> (StatusCode, serde_json::Value) {
         let mut body = serde_json::json!({"username": user.username, "password": &secrets::password("tenant-totp-tri-pw")});
         if let Some(c) = code {
@@ -355,7 +377,7 @@ impl Site {
 
 /// The code `steps` time steps from now; each sign-in needs a later step.
 fn code(secret: &TotpSecret, steps: u64) -> String {
-    let now = std::time::SystemTime::now()
+    let now = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
@@ -386,6 +408,9 @@ async fn the_password_sign_in_asks_for_the_code(pool: &Pool) {
 
         let wrong = site.code(&site.host, &pending, "000000").await;
         assert_eq!(wrong.session, None);
+        assert_eq!(site.failed_code_rows(&user).await, 1, "the wrong code");
+        site.code(&site.host, &pending, "").await;
+        assert_eq!(site.failed_code_rows(&user).await, 1, "no code is no guess");
         let right = code(&secret, 1);
         let ok = site.code(&site.host, &pending, &right).await;
         assert_eq!(ok.location, "/__admin/");
@@ -543,6 +568,36 @@ async fn the_code_step_rechecks_what_a_mint_checks(pool: &Pool) {
     }
 }
 
+/// A form page reads at most 64 KiB, before any sign-in.
+async fn a_huge_form_is_refused(pool: &Pool) {
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let huge = format!("username=a&_csrf=t&password={}", "x".repeat(70 * 1024));
+        for path in ["/__login", "/__login/totp"] {
+            let reply = site.send(&site.host, "POST", path, huge.clone(), "").await;
+            assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+        }
+    }
+}
+
+/// A page answers HEAD as GET, and a wrong method learns the right ones.
+async fn a_page_names_its_methods(pool: &Pool) {
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let send = |method: &'static str, path: &'static str| {
+            site.send(&site.host, method, path, String::new(), "")
+        };
+        let head = send("HEAD", "/__login").await;
+        assert_eq!(head.status, StatusCode::OK);
+        let put = send("PUT", "/__login").await;
+        assert_eq!(put.status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(put.allow, "GET,HEAD,POST");
+        let put = send("PUT", "/__login/totp").await;
+        assert_eq!(put.status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(put.allow, "GET,HEAD,POST");
+    }
+}
+
 /// The JWT login of an enrolled user needs `totp_code`.
 async fn the_jwt_login_needs_the_code(pool: &Pool) {
     let _g = SUITE.lock().await;
@@ -557,6 +612,7 @@ async fn the_jwt_login_needs_the_code(pool: &Pool) {
         let (status, body) = site.jwt_login(&user, Some("000000")).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(body["error"], "totp_invalid");
+        assert_eq!(site.failed_code_rows(&user).await, 1);
         let (status, body) = site.jwt_login(&user, Some(&code(&secret, 1))).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(body["access"].is_string());
@@ -597,7 +653,6 @@ async fn basic_auth_refuses_an_enrolled_user(pool: &Pool) {
 /// Wrong codes on the form, the JWT login and `CodeOwed::verify` count
 /// against one lock.
 async fn the_form_and_jwt_share_the_code_lock(pool: &Pool) {
-    use rustango::tenancy::{authenticate_user, Authenticated};
     let _g = SUITE.lock().await;
     for site in sites(pool).await {
         let user = site.user().await;
@@ -624,6 +679,11 @@ async fn the_form_and_jwt_share_the_code_lock(pool: &Pool) {
             .await
             .unwrap();
         assert!(wrong.is_none());
+        assert_eq!(
+            site.failed_code_rows(&user).await,
+            3,
+            "a code `verify` refused is not on the trail"
+        );
         for _ in 0..2 {
             assert_eq!(
                 site.jwt_login(&user, Some("000000")).await.0,
@@ -641,7 +701,6 @@ async fn the_form_and_jwt_share_the_code_lock(pool: &Pool) {
 
 /// `authenticate_user` hands back an enrolled user only for a right code.
 async fn authenticate_user_owes_the_code(pool: &Pool) {
-    use rustango::tenancy::{authenticate_user, Authenticated};
     let _g = SUITE.lock().await;
     for site in sites(pool).await {
         let user = site.user().await;
@@ -730,6 +789,145 @@ async fn a_failing_database_does_not_judge_the_code(pool: &Pool) {
     }
 }
 
+impl Site {
+    /// `path` with no CSRF token, as a form left open too long sends it.
+    async fn stale_form(&self, path: &str, form: String, cookie: &str) -> Reply {
+        let req = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(header::HOST, &self.host)
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form))
+            .unwrap();
+        let res = self.admin.clone().oneshot(req).await.unwrap();
+        let to = res.headers().get(header::LOCATION);
+        Reply {
+            status: res.status(),
+            location: to.map_or("", |v| v.to_str().unwrap()).to_owned(),
+            session: set_cookie(&res, tenant_console::COOKIE_NAME),
+            pending: set_cookie(&res, PENDING),
+            retry_after: false,
+            allow: String::new(),
+            body: String::new(),
+        }
+    }
+}
+
+const STALE: &str = "Your session expired or the form was invalid. Please try again.";
+
+/// A form whose CSRF token is gone comes back with a message and its `next`,
+/// not as a bare 403, on the password and the code step.
+async fn an_expired_form_is_shown_again(pool: &Pool) {
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let user = site.user().await;
+        let password = secrets::password("tenant-totp-tri-pw");
+        let form = format!(
+            "username={}&password={password}&next=%2F__admin%2Fposts",
+            user.username
+        );
+        let sent = site.stale_form("/__login", form, "").await;
+        assert_eq!((sent.status, sent.session), (StatusCode::SEE_OTHER, None));
+        let page = site
+            .send(&site.host, "GET", &sent.location, String::new(), "")
+            .await;
+        assert_eq!(page.status, StatusCode::OK);
+        assert!(page.body.contains(STALE), "{}", page.body);
+        assert!(page.body.contains("<form"), "{}", page.body);
+        let next = "name=\"next\" value=\"/__admin/posts\"";
+        assert!(page.body.contains(next), "lost its next: {}", page.body);
+
+        site.enrol(&user).await;
+        let pending = site.login(&user).await.pending.expect("pending");
+        let sent = site
+            .stale_form("/__login/totp", "totp_code=123456".into(), &pending)
+            .await;
+        assert_eq!((sent.status, sent.session), (StatusCode::SEE_OTHER, None));
+        assert!(sent.pending.is_none(), "the password step was thrown away");
+        let page = site
+            .send(&site.host, "GET", &sent.location, String::new(), &pending)
+            .await;
+        assert!(page.body.contains(STALE), "{}", page.body);
+        assert!(page.body.contains("name=\"totp_code\""), "{}", page.body);
+        assert_eq!(site.failed_code_rows(&user).await, 0);
+    }
+}
+
+/// All tenants share one signing key: a message is bound to its tenant.
+async fn a_message_shows_only_on_the_tenant_that_signed_it(pool: &Pool) {
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let form = format!("username={}&password=wrong&_csrf=t", unique("nobody"));
+        let sent = site.send(&site.host, "POST", "/__login", form, "").await;
+        for (host, shown) in [(&site.host, true), (&site.other_host, false)] {
+            let page = site
+                .send(host, "GET", &sent.location, String::new(), "")
+                .await;
+            assert_eq!(page.status, StatusCode::OK);
+            let has = page.body.contains("Invalid credentials");
+            assert_eq!(has, shown, "{host}: {}", page.body);
+        }
+    }
+}
+
+/// The page's query survives the sign-in; a POST has no page to come back to.
+async fn a_sign_in_comes_back_to_the_page_asked_for(pool: &Pool) {
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let page = "/__admin/posts?page=2";
+        let asked = site.send(&site.host, "GET", page, String::new(), "").await;
+        let want = "/__login?next=%2F__admin%2Fposts%3Fpage%3D2";
+        assert_eq!(asked.location, want);
+        let path = "/__admin/posts/1/delete";
+        let sent = site.send(&site.host, "POST", path, String::new(), "").await;
+        assert_eq!(sent.location, "/__login");
+    }
+}
+
+/// A login signal names the route the client called, not a typed-in one.
+async fn a_jwt_login_signals_its_own_path(pool: &Pool) {
+    static PATHS: Mutex<Vec<(String, Option<String>)>> = Mutex::const_new(Vec::new());
+    let _g = SUITE.lock().await;
+    rustango::orm::signals::auth::connect_user_logged_in(|ctx| async move {
+        PATHS.lock().await.push((ctx.username, ctx.request.path));
+    });
+    for site in sites(pool).await {
+        let user = site.user().await;
+        let (status, _) = site.jwt_login(&user, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let seen = PATHS.lock().await;
+        let path = seen.iter().find(|(name, _)| *name == user.username);
+        let path = path.and_then(|(_, p)| p.as_deref());
+        assert_eq!(path, Some("/api/auth/login"));
+    }
+}
+
+/// Every 401 of the JWT routes carries a challenge.
+async fn a_refused_token_names_its_scheme(pool: &Pool) {
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let login = r#"{"username":"nobody","password":"wrong"}"#;
+        for (path, body) in [("login", login), ("refresh", r#"{"refresh":"x"}"#)] {
+            let req = Request::builder()
+                .method("POST")
+                .uri(format!("/api/auth/{path}"))
+                .header(header::HOST, &site.host)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap();
+            let res = site.jwt.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{path}");
+            let scheme = res.headers().get(header::WWW_AUTHENTICATE);
+            assert_eq!(
+                scheme.map(|v| v.to_str().unwrap()),
+                Some("Bearer"),
+                "{path}"
+            );
+        }
+    }
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -740,8 +938,15 @@ tri_dialect_test! {
         a_pending_cookie_stays_on_its_tenant,
         the_code_step_rechecks_what_a_mint_checks,
         the_jwt_login_needs_the_code,
+        a_huge_form_is_refused,
+        a_page_names_its_methods,
         basic_auth_refuses_an_enrolled_user,
         the_form_and_jwt_share_the_code_lock,
         a_failing_database_does_not_judge_the_code,
+        an_expired_form_is_shown_again,
+        a_message_shows_only_on_the_tenant_that_signed_it,
+        a_sign_in_comes_back_to_the_page_asked_for,
+        a_refused_token_names_its_scheme,
+        a_jwt_login_signals_its_own_path,
     ],
 }

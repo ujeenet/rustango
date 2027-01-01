@@ -4,6 +4,10 @@
 //! pagination shape is small and depends on nothing else from the
 //! executor's internals, so it lives in its own file.
 
+use crate::core::{DistinctMode, SelectQuery};
+use crate::sql::writers::Sql;
+use crate::sql::{writers, CompiledStatement, Dialect, SqlError};
+
 /// Result of [`QuerySet::fetch_paginated_on`](crate::query::QuerySet)
 /// — a slice of rows
 /// alongside the total count of matching rows in the underlying
@@ -59,18 +63,18 @@ fn inject_total_count(sql: &str) -> String {
 /// The page query: `select` plus a `__rustango_total` column holding the
 /// pre-LIMIT row count.
 pub(super) fn paginated_statement(
-    d: &dyn crate::sql::Dialect,
-    select: &crate::core::SelectQuery,
-) -> Result<crate::sql::CompiledStatement, crate::sql::SqlError> {
+    d: &dyn Dialect,
+    select: &SelectQuery,
+) -> Result<CompiledStatement, SqlError> {
     // Off PG, DISTINCT ON is a window rewrite whose outer level counts right.
     let distinct = match select.distinct {
-        Some(crate::core::DistinctMode::All) => true,
-        Some(crate::core::DistinctMode::On(_)) => d.kind() == crate::sql::DialectKind::Postgres,
+        Some(DistinctMode::All) => true,
+        Some(DistinctMode::On(_)) => d.kind() == crate::sql::DialectKind::Postgres,
         None => false,
     };
     if select.compound.is_empty() && distinct {
-        let mut b = crate::sql::writers::Sql::new(d);
-        crate::sql::writers::write_distinct_with_total(&mut b, select)?;
+        let mut b = Sql::new(d);
+        writers::write_distinct_with_total(&mut b, select)?;
         return b.finish();
     }
     if select.compound.is_empty() {
@@ -78,17 +82,17 @@ pub(super) fn paginated_statement(
         stmt.sql = inject_total_count(&stmt.sql);
         return Ok(stmt);
     }
-    let mut b = crate::sql::writers::Sql::new(d);
-    crate::sql::writers::write_compound_with_total(&mut b, select)?;
+    let mut b = Sql::new(d);
+    writers::write_compound_with_total(&mut b, select)?;
     b.finish()
 }
 
 /// The pre-LIMIT count for a page past the last row, which has no row to
 /// carry `__rustango_total`. `None` when the query has no OFFSET.
 pub(super) fn total_statement(
-    d: &dyn crate::sql::Dialect,
-    select: &crate::core::SelectQuery,
-) -> Result<Option<crate::sql::CompiledStatement>, crate::sql::SqlError> {
+    d: &dyn Dialect,
+    select: &SelectQuery,
+) -> Result<Option<CompiledStatement>, SqlError> {
     let offset = if select.compound.is_empty() {
         select.offset
     } else {

@@ -21,7 +21,7 @@
 //! the `notify_*` functions and progress stay in one process.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use serde_json::json;
 
@@ -64,7 +64,7 @@ pub fn send(frame: ScopedFrame) -> usize {
     }
     let bus = tenant_buses()
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .get(&frame.tenant)
         .cloned();
     // No channel means no stream is open for this tenant.
@@ -76,7 +76,7 @@ pub fn send(frame: ScopedFrame) -> usize {
 pub fn subscribe(tenant: &TenantSlug) -> tokio::sync::broadcast::Receiver<ScopedFrame> {
     let mut buses = tenant_buses()
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(PoisonError::into_inner);
     // Channels of tenants with no open stream are dropped here.
     buses.retain(|_, b| b.receiver_count() > 0);
     buses

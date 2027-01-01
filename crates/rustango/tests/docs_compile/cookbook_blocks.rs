@@ -61,14 +61,26 @@ mod b_85827731 {
 }
 
 // #[derive(Model)]
-mod b_6984ed0b {
+mod b_17dc508c {
     use crate::prelude::*;
     #[derive(Model)]
     #[rustango(
-        generic_fk(name = "target", ct_column = "...", pk_column = "..."),
+        generic_fk(
+            name = "target",
+            ct_column = "target_content_type_id",
+            pk_column = "target_object_pk",
+        ),
         admin(list_display = "action, target, created_at"),
     )]
-    pub struct Activity { /* ... */ }
+    pub struct Activity {
+        #[rustango(primary_key)]
+        pub id: Auto<i64>,
+        pub target_content_type_id: i64,
+        pub target_object_pk: i64,
+        pub action: String,
+        #[rustango(auto_now_add)]
+        pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    }
 }
 
 // #[derive(Model)]

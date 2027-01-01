@@ -28,6 +28,7 @@
 //! `cargo-rustango`, always — a named feature is guaranteed to exist in the
 //! version the template pins.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 fn rustango_manifest() -> PathBuf {
@@ -123,7 +124,7 @@ fn members_of(manifest: &str, feature: &str) -> Vec<String> {
 /// The `--features` menu, scraped from `main.rs` rather than imported: this is
 /// a binary crate, so the const is not reachable from an integration test.
 fn optional_features_menu() -> Vec<String> {
-    let src = std::fs::read_to_string(
+    let src = fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src")
             .join("main.rs"),
@@ -158,7 +159,7 @@ fn generate_manifest(template: &str) -> String {
             .map(|d| d.as_nanos())
             .unwrap_or(0),
     ));
-    std::fs::create_dir_all(&work).expect("scratch dir");
+    fs::create_dir_all(&work).expect("scratch dir");
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_cargo-rustango"))
         .current_dir(&work)
         .args(["rustango", "new", "probe", "--template", template])
@@ -170,8 +171,8 @@ fn generate_manifest(template: &str) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     let manifest =
-        std::fs::read_to_string(work.join("probe").join("Cargo.toml")).expect("read manifest");
-    let _ = std::fs::remove_dir_all(&work);
+        fs::read_to_string(work.join("probe").join("Cargo.toml")).expect("read manifest");
+    let _ = fs::remove_dir_all(&work);
     manifest
 }
 
@@ -182,7 +183,7 @@ fn every_template_names_only_features_the_framework_defines() {
         eprintln!("skipping: crates/rustango not alongside — not a repo checkout");
         return;
     }
-    let defined = framework_features(&std::fs::read_to_string(&manifest_path).expect("read"));
+    let defined = framework_features(&fs::read_to_string(&manifest_path).expect("read"));
     assert!(
         defined.contains(&"manage".to_owned()),
         "sanity: the feature scan found nothing useful (got {} names)",
@@ -221,7 +222,7 @@ fn the_features_menu_names_only_real_features() {
     if !manifest_path.is_file() {
         return;
     }
-    let defined = framework_features(&std::fs::read_to_string(&manifest_path).expect("read"));
+    let defined = framework_features(&fs::read_to_string(&manifest_path).expect("read"));
     let menu = optional_features_menu();
     assert!(!menu.is_empty(), "the OPTIONAL_FEATURES scan found nothing");
     for feat in &menu {
@@ -244,7 +245,7 @@ fn the_features_menu_covers_every_opt_in() {
     if !manifest_path.is_file() {
         return;
     }
-    let manifest = std::fs::read_to_string(&manifest_path).expect("read");
+    let manifest = fs::read_to_string(&manifest_path).expect("read");
     let batteries = members_of(&manifest, "batteries");
     assert!(
         batteries.contains(&"admin".to_owned()),

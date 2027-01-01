@@ -5,6 +5,7 @@
     any(feature = "postgres", feature = "mysql", feature = "sqlite")
 ))]
 
+use rustango::testkit::matrix;
 use std::collections::HashMap;
 
 use rustango::core::{
@@ -12,7 +13,7 @@ use rustango::core::{
 };
 use rustango::forms::{ModelForm, ModelFormError};
 use rustango::sql::{Auto, ExecError, FetcherPool as _, Pool, UpdaterPool as _};
-use rustango::{tri_dialect_test, Model};
+use rustango::{sql, tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "val1893_post", app = "val1893")]
@@ -59,9 +60,9 @@ pub struct Contact {
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Post>(pool).await;
-    rustango::testkit::matrix::fresh_table::<LegacyContact>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Note>(pool).await;
+    matrix::fresh_table::<Post>(pool).await;
+    matrix::fresh_table::<LegacyContact>(pool).await;
+    matrix::fresh_table::<Note>(pool).await;
     rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
@@ -99,13 +100,13 @@ fn set_status(pk: i64, status: &str) -> UpdateQuery {
 async fn update_pool_and_tx_check_choices(pool: &Pool) {
     let p = seed(pool).await;
     let pk = *p.id.get().expect("pk");
-    let err = rustango::sql::update_pool(&set_status(pk, "bogus"), pool)
+    let err = sql::update_pool(&set_status(pk, "bogus"), pool)
         .await
         .expect_err("update_pool");
     assert!(is_choice_error(&err), "{err:?}");
 
-    let mut tx = rustango::sql::transaction_pool(pool).await.expect("tx");
-    let err = rustango::sql::update_tx(&set_status(pk, "bogus"), &mut tx)
+    let mut tx = sql::transaction_pool(pool).await.expect("tx");
+    let err = sql::update_tx(&set_status(pk, "bogus"), &mut tx)
         .await
         .expect_err("update_tx");
     assert!(is_choice_error(&err), "{err:?}");

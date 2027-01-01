@@ -3,6 +3,7 @@
 
 #![cfg(feature = "sqlite")]
 
+use std::env;
 use std::process::Command;
 use std::time::Duration;
 
@@ -34,7 +35,7 @@ fn allocations() -> usize {
 #[test]
 #[ignore = "the case below starts it as a child process"]
 fn child() {
-    let Ok(case) = std::env::var("CASE") else {
+    let Ok(case) = env::var("CASE") else {
         return;
     };
     let _telemetry = Setup::new().query_spans(case != "off").init().unwrap();
@@ -50,7 +51,7 @@ fn a_query_that_is_not_sent_allocates_nothing() {
         // The control: the count sees what a span costs.
         ("recorded", "always_on", false),
     ] {
-        let done = Command::new(std::env::current_exe().unwrap())
+        let done = Command::new(env::current_exe().unwrap())
             .args(["child", "--exact", "--ignored", "--nocapture"])
             .env("CASE", case)
             .env("RUST_LOG", "warn")

@@ -157,17 +157,18 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
       
       <div class="topbar-title">
         
-    <nav class="breadcrumb" aria-label="breadcrumb">
-        <ol>
-            <li>
-                <a href="/">Admin</a>
-            </li>
-            <li>
-                <a href="/admin/post">Posts</a>
-            </li>
-        </ol>
-    </nav>
+        <nav class="breadcrumb" aria-label="breadcrumb">
+          <ol>
+            <li><a href="/">Admin</a></li>
+            
 
+
+
+<li><a href="/admin/post">Posts</a></li>
+
+          </ol>
+        </nav>
+        
         
     <h1>Cannot delete</h1>
 
@@ -228,7 +229,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
     </header>
     <main class="content">
 
-    <p class="error flash">Referenced by 2 comments</p>
+    <p class="error flash" role="alert">Referenced by 2 comments</p>
     <p>
         <a href="/admin/post">Back to Posts</a>
     </p>

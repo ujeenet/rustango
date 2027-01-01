@@ -3,8 +3,21 @@
 //! SSO signs in by this link only. A verified email creates a link just when
 //! the provider opts in, and never for a privileged account.
 
-use crate::sql::{Auto, ExecError, Pool};
-use crate::Model;
+#[cfg(feature = "admin")]
+use crate::admin::derived_fields::DeriveContext;
+#[cfg(feature = "admin")]
+use crate::admin::AdminDatabase;
+#[cfg(feature = "admin")]
+use crate::auth::object_permissions;
+use crate::core::SqlValue;
+use crate::sql::{Auto, ExecError, Pool, PoolTx};
+use crate::{migrate, sql, Model};
+use chrono::{DateTime, TimeDelta, Utc};
+use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
+use std::sync::atomic;
+use std::sync::atomic::AtomicBool;
 
 use super::NormalizedUser;
 
@@ -181,7 +194,7 @@ pub struct SsoLink {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     /// Sign-up made this link along with its user.
     #[rustango(default = "false")]
     #[rustango(help_text = "On when sign-up created the user along with this link.")]
@@ -190,7 +203,7 @@ pub struct SsoLink {
     /// The last sign-in through this link.
     #[rustango(help_text = "The last sign-in through this link.")]
     #[rustango(verbose_name = "Last used at")]
-    pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_used_at: Option<DateTime<Utc>>,
 }
 
 // A link row decides who an IdP identity signs in as.
@@ -198,53 +211,51 @@ pub struct SsoLink {
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_links",
     "add",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_links",
     "change",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_links",
     "delete",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 // A provider row can turn on email linking or add a new IdP.
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_providers",
     "add",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_providers",
     "change",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_providers",
     "delete",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 
 // The admin writes `key_sha256` from the submitted issuer and subject.
 #[cfg(feature = "admin")]
-fn derive_key<'a>(
-    ctx: crate::admin::derived_fields::DeriveContext<'a>,
-) -> crate::admin::derived_fields::DeriveFuture<'a> {
-    let crate::admin::derived_fields::DeriveContext { values, before, .. } = ctx;
+fn derive_key<'a>(ctx: DeriveContext<'a>) -> crate::admin::derived_fields::DeriveFuture<'a> {
+    let DeriveContext { values, before, .. } = ctx;
     use crate::admin::derived_fields::text;
     let issuer = text(values, before, "issuer").unwrap_or_default();
     let subject = text(values, before, "subject").unwrap_or_default();
     values.retain(|(c, _)| *c != "key_sha256");
     values.push((
         "key_sha256",
-        crate::core::SqlValue::String(key_sha256(&issuer, &subject)),
+        SqlValue::String(key_sha256(&issuer, &subject)),
     ));
     Box::pin(async { Ok::<(), String>(()) })
 }
@@ -260,11 +271,10 @@ inventory::submit! {
 #[cfg(feature = "admin")]
 pub(crate) fn admin_source_refusal(
     table: &str,
-    db: crate::admin::AdminDatabase,
-    values: &[(&'static str, crate::core::SqlValue)],
+    db: AdminDatabase,
+    values: &[(&'static str, SqlValue)],
     before: Option<&serde_json::Value>,
 ) -> Option<String> {
-    use crate::admin::AdminDatabase;
     if table != "rustango_sso_links" {
         return None;
     }
@@ -315,10 +325,10 @@ pub fn key_sha256(issuer: &str, subject: &str) -> String {
 ///
 /// # Errors
 /// Driver failures other than "already exists".
-pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+pub async fn ensure_table(pool: &Pool) -> Result<(), ExecError> {
     use crate::core::Model as _;
     let snapshot = crate::migrate::SchemaSnapshot::from_models(&[SsoLink::SCHEMA]);
-    Ok(crate::migrate::apply_idempotent(pool, &snapshot).await?)
+    Ok(migrate::apply_idempotent(pool, &snapshot).await?)
 }
 
 /// The link for `(key, subject)`, if any. Issuer and subject are compared
@@ -366,7 +376,6 @@ pub(crate) async fn subject_of(
     key: &ProviderKey,
     user_id: i64,
 ) -> Result<Option<String>, ExecError> {
-    use crate::core::SqlValue;
     let rows = SsoLink::objects()
         .filter("provider_source", key.source.as_str())
         .filter("provider_id", key.provider_id)
@@ -390,7 +399,6 @@ const LATER_COLUMNS: &[&str] = &["provisioned", "last_used_at"];
 /// The links of `(key, subject)`. A table without [`LATER_COLUMNS`] still
 /// reads, with their defaults; any other error is an error.
 async fn links_for(pool: &Pool, key: &ProviderKey, subject: &str) -> Result<Vec<SsoLink>, String> {
-    use crate::core::SqlValue;
     use crate::sql::FetcherPool as _;
     let qs = || {
         SsoLink::objects()
@@ -420,11 +428,11 @@ async fn links_for(pool: &Pool, key: &ProviderKey, subject: &str) -> Result<Vec<
         .fetch(pool)
         .await
         .map_err(|e| e.to_string())?;
-    let text = |r: &std::collections::HashMap<String, SqlValue>, c: &str| match r.get(c) {
+    let text = |r: &HashMap<String, SqlValue>, c: &str| match r.get(c) {
         Some(SqlValue::String(s)) => s.clone(),
         _ => String::new(),
     };
-    let int = |r: &std::collections::HashMap<String, SqlValue>, c: &str| match r.get(c) {
+    let int = |r: &HashMap<String, SqlValue>, c: &str| match r.get(c) {
         Some(SqlValue::I64(n)) => *n,
         Some(SqlValue::I32(n)) => i64::from(*n),
         _ => 0,
@@ -469,7 +477,7 @@ pub(crate) async fn touch(pool: &Pool, link: &SsoLink) {
     if let Err(e) = SsoLink::objects()
         .filter("id", id)
         .update()
-        .set("last_used_at", chrono::Utc::now())
+        .set("last_used_at", Utc::now())
         .execute(pool)
         .await
     {
@@ -484,7 +492,7 @@ pub(crate) async fn drop_link(pool: &Pool, link: &SsoLink) -> Result<(), String>
         .filter("id", id)
         .compile_delete()
         .map_err(|e| e.to_string())?;
-    crate::sql::delete_pool(&query, pool)
+    sql::delete_pool(&query, pool)
         .await
         .map(|_| ())
         .map_err(|e| format!("delete link {id}: {e}"))
@@ -506,33 +514,18 @@ impl UserLinks {
             _ => return Ok(None),
         };
         use crate::core::Model as _;
-        let here = crate::migrate::try_table_exists_here(pool, SsoLink::SCHEMA.table).await?;
+        let here = migrate::try_table_exists_here(pool, SsoLink::SCHEMA.table).await?;
         Ok(here.then_some(Self(sources)))
     }
 
     /// Delete the links to users `ids`, in the delete's transaction.
-    pub(crate) async fn drop_tx(
-        &self,
-        tx: &mut crate::sql::PoolTx<'_>,
-        ids: &[crate::core::SqlValue],
-    ) -> Result<u64, ExecError> {
-        use crate::core::{Column as _, SqlValue};
-        let ids: Vec<i64> = ids
-            .iter()
-            .filter_map(|v| match v {
-                SqlValue::I64(n) => Some(*n),
-                SqlValue::I32(n) => Some(i64::from(*n)),
-                _ => None,
-            })
-            .collect();
-        if ids.is_empty() {
-            return Ok(0);
-        }
+    pub(crate) async fn drop_tx(&self, tx: &mut PoolTx<'_>, ids: &[i64]) -> Result<u64, ExecError> {
+        use crate::core::Column as _;
         let query = SsoLink::objects()
-            .where_(SsoLink::user_id.is_in(ids))
+            .where_(SsoLink::user_id.is_in(ids.to_vec()))
             .where_(SsoLink::provider_source.is_in(self.0.iter().map(|s| s.as_str().to_owned())))
             .compile_delete()?;
-        crate::sql::delete_tx(&query, tx).await
+        sql::delete_tx(&query, tx).await
     }
 }
 
@@ -596,7 +589,7 @@ pub async fn create_link(
 /// # Errors
 /// As [`create_link`].
 pub async fn create_link_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     key: &ProviderKey,
     subject: &str,
     user_id: i64,
@@ -606,7 +599,7 @@ pub async fn create_link_tx(
 
 /// [`create_link_tx`]; `provisioned` marks a link sign-up made with its user.
 pub(crate) async fn insert_link_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     key: &ProviderKey,
     subject: &str,
     user_id: i64,
@@ -629,10 +622,10 @@ pub struct Account {
     pub active: bool,
     /// When the account was made, as the app tells it. Read only when
     /// [`Self::joined_at`] is unset.
-    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Option<DateTime<Utc>>,
     /// When the account row was inserted. A link older than it may be an
     /// earlier user's with the same id (a reset sequence, a restore); see [`StaleLinks`].
-    pub joined_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub joined_at: Option<DateTime<Utc>>,
 }
 
 impl Account {
@@ -657,14 +650,14 @@ impl Account {
 
     /// Set [`Self::created_at`], so a link older than the account is noticed.
     #[must_use]
-    pub const fn with_created_at(mut self, at: chrono::DateTime<chrono::Utc>) -> Self {
+    pub const fn with_created_at(mut self, at: DateTime<Utc>) -> Self {
         self.created_at = Some(at);
         self
     }
 
     /// Set [`Self::joined_at`]: the stale-link check reads it over `created_at`.
     #[must_use]
-    pub const fn with_joined_at(mut self, at: chrono::DateTime<chrono::Utc>) -> Self {
+    pub const fn with_joined_at(mut self, at: DateTime<Utc>) -> Self {
         self.joined_at = Some(at);
         self
     }
@@ -678,18 +671,15 @@ impl Account {
     }
 
     /// The time a link must not predate: `joined_at`, else `created_at`.
-    fn since(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+    fn since(&self) -> Option<DateTime<Utc>> {
         self.joined_at.or(self.created_at)
     }
 }
 
 /// Whether an account inserted at `joined` is newer than a link made at
 /// `linked`, by more than an hour of clock skew.
-pub(crate) fn outlives(
-    joined: chrono::DateTime<chrono::Utc>,
-    linked: chrono::DateTime<chrono::Utc>,
-) -> bool {
-    const SKEW: chrono::TimeDelta = chrono::TimeDelta::hours(1);
+pub(crate) fn outlives(joined: DateTime<Utc>, linked: DateTime<Utc>) -> bool {
+    const SKEW: TimeDelta = TimeDelta::hours(1);
     joined > linked + SKEW
 }
 
@@ -708,20 +698,17 @@ pub enum StaleLinks {
 }
 
 /// `true` once [`StaleLinks::Warn`] is set; the default is `Drop`.
-static WARN_STALE_LINKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WARN_STALE_LINKS: AtomicBool = AtomicBool::new(false);
 
 /// Set the process-wide [`StaleLinks`] policy, normally once at startup.
 pub fn set_stale_links(policy: StaleLinks) {
-    WARN_STALE_LINKS.store(
-        policy == StaleLinks::Warn,
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    WARN_STALE_LINKS.store(policy == StaleLinks::Warn, atomic::Ordering::Relaxed);
 }
 
 /// The current [`StaleLinks`] policy.
 #[must_use]
 pub fn stale_links() -> StaleLinks {
-    if WARN_STALE_LINKS.load(std::sync::atomic::Ordering::Relaxed) {
+    if WARN_STALE_LINKS.load(atomic::Ordering::Relaxed) {
         StaleLinks::Warn
     } else {
         StaleLinks::Drop
@@ -761,15 +748,9 @@ pub trait AccountLookup: Sync {
     /// The tenant `User` table: SSO sign-up, role and profile sync write to it.
     const TENANT_USERS: bool = false;
     /// The account with this id.
-    fn by_id(
-        &self,
-        id: i64,
-    ) -> impl std::future::Future<Output = Result<Option<Account>, String>> + Send;
+    fn by_id(&self, id: i64) -> impl Future<Output = Result<Option<Account>, String>> + Send;
     /// The account for `email` (already lowercased), matched ASCII-case-insensitively.
-    fn by_email(
-        &self,
-        email: &str,
-    ) -> impl std::future::Future<Output = Result<EmailLookup, String>> + Send;
+    fn by_email(&self, email: &str) -> impl Future<Output = Result<EmailLookup, String>> + Send;
 }
 
 /// What an email lookup found.
@@ -827,8 +808,8 @@ pub enum LinkRefusal {
     Policy(&'static str),
 }
 
-impl std::fmt::Display for LinkRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for LinkRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoSubject => write!(f, "the IdP returned no subject"),
             Self::Unverified => write!(f, "no link and no verified email"),
@@ -943,7 +924,6 @@ mod tests {
     /// insert (a reused id) does not; `created_at` only when it is unset.
     #[test]
     fn stale_reads_joined_at_over_created_at() {
-        use chrono::{TimeDelta, Utc};
         let now = Utc::now();
         let mut link = link_row(&ProviderKey::app("i").unwrap(), "s", 7, false);
         link.created_at = Auto::Set(now - TimeDelta::days(30));

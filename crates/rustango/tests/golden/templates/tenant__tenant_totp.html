@@ -116,7 +116,8 @@
     <p class="lead sub">For <strong>alice</strong> at <strong>Acme</strong></p>
   </div>
   <div class="error" role="alert">e</div>
-  <div class="flash success" role="status">s</div>
+<div class="flash success" role="status">s</div>
+
   
   <p class="sub">Add this key to your authenticator app (or import the <code>otpauth</code> link),
     then confirm with the 6-digit code it shows. Your other sessions end when you confirm.</p>
@@ -132,8 +133,7 @@
     <input type="hidden" name="_csrf" value="TOKEN">
     <div class="field">
       <label for="totp_code">Code</label>
-      <input type="text" id="totp_code" name="totp_code" inputmode="numeric"
-             autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" autofocus required>
+      <input id="totp_code" type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" autofocus required>
     </div>
     <button type="submit" class="btn btn-primary btn-block">Turn on</button>
   </form>

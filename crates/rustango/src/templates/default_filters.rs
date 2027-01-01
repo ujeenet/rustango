@@ -16,7 +16,10 @@
 //!
 //! [`register_filters`]: crate::templates::default_filters::register_filters
 
+use crate::templates::{extensions, humanize};
+use crate::text;
 use std::collections::HashMap;
+use std::str::FromStr;
 
 use serde_json::{to_value, Value};
 use tera::Tera;
@@ -80,12 +83,32 @@ pub const FILTERS: &[(&str, TeraFilterFn)] = &[
 /// [`html_tera`]: crate::templates::extensions::html_tera
 pub fn register_filters(tera: &mut Tera) {
     for &(name, filter) in FILTERS {
-        tera.register_filter(name, crate::templates::extensions::adapt_filter(filter));
+        tera.register_filter(name, extensions::adapt_filter(filter));
     }
-    tera.register_function(
-        "widthratio",
-        crate::templates::extensions::adapt_function(widthratio),
-    );
+    tera.register_function("widthratio", extensions::adapt_function(widthratio));
+}
+
+/// The argument `name`, or the one given under another name.
+fn arg<'a>(args: &'a HashMap<String, Value>, name: &str) -> Option<&'a Value> {
+    args.get(name).or_else(|| args.values().next())
+}
+
+/// The whole number in `v`, also when it was written as text.
+fn whole<T: TryFrom<i64> + FromStr>(v: &Value) -> Option<T> {
+    match v {
+        Value::Number(n) => n.as_i64().and_then(|n| T::try_from(n).ok()),
+        Value::String(s) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+/// `f` on the text `value` prints as. Null is empty text; a list or an
+/// object is not text and passes through.
+fn on_text(value: &Value, f: impl FnOnce(&str) -> String) -> extensions::Result<Value> {
+    Ok(match value {
+        Value::Array(_) | Value::Object(_) => value.clone(),
+        other => to_value(f(&value_to_string(other)))?,
+    })
 }
 
 // ------------------------------------------------------------------ pluralize
@@ -103,27 +126,24 @@ pub fn register_filters(tera: &mut Tera) {
 /// A value that is neither a number nor a collection returns `""`
 /// rather than erroring, so a typo in a variable name does not break
 /// the page.
-fn pluralize(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn pluralize(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let count = count_for_pluralize(value);
-    let arg = |k: &str| args.get(k).and_then(Value::as_str);
+    let named = |k: &str| args.get(k).and_then(Value::as_str);
     // Tera's own form: `pluralize(singular="y", plural="ies")`.
-    if arg("singular").is_some() || arg("plural").is_some() {
+    if named("singular").is_some() || named("plural").is_some() {
         let word = if count == 1 {
-            arg("singular").unwrap_or("")
+            named("singular").unwrap_or("")
         } else {
-            arg("plural").unwrap_or("s")
+            named("plural").unwrap_or("s")
         };
         return Ok(to_value(word)?);
     }
     // `suffix=`, else a lone argument under any name (positional shapes).
     let lone = (args.len() == 1).then(|| args.values().next()).flatten();
-    let suffix_arg = arg("suffix")
+    let suffix_arg = named("suffix")
         .or_else(|| lone.and_then(Value::as_str))
         .unwrap_or("s");
-    Ok(to_value(crate::text::pluralize(count, suffix_arg))?)
+    Ok(to_value(text::pluralize(count, suffix_arg))?)
 }
 
 /// The count that drives pluralize: an integer is
@@ -160,26 +180,19 @@ fn count_for_pluralize(value: &Value) -> i64 {
 ///
 /// A zero, negative or non-integer argument gives an empty string.
 /// Runs of whitespace collapse to a single space in the output.
-fn truncatewords(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn truncatewords(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         // Non-string values pass through rather than erroring.
         return Ok(value.clone());
     };
-    let n = args
-        .get("count")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-        .unwrap_or(-1);
+    let n = arg(args, "count").and_then(Value::as_i64).unwrap_or(-1);
     if n <= 0 {
         // Not `text::truncate_words(s, 0, …)`, which emits a stray
         // suffix. An empty string is the right answer here.
         return Ok(to_value("")?);
     }
     let n = usize::try_from(n).unwrap_or(0);
-    Ok(to_value(crate::text::truncate_words(s, n, " …"))?)
+    Ok(to_value(text::truncate_words(s, n, " …"))?)
 }
 
 // ------------------------------------------------------------------ linebreaks
@@ -191,17 +204,14 @@ fn truncatewords(
 /// - `"foo\nbar"` → `"<p>foo<br>bar</p>"`
 /// - `"foo\n\nbar"` → `"<p>foo</p>\n\n<p>bar</p>"`
 /// - `""` → `""` (empty input passes through, no empty `<p>`).
-fn linebreaks(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn linebreaks(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
     if s.is_empty() {
         return Ok(to_value("")?);
     }
-    Ok(to_value(crate::text::linebreaks(s, true))?)
+    Ok(to_value(text::linebreaks(s, true))?)
 }
 
 // ------------------------------------------------------------------ default_if_none
@@ -212,14 +222,9 @@ fn linebreaks(
 ///   `bio` is JSON null
 /// - `{{ "hello"|default_if_none:"x" }}` → `"hello"`
 /// - An empty string is not null, so it passes through.
-fn default_if_none(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn default_if_none(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     if value.is_null() {
-        let fallback = args
-            .get("default")
-            .or_else(|| args.values().next())
+        let fallback = arg(args, "default")
             .cloned()
             .unwrap_or(Value::String(String::new()));
         return Ok(fallback);
@@ -235,11 +240,8 @@ fn default_if_none(
 /// - `{{ 4|add:5 }}` → `"9"`
 /// - `{{ "abc"|add:"def" }}` → `"abcdef"`
 /// - `{{ [1, 2]|add:[3, 4] }}` → `"[1, 2, 3, 4]"`
-fn add(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
-    let rhs = args.get("value").or_else(|| args.values().next());
+fn add(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
+    let rhs = arg(args, "value");
     let Some(rhs) = rhs else {
         return Ok(value.clone());
     };
@@ -282,19 +284,12 @@ fn value_to_string(v: &Value) -> String {
 /// - `{{ "abc abc"|cut:"abc" }}` → `" "` (one space remains)
 ///
 /// An empty argument returns the value unchanged.
-fn cut(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn cut(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let needle = args
-        .get("needle")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    Ok(to_value(crate::text::cut(s, needle))?)
+    let needle = arg(args, "needle").and_then(Value::as_str).unwrap_or("");
+    Ok(to_value(text::cut(s, needle))?)
 }
 
 // ------------------------------------------------------------------ divisibleby
@@ -302,10 +297,7 @@ fn cut(
 /// `divisibleby` — `true` when the value divides evenly by the argument.
 /// A non-integer value or a zero divisor gives `false`. Mostly used in
 /// `{% if %}`: `{% if forloop.counter|divisibleby:3 %}new row{% endif %}`.
-fn divisibleby(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn divisibleby(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let n = match value.as_i64() {
         Some(n) => n,
         None => match value.as_f64() {
@@ -313,11 +305,7 @@ fn divisibleby(
             None => return Ok(Value::Bool(false)),
         },
     };
-    let divisor = args
-        .get("divisor")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let divisor = arg(args, "divisor").and_then(Value::as_i64).unwrap_or(0);
     if divisor == 0 {
         return Ok(Value::Bool(false));
     }
@@ -336,21 +324,12 @@ fn divisibleby(
 ///
 /// A negative precision means "at most N decimals, hidden when the
 /// value is round". Good for prices, where `$5.00` should read `$5`.
-fn floatformat(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
-    let Some(f) = value.as_f64() else {
+fn floatformat(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
+    let Some(f) = humanize::number_f64(value) else {
         return Ok(value.clone());
     };
-    let precision: i64 = args
-        .get("precision")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-        .unwrap_or(-1);
-    Ok(to_value(crate::text::numberformat::floatformat(
-        f, precision,
-    ))?)
+    let precision: i64 = arg(args, "precision").and_then(Value::as_i64).unwrap_or(-1);
+    Ok(to_value(text::numberformat::floatformat(f, precision))?)
 }
 
 // ------------------------------------------------------------------ escapejs
@@ -363,17 +342,14 @@ fn floatformat(
 /// ```
 ///
 /// Every character that means something to HTML or to JS becomes a
-/// `\uXXXX` escape: quotes, slashes, brackets, `&`, `=`, `-`, `;`,
-/// backticks, U+2028 / U+2029 and all control characters. So no input
-/// can inject `</script>` or break the JS syntax.
-fn escapejs(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+/// `\uXXXX` escape: quotes, backslashes, `<`, `>`, `&`, `=`, `-`, `;`,
+/// backticks, `$`, `{`, U+2028 / U+2029 and all control characters. So no
+/// input can inject `</script>` or break the JS syntax.
+fn escapejs(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    Ok(to_value(crate::text::escapejs(s))?)
+    Ok(to_value(text::escapejs(s))?)
 }
 
 // ------------------------------------------------------------------ yesno
@@ -385,13 +361,8 @@ fn escapejs(
 /// - `{{ null|yesno:"yes,no" }}` → `"no"` (no third token)
 ///
 /// The argument is comma-separated and defaults to `"yes,no,maybe"`.
-fn yesno(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
-    let raw = args
-        .get("choices")
-        .or_else(|| args.values().next())
+fn yesno(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
+    let raw = arg(args, "choices")
         .and_then(Value::as_str)
         .unwrap_or("yes,no,maybe");
     // null → None, bool → Some(b), anything else → Some(true).
@@ -400,7 +371,7 @@ fn yesno(
     } else {
         Some(value.as_bool().unwrap_or(true))
     };
-    Ok(to_value(crate::text::yesno(opt, raw))?)
+    Ok(to_value(text::yesno(opt, raw))?)
 }
 
 // ------------------------------------------------------------------ get_digit
@@ -412,22 +383,15 @@ fn yesno(
 /// - `{{ 1234|get_digit:5 }}` → `"0"` (past the leftmost digit)
 ///
 /// A non-integer value, or an index below 1, passes through unchanged.
-fn get_digit(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn get_digit(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(n) = value.as_i64() else {
         return Ok(value.clone());
     };
-    let idx = args
-        .get("index")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let idx = arg(args, "index").and_then(Value::as_i64).unwrap_or(0);
     if idx < 1 {
         return Ok(value.clone());
     }
-    Ok(to_value(crate::text::get_digit(n, idx))?)
+    Ok(to_value(text::get_digit(n, idx))?)
 }
 
 // ------------------------------------------------------------------ dictsort
@@ -439,18 +403,11 @@ fn get_digit(
 /// `null` and sort first. Non-list input passes through unchanged.
 ///
 /// Dotted key paths such as `"address.city"` are not supported.
-fn dictsort(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn dictsort(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(arr) = value.as_array() else {
         return Ok(value.clone());
     };
-    let key = args
-        .get("key")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let key = arg(args, "key").and_then(Value::as_str).unwrap_or("");
     if key.is_empty() {
         return Ok(value.clone());
     }
@@ -465,18 +422,11 @@ fn dictsort(
 
 /// `dictsortreversed` — [`dictsort`] in descending order. Missing-key
 /// entries count as `null`, so they sort last here.
-fn dictsortreversed(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn dictsortreversed(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(arr) = value.as_array() else {
         return Ok(value.clone());
     };
-    let key = args
-        .get("key")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let key = arg(args, "key").and_then(Value::as_str).unwrap_or("");
     if key.is_empty() {
         return Ok(value.clone());
     }
@@ -505,18 +455,11 @@ fn dictsortreversed(
 /// ```
 ///
 /// Non-string elements are stringified. Non-array input passes through.
-fn oxford_join(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn oxford_join(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(arr) = value.as_array() else {
         return Ok(value.clone());
     };
-    let conj = args
-        .get("conj")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_str)
-        .unwrap_or("and");
+    let conj = arg(args, "conj").and_then(Value::as_str).unwrap_or("and");
     let items: Vec<String> = arr
         .iter()
         .map(|v| match v {
@@ -524,7 +467,7 @@ fn oxford_join(
             other => other.to_string(),
         })
         .collect();
-    Ok(to_value(crate::text::oxford_join(&items, conj))?)
+    Ok(to_value(text::oxford_join(&items, conj))?)
 }
 
 // ------------------------------------------------------------------ initials
@@ -536,19 +479,14 @@ fn oxford_join(
 /// - `"Alice Bob"` → `"AB"`
 /// - `"alice m. bob"` → `"AMB"`
 /// - `"alice m. bob" | initials(count=2)` → `"AM"`
-fn initials(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn initials(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let limit = args
-        .get("count")
-        .or_else(|| args.values().next())
+    let limit = arg(args, "count")
         .and_then(Value::as_i64)
         .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
-    Ok(to_value(crate::text::initials(s, limit))?)
+    Ok(to_value(text::initials(s, limit))?)
 }
 
 // ------------------------------------------------------------------ truncatechars
@@ -564,22 +502,15 @@ fn initials(
 /// - `"any" | truncatechars(count=0)` → `""`
 ///
 /// A negative or non-integer `count` returns the input unchanged.
-fn truncatechars(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn truncatechars(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let n = match args
-        .get("count")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-    {
+    let n = match arg(args, "count").and_then(Value::as_i64) {
         Some(n) if n >= 0 => n as usize,
         _ => return Ok(value.clone()),
     };
-    Ok(to_value(crate::text::truncatechars(s, n))?)
+    Ok(to_value(text::truncatechars(s, n))?)
 }
 
 // ------------------------------------------------------------------ truncatechars_html / truncatewords_html
@@ -596,28 +527,21 @@ fn truncatechars(
 ///
 /// A negative or non-integer `count` returns the input unchanged;
 /// `count = 0` returns an empty string.
-fn truncatechars_html(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn truncatechars_html(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let n = match args
-        .get("count")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-    {
+    let n = match arg(args, "count").and_then(Value::as_i64) {
         Some(n) if n >= 0 => n as usize,
         _ => return Ok(value.clone()),
     };
-    // Reserve one visible char for the ellipsis.
+    // The ellipsis takes one visible char, but only a text that is cut has one.
+    let whole = text::truncate_html_chars(s, n, "…");
+    if whole == s {
+        return Ok(to_value(whole)?);
+    }
     let visible_budget = n.saturating_sub(1);
-    Ok(to_value(crate::text::truncate_html_chars(
-        s,
-        visible_budget,
-        "…",
-    ))?)
+    Ok(to_value(text::truncate_html_chars(s, visible_budget, "…"))?)
 }
 
 /// `truncatewords_html` — `truncatewords` that understands tags. It
@@ -627,22 +551,15 @@ fn truncatechars_html(
 /// {{ "<p>Joel is a slug</p>" | truncatewords_html(count=2) }}
 /// {# → "<p>Joel is …</p>" #}
 /// ```
-fn truncatewords_html(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn truncatewords_html(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let n = match args
-        .get("count")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-    {
+    let n = match arg(args, "count").and_then(Value::as_i64) {
         Some(n) if n >= 0 => n as usize,
         _ => return Ok(value.clone()),
     };
-    Ok(to_value(crate::text::truncate_html_words(s, n, " …"))?)
+    Ok(to_value(text::truncate_html_words(s, n, " …"))?)
 }
 
 // ------------------------------------------------------------------ urlize
@@ -656,19 +573,14 @@ fn truncatewords_html(
 /// {# → "see <a href=\"http://example.com\">http://example.com</a>" #}
 /// {{ comment | urlize(nofollow=true) | safe }}
 /// ```
-fn urlize_filter(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn urlize_filter(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let nofollow = args
-        .get("nofollow")
-        .or_else(|| args.values().next())
+    let nofollow = arg(args, "nofollow")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    Ok(to_value(crate::text::urlize(s, nofollow))?)
+    Ok(to_value(text::urlize(s, nofollow))?)
 }
 
 // ------------------------------------------------------------------ avoid_wrapping
@@ -680,14 +592,11 @@ fn urlize_filter(
 /// ```jinja
 /// {{ "June 5" | avoid_wrapping }}   {# → "June\u{a0}5" #}
 /// ```
-fn avoid_wrapping_filter(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn avoid_wrapping_filter(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    Ok(to_value(crate::text::avoid_wrapping(s))?)
+    Ok(to_value(text::avoid_wrapping(s))?)
 }
 
 // ------------------------------------------------------------------ normalize_whitespace
@@ -698,14 +607,11 @@ fn avoid_wrapping_filter(
 ///
 /// - `"  hello   world  "` → `"hello world"`
 /// - `"line\n\n\twith tabs"` → `"line with tabs"`
-fn normalize_whitespace(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn normalize_whitespace(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    Ok(to_value(crate::text::normalize_whitespace(s))?)
+    Ok(to_value(text::normalize_whitespace(s))?)
 }
 
 /// Total order over JSON values: null < bool < number < string < array
@@ -760,29 +666,11 @@ fn compare_values(a: &Value, b: &Value) -> std::cmp::Ordering {
 ///
 /// Tera's own `slugify` is ASCII-only: it transliterates or drops
 /// non-ASCII. Use this one when you want Unicode in URLs.
-fn slugify_unicode(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn slugify_unicode(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let mut out = String::with_capacity(s.len());
-    let mut last_was_dash = false;
-    for ch in s.to_lowercase().chars() {
-        if ch.is_alphanumeric() || ch == '_' {
-            out.push(ch);
-            last_was_dash = false;
-        } else if !last_was_dash && !out.is_empty() {
-            out.push('-');
-            last_was_dash = true;
-        }
-        // Otherwise skip: collapse the run, and never lead with a dash.
-    }
-    while out.ends_with('-') {
-        out.pop();
-    }
-    Ok(to_value(out)?)
+    Ok(to_value(text::slug_unicode(s, true))?)
 }
 
 // ------------------------------------------------------------------ iriencode
@@ -799,10 +687,7 @@ fn slugify_unicode(
 /// Use it for `href` and `src`. Tera's `urlencode` is for a single
 /// query-string value: it encodes everything but `[a-zA-Z0-9_-]`, which
 /// would break a whole URL.
-fn iriencode(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn iriencode(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
@@ -820,23 +705,16 @@ fn iriencode(
 /// Existing newlines are kept, so already-wrapped text is not reflowed.
 /// A word longer than `width` gets its own line rather than a hyphen.
 /// `width <= 0` returns the input unchanged.
-fn wordwrap(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn wordwrap(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let width = args
-        .get("width")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let width = arg(args, "width").and_then(Value::as_i64).unwrap_or(0);
     if width <= 0 {
         return Ok(value.clone());
     }
     let width = usize::try_from(width).unwrap_or(usize::MAX);
-    Ok(to_value(crate::text::wrap(s, width))?)
+    Ok(to_value(text::wrap(s, width))?)
 }
 
 // ------------------------------------------------------------------ mask_email
@@ -852,17 +730,14 @@ fn wordwrap(
 /// - `alice@example.com` → `a***e@example.com`
 /// - `a@example.com` → `*@example.com`
 /// - `not-an-email` → `not-an-email`
-fn mask_email(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn mask_email(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
     if !s.contains('@') {
         return Ok(value.clone());
     }
-    Ok(to_value(crate::text::mask_email(s))?)
+    Ok(to_value(text::mask_email(s))?)
 }
 
 // ------------------------------------------------------------------ mask_card
@@ -879,14 +754,11 @@ fn mask_email(
 /// Validate at intake with
 /// [`crate::core::validators::validate_creditcard_luhn`]; use this at render
 /// time, for example on a "card on file" line.
-fn mask_card(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn mask_card(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    Ok(to_value(crate::text::mask_card(s))?)
+    Ok(to_value(text::mask_card(s))?)
 }
 
 // ------------------------------------------------------------------ mask_phone
@@ -898,26 +770,20 @@ fn mask_card(
 /// - `"(415) 555-2671"` → `"(***) ***-2671"`
 /// - `"123"` → `"***"` (four digits or fewer are fully masked)
 /// - `"no digits"` → `"no digits"`
-fn mask_phone(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn mask_phone(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    Ok(to_value(crate::text::mask_phone(s))?)
+    Ok(to_value(text::mask_phone(s))?)
 }
 
 // ------------------------------------------------------------------ wordcount
 
 /// `wordcount` — number of whitespace-separated words.
 /// `{{ "Joel is a slug"|wordcount }}` → `4`.
-fn wordcount(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn wordcount(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let s = value.as_str().unwrap_or("");
-    Ok(to_value(crate::text::wordcount(s))?)
+    Ok(to_value(text::wordcount(s))?)
 }
 
 // ------------------------------------------------------------------ phone2numeric
@@ -926,14 +792,11 @@ fn wordcount(
 /// standard ITU E.161 mapping (`abc → 2` … `wxyz → 9`). Case does not
 /// matter, and non-letters pass through.
 /// `{{ "1-800-COLLECT"|phone2numeric }}` → `"1-800-2655328"`.
-fn phone2numeric(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn phone2numeric(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    Ok(to_value(crate::text::phone2numeric(s))?)
+    Ok(to_value(text::phone2numeric(s))?)
 }
 
 // ------------------------------------------------------------------ linenumbers
@@ -942,112 +805,69 @@ fn phone2numeric(
 /// padded to the width of the largest number. So `"one\ntwo\nthree"`
 /// becomes `"1. one\n2. two\n3. three"`, while 100 lines run from
 /// `"  1. …"` to `"100. …"`.
-fn linenumbers(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn linenumbers(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    Ok(to_value(crate::text::linenumbers(s))?)
+    Ok(to_value(text::linenumbers(s))?)
 }
 
 // ------------------------------------------------------------------ ljust / rjust / center
 
 fn pad_arg(args: &HashMap<String, Value>) -> usize {
-    args.get("width")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as usize
+    arg(args, "width").and_then(Value::as_u64).unwrap_or(0) as usize
 }
 
 /// `ljust:N` — pad on the right with spaces to width N.
 /// `{{ "Joel"|ljust:10 }}` → `"Joel      "`. A value already N or
 /// longer passes through unchanged.
-fn ljust(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
-    let s = value.as_str().unwrap_or("");
-    let width = pad_arg(args);
-    Ok(to_value(crate::text::ljust(s, width))?)
+fn ljust(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
+    on_text(value, |s| text::ljust(s, pad_arg(args)))
 }
 
 /// `rjust:N` — pad on the left with spaces to width N.
 /// `{{ "Joel"|rjust:10 }}` → `"      Joel"`.
-fn rjust(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
-    let s = value.as_str().unwrap_or("");
-    let width = pad_arg(args);
-    Ok(to_value(crate::text::rjust(s, width))?)
+fn rjust(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
+    on_text(value, |s| text::rjust(s, pad_arg(args)))
 }
 
 /// `center:N` — center the value in a field of width N.
 /// `{{ "Joel"|center:10 }}` → `"   Joel   "`. When the padding does not
 /// split evenly, the extra space goes on the right.
-fn center_filter(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
-    let s = value.as_str().unwrap_or("");
-    let width = pad_arg(args);
-    Ok(to_value(crate::text::center(s, width))?)
+fn center_filter(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
+    on_text(value, |s| text::center(s, pad_arg(args)))
 }
 
 /// `striptags` — remove HTML tags and return the text. **This is not a
 /// sanitizer.** Use it only on input you already trust.
-fn striptags(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
-    let s = value.as_str().unwrap_or("");
-    Ok(to_value(crate::text::strip_tags(s))?)
+fn striptags(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
+    on_text(value, text::strip_tags)
 }
 
 /// `capfirst` — uppercase the first character and leave the rest alone.
-fn capfirst(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
-    let s = value.as_str().unwrap_or("");
-    Ok(to_value(crate::text::capfirst(s))?)
+fn capfirst(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
+    on_text(value, text::capfirst)
 }
 
 /// `addslashes` — put a backslash before every quote and backslash.
 /// Not safe inside `<script>`: it leaves `</script>` intact; use `escapejs`.
-fn addslashes(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
-    let s = value.as_str().unwrap_or("");
-    let mut out = String::with_capacity(s.len() + 8);
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            '"' => out.push_str("\\\""),
-            other => out.push(other),
+fn addslashes(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
+    on_text(value, |s| {
+        let mut out = String::with_capacity(s.len() + 8);
+        for ch in s.chars() {
+            if matches!(ch, '\\' | '\'' | '"') {
+                out.push('\\');
+            }
+            out.push(ch);
         }
-    }
-    Ok(to_value(out)?)
+        out
+    })
 }
 
 /// `length_is:"N"` — `true` when the length equals `N`. A string counts
 /// characters, not bytes; an array or object counts its entries.
-fn length_is(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
-    let target = args
-        .get("arg")
-        .and_then(|v| match v {
-            Value::Number(n) => n.as_i64(),
-            Value::String(s) => s.parse::<i64>().ok(),
-            _ => None,
-        })
-        .unwrap_or(-1);
+fn length_is(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
+    let target: i64 = arg(args, "arg").and_then(whole).unwrap_or(-1);
     if target < 0 {
         return Ok(to_value(false)?);
     }
@@ -1063,10 +883,7 @@ fn length_is(
 
 /// `make_list` — split a string into its characters, or a number into
 /// its digits, for `{% for char in value|make_list %}`.
-fn make_list(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn make_list(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let chars: Vec<String> = match value {
         Value::String(s) => s.chars().map(|c| c.to_string()).collect(),
         Value::Number(n) => n.to_string().chars().map(|c| c.to_string()).collect(),
@@ -1078,10 +895,7 @@ fn make_list(
 
 /// `pprint` — pretty-print the value for debugging. The output is
 /// indented JSON, not Python's `repr`.
-fn pprint(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn pprint(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let s = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
     Ok(to_value(s)?)
 }
@@ -1089,20 +903,9 @@ fn pprint(
 /// `urlizetrunc:"N"` — like `urlize`, but the visible link text is cut
 /// to at most `N` characters, with `...` appended. The `href` itself
 /// does not change.
-fn urlizetrunc(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
-    let s = value.as_str().unwrap_or("");
-    let limit = args
-        .get("arg")
-        .and_then(|v| match v {
-            Value::Number(n) => n.as_u64().map(|n| n as usize),
-            Value::String(s) => s.parse::<usize>().ok(),
-            _ => None,
-        })
-        .unwrap_or(usize::MAX);
-    Ok(to_value(crate::text::urlize_trunc(s, false, limit))?)
+fn urlizetrunc(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
+    let limit = arg(args, "arg").and_then(whole).unwrap_or(usize::MAX);
+    on_text(value, |s| text::urlize_trunc(s, false, limit))
 }
 
 /// `widthratio` — compute `round((value / max) * width)`, for bar
@@ -1116,7 +919,7 @@ fn urlizetrunc(
 /// Each argument may be an integer or a float. The result is 0 when
 /// `max` is 0 or an argument is not a number, so a zero divisor never
 /// panics.
-fn widthratio(args: &HashMap<String, Value>) -> crate::templates::extensions::Result<Value> {
+fn widthratio(args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let as_f = |k: &str| -> Option<f64> {
         args.get(k).and_then(|v| match v {
             Value::Number(n) => n.as_f64(),
@@ -1143,13 +946,10 @@ fn widthratio(args: &HashMap<String, Value>) -> crate::templates::extensions::Re
 /// `is_blank` — `true` for null, an empty string, or a string of only
 /// whitespace. Everything else is `false`.
 /// Typical use: `{% if user.bio|is_blank %}(no bio yet){% endif %}`.
-fn is_blank_filter(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn is_blank_filter(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let blank = match value {
         Value::Null => true,
-        Value::String(s) => crate::text::is_blank(s),
+        Value::String(s) => text::is_blank(s),
         _ => false,
     };
     Ok(to_value(blank)?)
@@ -1162,44 +962,30 @@ fn is_blank_filter(
 fn truncate_middle_filter(
     value: &Value,
     args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+) -> extensions::Result<Value> {
     let s = match value {
         Value::String(s) => s.as_str(),
         _ => return Ok(value.clone()),
     };
-    let width = args
-        .get("width")
-        .and_then(|v| match v {
-            Value::Number(n) => n.as_u64().map(|n| n as usize),
-            Value::String(s) => s.parse::<usize>().ok(),
-            _ => None,
-        })
-        .unwrap_or(32);
+    let width = args.get("width").and_then(whole).unwrap_or(32);
     let placeholder = args
         .get("placeholder")
         .and_then(|v| v.as_str())
         .unwrap_or("…");
-    Ok(to_value(crate::text::truncate_middle(
-        s,
-        width,
-        placeholder,
-    ))?)
+    Ok(to_value(text::truncate_middle(s, width, placeholder))?)
 }
 
 /// `json_script:"id"` — render the value inside a
 /// `<script id="…" type="application/json">` block, escaped so it is
 /// safe in HTML. The element id defaults to `"id"`; pass your own.
-fn json_script(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn json_script(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let element_id = args
         .get("arg")
         .or_else(|| args.get("id"))
         .and_then(|v| v.as_str())
         .unwrap_or("id");
-    let rendered = crate::text::json_script(value, element_id)
-        .map_err(|e| crate::templates::extensions::Error::msg(format!("json_script: {e}")))?;
+    let rendered = text::json_script(value, element_id)
+        .map_err(|e| extensions::Error::msg(format!("json_script: {e}")))?;
     Ok(to_value(rendered)?)
 }
 
@@ -1210,10 +996,7 @@ fn json_script(
 ///
 /// Text nodes are escaped. Add `|safe` afterwards if the content is
 /// already trusted HTML.
-fn unordered_list(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn unordered_list(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let arr = match value {
         Value::Array(a) => a,
         _ => return Ok(value.clone()),
@@ -1228,8 +1011,8 @@ fn render_unordered_list(items: &[Value], out: &mut String) {
     while i < items.len() {
         out.push_str("<li>");
         match &items[i] {
-            Value::String(s) => out.push_str(&crate::text::html_escape(s)),
-            other => out.push_str(&crate::text::html_escape(&other.to_string())),
+            Value::String(s) => out.push_str(&text::html_escape(s)),
+            other => out.push_str(&text::html_escape(&other.to_string())),
         }
         if let Some(Value::Array(children)) = items.get(i + 1) {
             out.push_str("\n<ul>");
@@ -1245,16 +1028,13 @@ fn render_unordered_list(items: &[Value], out: &mut String) {
 
 /// `filesizeformat` — a byte count as "13 KB" or "4.1 MB". An alias
 /// of `humanize::naturalsize`.
-fn filesizeformat(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn filesizeformat(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let n = match value {
         Value::Number(n) => n.as_f64().unwrap_or(0.0),
         Value::String(s) => s.parse::<f64>().unwrap_or(0.0),
         _ => 0.0,
     };
-    Ok(to_value(crate::templates::humanize::naturalsize(n))?)
+    Ok(to_value(humanize::naturalsize(n))?)
 }
 
 #[cfg(test)]
@@ -1476,6 +1256,62 @@ mod tests {
     fn truncatechars_html_no_truncation_short_input() {
         let out = truncatechars_html(&json!("<p>short</p>"), &args_pos(json!(50))).unwrap();
         assert_eq!(out, json!("<p>short</p>"));
+    }
+
+    /// A text of exactly `count` visible characters is not cut.
+    #[test]
+    fn truncatechars_html_keeps_a_text_that_just_fits() {
+        let cut = |n: i64| truncatechars_html(&json!("<p>12345</p>"), &args_pos(json!(n)));
+        assert_eq!(cut(5).unwrap(), json!("<p>12345</p>"));
+        assert_eq!(cut(4).unwrap(), json!("<p>123…</p>"));
+    }
+
+    /// The text filters print a number as text instead of nothing.
+    #[test]
+    fn text_filters_take_a_number() {
+        let none = HashMap::new();
+        let three = args_pos(json!(3));
+        for (got, want) in [
+            (ljust(&json!(5), &three), "5  "),
+            (rjust(&json!(5), &three), "  5"),
+            (center_filter(&json!(5), &three), " 5 "),
+            (striptags(&json!(5), &none), "5"),
+            (capfirst(&json!(5.5), &none), "5.5"),
+            (capfirst(&json!(true), &none), "True"),
+            (addslashes(&json!(5), &none), "5"),
+            (urlizetrunc(&json!(5), &none), "5"),
+            (capfirst(&Value::Null, &none), ""),
+        ] {
+            assert_eq!(got.unwrap(), json!(want));
+        }
+        assert_eq!(capfirst(&json!([1]), &none).unwrap(), json!([1]));
+    }
+
+    /// Tera arguments always have a name; any name works for the only one.
+    #[test]
+    fn length_is_and_urlizetrunc_take_a_named_argument() {
+        let named = |name: &str, v: Value| HashMap::from([(name.to_owned(), v)]);
+        assert_eq!(
+            length_is(&json!("abc"), &named("length", json!(3))).unwrap(),
+            json!(true)
+        );
+        let out = urlizetrunc(
+            &json!("see http://example.com/a/long/path"),
+            &named("limit", json!(8)),
+        );
+        let out = out.unwrap();
+        assert!(
+            !out.as_str()
+                .unwrap()
+                .contains(">http://example.com/a/long/path<"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn floatformat_takes_a_decimal() {
+        let out = floatformat(&json!("34.50"), &args_pos(json!(1))).unwrap();
+        assert_eq!(out, json!("34.5"));
     }
 
     #[test]
@@ -3030,5 +2866,17 @@ mod tests {
         ctx.insert("total", &120);
         // 30 / 120 * 200 = 50
         assert_eq!(tera.render("t", &ctx).unwrap(), "50");
+    }
+
+    /// The filter and `slugify_unicode` split words alike: a combining mark
+    /// stays with its letter.
+    #[test]
+    fn slugify_unicode_keeps_combining_marks() {
+        let hindi = "हिन्दी भाषा";
+        let out = slugify_unicode(&to_value(hindi).unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(out, "हिन्दी-भाषा");
+        assert_eq!(text::slugify_unicode(hindi), "हिन्दी-भाषा");
+        let out = slugify_unicode(&to_value("a_b C").unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(out, "a_b-c");
     }
 }

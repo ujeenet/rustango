@@ -4,8 +4,9 @@
 use super::ident::guard_table;
 use super::query::not_filterable;
 use super::spec::{DynCheck, DynColumn, DynModelSpec, ReflectOptions};
-use super::DynQuerySet;
+use super::{check, DynQuerySet};
 use super::{DynIdent, DynModelError, SpecMismatchKind};
+use std::fmt;
 use std::sync::Arc;
 
 use rustango::__dynmodels::{
@@ -97,8 +98,8 @@ impl Links {
     }
 }
 
-impl std::fmt::Debug for DynModel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for DynModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DynModel")
             .field("table", &self.schema.table)
             .field("pk", &self.pk.map(|f| f.column))
@@ -467,7 +468,7 @@ impl From<Refused> for DynModelError {
                 fields: vec![field],
             },
             Refused::Join { table, why } => Self::Join { table, why },
-            Refused::Condition { table, why } => super::check::invalid(table, why),
+            Refused::Condition { table, why } => check::invalid(table, why),
             Refused::Query(e) => Self::Query(Box::new(e)),
         }
     }
@@ -868,7 +869,7 @@ fn precheck(spec: &DynModelSpec, opts: &ReflectOptions) -> Result<(), DynModelEr
     for c in &spec.columns {
         c.name.as_column()?;
         let checks = c.check_validators();
-        checks.map_err(|why| super::check::invalid(table, why))?;
+        checks.map_err(|why| check::invalid(table, why))?;
         if !seen.insert(c.name.as_str()) {
             return Err(DynModelError::SpecMismatch {
                 column: c.name.to_string(),

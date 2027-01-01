@@ -5,7 +5,7 @@
 //! endpoints:
 //!
 //! * `{prefix}/.well-known/oauth-protected-resource` (RFC 9728)
-//!   points the client at the authorization server.
+//!   names the authorization server, by its issuer.
 //! * `{prefix}/.well-known/oauth-authorization-server` (RFC 8414)
 //!   advertises the token endpoint.
 //! * `{prefix}/oauth/token` trades a `client_id` and
@@ -17,11 +17,12 @@
 //! `/mcp`, `/api/mcp` or the root. If you need the documents at the
 //! origin root, as the RFCs prefer, serve them there yourself too.
 
-use axum::extract::State;
-use axum::http::{header, HeaderMap, StatusCode};
+use super::auth;
+use crate::http::Form;
+use axum::extract::{OriginalUri, State};
+use axum::http::{header, Extensions, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -59,30 +60,27 @@ pub fn authorization_server_metadata(issuer: &str, token_endpoint: &str) -> Valu
 /// authorization server points back under that same prefix.
 pub(crate) async fn well_known_protected_resource(
     headers: HeaderMap,
-    extensions: axum::http::Extensions,
-    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    extensions: Extensions,
+    OriginalUri(uri): OriginalUri,
 ) -> Response {
-    let base = super::auth::mount_base(
+    let base = auth::mount_base(
         &headers,
         &extensions,
         &uri,
         "/.well-known/oauth-protected-resource",
     );
-    Json(protected_resource_metadata(
-        &base,
-        &format!("{base}/.well-known/oauth-authorization-server"),
-    ))
-    .into_response()
+    // The issuer, not its metadata URL: clients add the well-known path.
+    Json(protected_resource_metadata(&base, &base)).into_response()
 }
 
 /// `GET {prefix}/.well-known/oauth-authorization-server`. The URLs
 /// follow the real mount prefix.
 pub(crate) async fn well_known_authorization_server(
     headers: HeaderMap,
-    extensions: axum::http::Extensions,
-    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    extensions: Extensions,
+    OriginalUri(uri): OriginalUri,
 ) -> Response {
-    let base = super::auth::mount_base(
+    let base = auth::mount_base(
         &headers,
         &extensions,
         &uri,
@@ -115,12 +113,9 @@ pub(crate) struct OAuthTokenForm {
 /// `None` when it is missing or malformed.
 fn basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
     let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let b64 = raw.strip_prefix("Basic ")?.trim();
-    let decoded = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
-    let creds = String::from_utf8(decoded).ok()?;
-    let (id, secret) = creds.split_once(':')?;
+    let (id, secret) = crate::auth::basic::credentials(raw)?;
     let decode = crate::http::url_codec::url_decode_strict;
-    Some((decode(id)?, decode(secret)?))
+    Some((decode(&id)?, decode(&secret)?))
 }
 
 /// `POST {prefix}/oauth/token`: the OAuth 2.1 client-credentials
@@ -133,7 +128,7 @@ pub(crate) fn oauth_token<T: Into<TenantScope>>(
     State(state): State<AuthedMcpState>,
     ip: ClientIp,
     headers: HeaderMap,
-    crate::http::Form(form): crate::http::Form<OAuthTokenForm>,
+    Form(form): Form<OAuthTokenForm>,
 ) -> impl std::future::Future<Output = Response> + Send {
     oauth_token_in(t.into(), state, ip, headers, form)
 }
@@ -200,7 +195,7 @@ async fn oauth_token_in(
             };
             let mut resp = oauth_error(status, "temporarily_unavailable", "try again");
             resp.headers_mut()
-                .insert(axum::http::header::RETRY_AFTER, retry_after.into());
+                .insert(header::RETRY_AFTER, retry_after.into());
             resp
         }
     }
@@ -218,18 +213,13 @@ fn oauth_error(status: StatusCode, error: &str, description: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
 
     #[test]
     fn metadata_documents_advertise_client_credentials() {
-        let prm = protected_resource_metadata(
-            "https://app.example",
-            "https://app.example/.well-known/oauth-authorization-server",
-        );
+        let prm = protected_resource_metadata("https://app.example", "https://app.example");
         assert_eq!(prm["resource"], "https://app.example");
-        assert_eq!(
-            prm["authorization_servers"][0],
-            "https://app.example/.well-known/oauth-authorization-server"
-        );
+        assert_eq!(prm["authorization_servers"][0], "https://app.example");
 
         let asm =
             authorization_server_metadata("https://app.example", "https://app.example/oauth/token");

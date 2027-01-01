@@ -44,6 +44,7 @@ pub enum TempTableError {
     Aborted,
 }
 
+use crate::sql;
 use std::marker::PhantomData;
 
 use crate::core::Model;
@@ -277,11 +278,11 @@ impl<C: TempHost> TempConn<C> {
     /// queries would miss the block's uncommitted writes, and a one-connection
     /// pool would deadlock. [`ExecError::InMigrationStep`]; driver errors.
     pub async fn open(conn: C) -> Result<Self, ExecError> {
-        if crate::sql::in_migration_step() {
+        if sql::in_migration_step() {
             return Err(ExecError::InMigrationStep);
         }
         let mut conn = conn.into_pool_conn();
-        if crate::sql::in_block(conn.pool_id().pool()) {
+        if sql::in_block(conn.pool_id().pool()) {
             return Err(ExecError::InAtomic {
                 op: "TempConn::open",
                 reason: "its queries would not see the block's uncommitted writes",
@@ -316,7 +317,7 @@ impl<C: TempHost> TempConn<C> {
         let d = self.dialect();
         let ddl = temp_table_ddl(M::SCHEMA, d)?;
         if let Some(probe) = d.real_table_exists_sql(table) {
-            if crate::sql::count_stmt_on(self.conn_mut(), probe).await? > 0 {
+            if sql::count_stmt_on(self.conn_mut(), probe).await? > 0 {
                 return Err(TempTableError::ShadowsTable { table }.into());
             }
         }

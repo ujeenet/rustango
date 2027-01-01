@@ -155,12 +155,13 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
       
       <div class="topbar-title">
         
-<nav class="breadcrumb" aria-label="breadcrumb">
-  <ol>
-    <li><a href="/">Admin</a></li>
-  </ol>
-</nav>
-
+        <nav class="breadcrumb" aria-label="breadcrumb">
+          <ol>
+            <li><a href="/">Admin</a></li>
+            
+          </ol>
+        </nav>
+        
         
 <h1>Two-factor authentication</h1>
 <p class="meta"><span class="badge b-success">Enabled</span></p>
@@ -236,8 +237,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
       <input type="hidden" name="csrf_token" value="TOKEN">
       <label>
         Current code
-        <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
-               pattern="[0-9]*" maxlength="8" placeholder="123456" required>
+        <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" placeholder="123456" required>
       </label>
       <button type="submit" name="reset" value="1" class="btn btn-secondary">Re-enroll</button>
     </form>
@@ -246,8 +246,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
       <input type="hidden" name="csrf_token" value="TOKEN">
       <label>
         Current code
-        <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
-               pattern="[0-9]*" maxlength="8" placeholder="123456" required>
+        <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" placeholder="123456" required>
       </label>
       <button type="submit" class="btn btn-danger">Turn off</button>
     </form>

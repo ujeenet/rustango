@@ -1,13 +1,15 @@
 //! A link to a runtime table the user may not view: the form shows it, says
 //! why it is closed, and takes no value for it, whether or not a row has it.
 
+use super::render;
+use crate::forms;
 use std::collections::HashMap;
 
 use super::form_refusal::FormRefusal;
 use crate::core::{FieldSchema, ModelSchema};
 
 fn required(f: &FieldSchema) -> bool {
-    !f.nullable && !crate::forms::blank_takes_default(f, Some(""))
+    !f.nullable && !forms::blank_takes_default(f, Some(""))
 }
 
 /// One line under the field.
@@ -29,7 +31,7 @@ pub(crate) fn no_new_row(model: &'static ModelSchema, hidden: &[&str]) -> Option
     let mut links = model.scalar_fields().filter(|f| hidden.contains(&f.name));
     links
         .find(|f| required(f))
-        .map(|f| FormRefusal::from(format!("{}: {}", super::render::caption(f), note(f, false))))
+        .map(|f| FormRefusal::from(format!("{}: {}", render::caption(f), note(f, false))))
 }
 
 /// The refusal of a posted value for one of the `hidden` links, given without
@@ -44,8 +46,8 @@ pub(crate) fn settle(
     let mut refusal = None;
     for f in model.scalar_fields().filter(|f| hidden.contains(&f.name)) {
         let now = match stored {
-            Some(row) => super::render::render_value_for_input_json(row, f),
-            None => crate::forms::default_form_value(f).unwrap_or_default(),
+            Some(row) => render::render_value_for_input_json(row, f),
+            None => forms::default_form_value(f).unwrap_or_default(),
         };
         let sent = form.insert(f.name.to_owned(), now.clone());
         if sent.is_some_and(|v| v.trim() != now) {

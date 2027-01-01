@@ -4,8 +4,13 @@
 
 #![allow(dead_code)]
 
+use serde_json::{json, Value};
+use std::env;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use axum::http::StatusCode;
+use axum::response::IntoResponse as _;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 
@@ -20,14 +25,14 @@ impl Signer {
         Self(EcdsaKeyPair::from_pkcs8(&ALG, doc.as_ref(), &rng).unwrap())
     }
 
-    fn jwk(&self) -> serde_json::Value {
+    fn jwk(&self) -> Value {
         use ring::signature::KeyPair as _;
         let p = self.0.public_key().as_ref();
-        serde_json::json!({"kty": "EC", "crv": "P-256", "kid": "k1",
+        json!({"kty": "EC", "crv": "P-256", "kid": "k1",
             "x": b64(&p[1..33]), "y": b64(&p[33..65])})
     }
 
-    fn sign(&self, claims: &serde_json::Value) -> String {
+    fn sign(&self, claims: &Value) -> String {
         let head = b64(br#"{"alg":"ES256","kid":"k1"}"#);
         let input = format!("{head}.{}", b64(claims.to_string().as_bytes()));
         let sig = self
@@ -47,21 +52,22 @@ fn b64(v: &[u8]) -> String {
 #[derive(Clone)]
 pub struct Idp {
     pub issuer: String,
-    claims: Arc<Mutex<serde_json::Value>>,
+    claims: Arc<Mutex<Value>>,
     nonce: Arc<Mutex<Option<String>>>,
+    away: Arc<AtomicBool>,
 }
 
 impl Idp {
     /// Serve the stub on a free loopback port. Allows loopback egress for
     /// provider rows (process env: callers serialize their tests).
     pub async fn start() -> Self {
-        std::env::set_var("RUSTANGO_OUTBOUND_ALLOW", "127.0.0.1");
-        std::env::set_var("RUSTANGO_TENANT_OUTBOUND_ALLOW", "127.0.0.1");
+        env::set_var("RUSTANGO_OUTBOUND_ALLOW", "127.0.0.1");
+        env::set_var("RUSTANGO_TENANT_OUTBOUND_ALLOW", "127.0.0.1");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let issuer = format!("http://{}", listener.local_addr().unwrap());
-        let claims = Arc::new(Mutex::new(serde_json::json!({})));
+        let claims = Arc::new(Mutex::new(json!({})));
         let nonce: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let doc = serde_json::json!({
+        let doc = json!({
             "issuer": issuer,
             "authorization_endpoint": format!("{issuer}/auth"),
             "token_endpoint": format!("{issuer}/token"),
@@ -69,9 +75,11 @@ impl Idp {
             "jwks_uri": format!("{issuer}/jwks"),
         });
         let key = Arc::new(Signer::new());
-        let jwks = serde_json::json!({"keys": [key.jwk()]});
+        let jwks = json!({"keys": [key.jwk()]});
         let (user, iss, n) = (claims.clone(), issuer.clone(), nonce.clone());
         let info = claims.clone();
+        let away = Arc::new(AtomicBool::new(false));
+        let gone = away.clone();
         let app = Router::new()
             .route(
                 "/.well-known/openid-configuration",
@@ -81,17 +89,19 @@ impl Idp {
             .route(
                 "/token",
                 post(move || async move {
+                    if gone.load(Ordering::Relaxed) {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
                     let now = chrono::Utc::now().timestamp();
                     let u = user.lock().unwrap().clone();
-                    let mut c = serde_json::json!({"iss": iss, "aud": "cid", "exp": now + 300,
+                    let mut c = json!({"iss": iss, "aud": "cid", "exp": now + 300,
                         "sub": u["sub"].clone(), "nonce": n.lock().unwrap().clone()});
                     for (k, v) in u.as_object().unwrap() {
                         c[k] = v.clone();
                     }
-                    Json(
-                        serde_json::json!({"access_token": "at", "token_type": "Bearer",
-                        "id_token": key.sign(&c)}),
-                    )
+                    Json(json!({"access_token": "at", "token_type": "Bearer",
+                        "id_token": key.sign(&c)}))
+                    .into_response()
                 }),
             )
             .route(
@@ -103,13 +113,19 @@ impl Idp {
             issuer,
             claims,
             nonce,
+            away,
         }
+    }
+
+    /// Whether the token endpoint answers `503`.
+    pub fn away(&self, away: bool) {
+        self.away.store(away, Ordering::Relaxed);
     }
 
     /// The user the next sign-in is: a verified email, plus `extra` claims
     /// (in userinfo and the `id_token`).
-    pub fn sign_in_as(&self, sub: &str, email: &str, extra: &serde_json::Value) {
-        let mut c = serde_json::json!({"sub": sub, "email": email, "email_verified": true});
+    pub fn sign_in_as(&self, sub: &str, email: &str, extra: &Value) {
+        let mut c = json!({"sub": sub, "email": email, "email_verified": true});
         for (k, v) in extra.as_object().into_iter().flatten() {
             c[k] = v.clone();
         }

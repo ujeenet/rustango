@@ -1,14 +1,22 @@
 //! Which database a URL or pool lands on, read from the server or the
 //! file itself, so a host alias, a link or a mount cannot hide a twin.
 
+use super::logins::PoolLogin;
+#[cfg(feature = "sqlite")]
+use super::provision;
 use crate::core::tenant::BackendKind;
+use crate::sql;
+use crate::sql::Pool;
+#[cfg(not(unix))]
+use std::path::PathBuf;
+use std::time::Duration;
 
 /// An existing file: `(dev, ino)` on unix; elsewhere its canonical path,
 /// case-folded (see [`folded_canonical`]).
 #[cfg(unix)]
 type FileKey = (u64, u64);
 #[cfg(not(unix))]
-type FileKey = std::path::PathBuf;
+type FileKey = PathBuf;
 
 #[derive(Debug, PartialEq, Eq)]
 #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
@@ -22,7 +30,7 @@ pub(crate) enum DbIdentity {
 }
 
 /// How long a probe waits for a server: it only adds a check, so it is short.
-pub(crate) const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Where a table is: its server, database and, on Postgres, schema. Two pools
 /// with other logins or host names still compare equal.
@@ -37,10 +45,7 @@ pub(crate) struct TablePlace {
 impl TablePlace {
     /// The place of a table `pool` creates, `schema`-qualified (a database on
     /// MySQL) or not. `Ok(None)` for an in-memory SQLite database.
-    pub(crate) async fn of(
-        pool: &crate::sql::Pool,
-        schema: Option<&str>,
-    ) -> Result<Option<Self>, String> {
+    pub(crate) async fn of(pool: &Pool, schema: Option<&str>) -> Result<Option<Self>, String> {
         let backend = BackendKind::of(pool);
         let db = match schema {
             Some(name) if backend == BackendKind::MySql => DbIdentity::on_server(pool, name).await,
@@ -60,10 +65,7 @@ impl DbIdentity {
     /// Database `name` on the server behind an admin `pool`: known
     /// without the tenant's login, which a retried purge may have dropped.
     #[cfg_attr(not(feature = "mysql"), allow(dead_code))]
-    pub(crate) async fn on_server(
-        pool: &crate::sql::Pool,
-        name: &str,
-    ) -> Result<Option<Self>, String> {
+    pub(crate) async fn on_server(pool: &Pool, name: &str) -> Result<Option<Self>, String> {
         Self::server(pool, Some(name)).await
     }
 
@@ -79,7 +81,7 @@ impl DbIdentity {
             #[allow(unreachable_patterns)]
             Some(BackendKind::Sqlite) | None => Ok(None),
             Some(_) => {
-                let pool = crate::sql::Pool::connect_with_timeout(url, PROBE_TIMEOUT)
+                let pool = Pool::connect_with_timeout(url, PROBE_TIMEOUT)
                     .await
                     .map_err(|e| e.to_string())?;
                 let id = Self::of_pool(&pool).await;
@@ -91,10 +93,7 @@ impl DbIdentity {
 
     /// [`Self::of_url`] for a tenant's login: a derived one falls back to the
     /// previous secret, and a refused one says what to run.
-    pub(crate) async fn of_login(
-        slug: &str,
-        login: &super::logins::PoolLogin,
-    ) -> Result<Option<Self>, String> {
+    pub(crate) async fn of_login(slug: &str, login: &PoolLogin) -> Result<Option<Self>, String> {
         if !matches!(
             BackendKind::of_url(login.url()),
             Some(BackendKind::Postgres | BackendKind::MySql)
@@ -107,11 +106,11 @@ impl DbIdentity {
         id
     }
 
-    pub(crate) async fn of_pool(pool: &crate::sql::Pool) -> Result<Option<Self>, String> {
+    pub(crate) async fn of_pool(pool: &Pool) -> Result<Option<Self>, String> {
         #[allow(unreachable_patterns)]
         match pool {
             #[cfg(feature = "sqlite")]
-            crate::sql::Pool::Sqlite(p) => Ok(Self::file(p.connect_options().get_filename())),
+            Pool::Sqlite(p) => Ok(Self::file(p.connect_options().get_filename())),
             _ => Self::server(pool, None).await,
         }
     }
@@ -139,7 +138,7 @@ impl DbIdentity {
     /// The file SQLite opens for `name`, if it exists.
     #[cfg(feature = "sqlite")]
     pub(crate) fn file(name: &std::path::Path) -> Option<Self> {
-        let path = super::provision::sqlite_file(name);
+        let path = provision::sqlite_file(name);
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
@@ -153,19 +152,19 @@ impl DbIdentity {
 
     /// The server's key and database through the dialect's emitter;
     /// `Ok(None)` where it has none.
-    async fn server(pool: &crate::sql::Pool, db: Option<&str>) -> Result<Option<Self>, String> {
+    async fn server(pool: &Pool, db: Option<&str>) -> Result<Option<Self>, String> {
         let d = pool.dialect();
         let Some(version_sql) = d.server_version_sql() else {
             return Ok(None);
         };
-        let version: Vec<(String,)> = crate::sql::raw_query_pool(version_sql, Vec::new(), pool)
+        let version: Vec<(String,)> = sql::raw_query_pool(version_sql, Vec::new(), pool)
             .await
             .map_err(|e| e.to_string())?;
         let version = version.into_iter().next().map(|(v,)| v).unwrap_or_default();
         let Some(stmt) = d.database_identity_sql(&version, db) else {
             return Ok(None);
         };
-        let rows: Vec<(String, Option<String>)> = crate::sql::raw_query_stmt(stmt, pool)
+        let rows: Vec<(String, Option<String>)> = sql::raw_query_stmt(stmt, pool)
             .await
             .map_err(|e| e.to_string())?;
         let (key, database) = rows
@@ -182,13 +181,10 @@ impl DbIdentity {
 }
 
 /// A short-lived pool on a tenant's server login.
-pub(crate) async fn probe_login(
-    slug: &str,
-    login: &super::logins::PoolLogin,
-) -> Result<crate::sql::Pool, String> {
+pub(crate) async fn probe_login(slug: &str, login: &PoolLogin) -> Result<Pool, String> {
     login
         .connect(slug, |url| async move {
-            crate::sql::Pool::connect_with_timeout(&url, PROBE_TIMEOUT).await
+            Pool::connect_with_timeout(&url, PROBE_TIMEOUT).await
         })
         .await
         .map_err(|e| e.to_string())
@@ -197,10 +193,7 @@ pub(crate) async fn probe_login(
 /// Whether both pools are proven to be on one server database. Two MySQL
 /// servers can share a [`DbIdentity`] (a copied data directory, twin host
 /// names), so there one pool must also see a lock the other holds.
-pub(crate) async fn same_database(
-    a: &crate::sql::Pool,
-    b: &crate::sql::Pool,
-) -> Result<bool, String> {
+pub(crate) async fn same_database(a: &Pool, b: &Pool) -> Result<bool, String> {
     let (one, two) = (DbIdentity::of_pool(a).await?, DbIdentity::of_pool(b).await?);
     if one.is_none() || one != two {
         return Ok(false);
@@ -213,10 +206,7 @@ pub(crate) async fn same_database(
 
 /// Whether a lock held through `a` is refused through `b`. Both connections
 /// close as they drop, which frees the lock.
-async fn sees_lock(
-    a: &crate::sql::Pool,
-    b: &crate::sql::Pool,
-) -> Result<bool, crate::sql::ExecError> {
+async fn sees_lock(a: &Pool, b: &Pool) -> Result<bool, crate::sql::ExecError> {
     use crate::sql::{raw_query_on, Login, LoginName};
     let Some(emitter) = a.dialect().logins() else {
         return Ok(false);
@@ -240,7 +230,7 @@ async fn sees_lock(
 /// canonicalizing resolves junctions, links and 8.3 short names. `None`
 /// when the file does not exist.
 #[cfg(not(unix))]
-fn folded_canonical(path: &std::path::Path) -> Option<std::path::PathBuf> {
+fn folded_canonical(path: &std::path::Path) -> Option<PathBuf> {
     let canonical = std::fs::canonicalize(path).ok()?;
     canonical
         .is_file()
@@ -290,7 +280,7 @@ pub(crate) fn url_place(url: &str) -> Option<String> {
         #[cfg(feature = "sqlite")]
         BackendKind::Sqlite => {
             let o = url.parse::<sqlx::sqlite::SqliteConnectOptions>().ok()?;
-            let path = super::provision::sqlite_file(o.get_filename());
+            let path = provision::sqlite_file(o.get_filename());
             Some(format!("sqlite {}", path.display()))
         }
         #[allow(unreachable_patterns)]
@@ -300,13 +290,15 @@ pub(crate) fn url_place(url: &str) -> Option<String> {
 
 #[cfg(all(test, windows, feature = "sqlite"))]
 mod tests {
+    use super::DbIdentity;
+
     /// `REG.DB` and `reg.db` are one file on Windows: one identity.
     #[test]
     fn case_is_ignored_on_windows() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("reg.db"), b"").unwrap();
-        let lower = super::DbIdentity::file(&dir.path().join("reg.db"));
+        let lower = DbIdentity::file(&dir.path().join("reg.db"));
         assert!(lower.is_some());
-        assert_eq!(super::DbIdentity::file(&dir.path().join("REG.DB")), lower);
+        assert_eq!(DbIdentity::file(&dir.path().join("REG.DB")), lower);
     }
 }

@@ -30,10 +30,12 @@
 //! A `BodyLimitLayer` inside another can only lower the cap.
 
 use std::collections::HashMap;
+use std::mem;
+use std::task::Poll;
 
 use axum::body::Body;
 use axum::extract::{MatchedPath, Request};
-use axum::http::{header, StatusCode};
+use axum::http::{header, Extensions, Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::Router;
 
@@ -46,7 +48,7 @@ pub struct BodyLimitLayer {
     /// Methods whose bodies are checked. Default: POST, PUT, PATCH and
     /// QUERY. GET, DELETE and HEAD usually have no body, so they are
     /// skipped.
-    pub methods: Vec<axum::http::Method>,
+    pub methods: Vec<Method>,
     /// Caps that replace `max_bytes`, by route pattern.
     routes: HashMap<String, usize>,
 }
@@ -60,7 +62,6 @@ impl Default for BodyLimitLayer {
 impl BodyLimitLayer {
     #[must_use]
     pub fn new(max_bytes: usize) -> Self {
-        use axum::http::Method;
         Self {
             max_bytes,
             methods: vec![
@@ -94,7 +95,7 @@ impl BodyLimitLayer {
     /// Choose which methods to check. An empty vec checks every
     /// request.
     #[must_use]
-    pub fn methods(mut self, m: Vec<axum::http::Method>) -> Self {
+    pub fn methods(mut self, m: Vec<Method>) -> Self {
         self.methods = m;
         self
     }
@@ -164,7 +165,7 @@ impl Gate for BodyLimitLayer {
             .map_or(true, |c| cap < c.0)
         {
             req.extensions_mut().insert(StreamCap(cap));
-            let body = std::mem::take(req.body_mut());
+            let body = mem::take(req.body_mut());
             *req.body_mut() = Body::new(http_body_util::Limited::new(body, cap));
         }
         None
@@ -177,7 +178,7 @@ struct StreamCap(usize);
 
 /// Whether a `BodyLimitLayer` already caps this request's body stream.
 #[cfg_attr(not(feature = "csrf"), allow(dead_code))]
-pub(crate) fn stream_capped(extensions: &axum::http::Extensions) -> bool {
+pub(crate) fn stream_capped(extensions: &Extensions) -> bool {
     stream_cap(extensions).is_some()
 }
 
@@ -186,7 +187,7 @@ pub(crate) fn stream_capped(extensions: &axum::http::Extensions) -> bool {
     not(any(feature = "csrf", feature = "admin", feature = "tenancy")),
     allow(dead_code)
 )]
-pub(crate) fn stream_cap(extensions: &axum::http::Extensions) -> Option<usize> {
+pub(crate) fn stream_cap(extensions: &Extensions) -> Option<usize> {
     extensions.get::<StreamCap>().map(|c| c.0)
 }
 
@@ -198,7 +199,7 @@ fn effective_cap(req: &mut Request<Body>, own: usize) -> usize {
     use axum::RequestExt as _;
     // axum keeps the limit private: read it as the bound it puts on an unsized body.
     let mut probe = Request::new(Body::new(Unsized));
-    *probe.extensions_mut() = std::mem::take(req.extensions_mut());
+    *probe.extensions_mut() = mem::take(req.extensions_mut());
     let before = probe.extensions().len();
     let probe = probe.with_limited_body();
     let outer = http_body::Body::size_hint(probe.body())
@@ -227,8 +228,8 @@ impl http_body::Body for Unsized {
     fn poll_frame(
         self: std::pin::Pin<&mut Self>,
         _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-        std::task::Poll::Ready(None)
+    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        Poll::Ready(None)
     }
 }
 
@@ -237,14 +238,17 @@ fn too_large(limit: usize) -> Response {
     // The words let an error page dress this JSON for a browser.
     let words =
         crate::http::error_pages::Message::new(crate::http::error_pages::error_words(status).1);
-    let body = crate::http::api_errors::ApiError::from_status(status, "payload too large")
-        .with_details(serde_json::json!({ "limit_bytes": limit }));
+    let body = crate::http::api_errors::ApiError::too_large(Some(limit));
     (words, body).into_response()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "config")]
+    use crate::config::ServerSettings;
+    use crate::http::query_string;
+    use axum::extract::DefaultBodyLimit;
     use axum::http::Method;
     use axum::routing::{get, post};
     use tower::ServiceExt;
@@ -315,7 +319,7 @@ mod tests {
             .unwrap();
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["error"], "payload_too_large");
-        assert_eq!(v["message"], "payload too large");
+        assert_eq!(v["message"], "request body too large");
         assert_eq!(v["details"]["limit_bytes"], 10);
     }
 
@@ -348,10 +352,7 @@ mod tests {
     fn reading_app(limit: usize) -> Router {
         Router::new()
             .route("/", post(|b: String| async move { b.len().to_string() }))
-            .route(
-                "/q",
-                crate::http::query_string::query(|b: String| async move { b }),
-            )
+            .route("/q", query_string::query(|b: String| async move { b }))
             .body_limit(BodyLimitLayer::new(limit))
     }
 
@@ -392,7 +393,7 @@ mod tests {
     /// A stricter `DefaultBodyLimit` outside the layer still applies.
     #[tokio::test]
     async fn a_stricter_outer_default_limit_is_kept() {
-        let app = reading_app(1024).layer(axum::extract::DefaultBodyLimit::max(10));
+        let app = reading_app(1024).layer(DefaultBodyLimit::max(10));
         let resp = app.oneshot(streamed(Method::POST, 100)).await.unwrap();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
@@ -400,14 +401,14 @@ mod tests {
     /// An outer limit set to axum's own 2 MiB is still the stricter one.
     #[tokio::test]
     async fn an_outer_limit_equal_to_the_axum_default_is_kept() {
-        let app = reading_app(5 << 20).layer(axum::extract::DefaultBodyLimit::max(2 << 20));
+        let app = reading_app(5 << 20).layer(DefaultBodyLimit::max(2 << 20));
         let resp = app.oneshot(streamed(Method::POST, 3 << 20)).await.unwrap();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]
     async fn query_body_is_limited_by_default() {
-        let mut req = streamed(crate::http::query_string::QUERY.clone(), 200 * 1024);
+        let mut req = streamed(query_string::QUERY.clone(), 200 * 1024);
         *req.uri_mut() = "/q".parse().unwrap();
         let resp = reading_app(1024).oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -494,7 +495,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_takes_route_caps() {
-        let mut s = crate::config::ServerSettings::default();
+        let mut s = ServerSettings::default();
         let mut up = crate::config::RouteLimits::default();
         up.max_body_bytes = Some(1 << 30);
         s.routes.insert("/up".into(), up);
@@ -518,14 +519,14 @@ mod tests {
         assert!(l.methods.contains(&Method::POST));
         assert!(l.methods.contains(&Method::PUT));
         assert!(l.methods.contains(&Method::PATCH));
-        assert!(l.methods.contains(&crate::http::query_string::QUERY));
+        assert!(l.methods.contains(&query_string::QUERY));
     }
 
     /// Unset → None, so the caller skips mounting (opt-in).
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_unset_returns_none() {
-        let s = crate::config::ServerSettings::default();
+        let s = ServerSettings::default();
         assert!(BodyLimitLayer::from_settings(&s).is_none());
     }
 
@@ -533,7 +534,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_sets_max_bytes() {
-        let mut s = crate::config::ServerSettings::default();
+        let mut s = ServerSettings::default();
         s.max_body_bytes = Some(10_000_000); // 10 MB
         let layer = BodyLimitLayer::from_settings(&s).expect("Some");
         assert_eq!(layer.max_bytes, 10_000_000);

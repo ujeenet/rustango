@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::SqlValue;
 use crate::sql::server::{BroughtDatabase, LoginName, ServerHost};
 use crate::sql::{Dialect as _, DialectKind, MySql, Postgres, Sqlite};
 
@@ -132,7 +133,7 @@ fn postgres_lifecycle_goldens() {
     assert_eq!(lock.sql, "SELECT pg_try_advisory_lock(hashtext($1))::text");
     assert_eq!(
         lock.params()[0],
-        crate::core::SqlValue::String("rustango.tenant-role:u".into())
+        SqlValue::String("rustango.tenant-role:u".into())
     );
     let unlock = d.login_unlock_sql(&login("u"));
     assert_eq!(unlock.sql, "SELECT pg_advisory_unlock(hashtext($1))::text");
@@ -370,8 +371,8 @@ fn a_mysql_revoke_covers_both_spellings() {
     assert_eq!(
         q.stmt.params()[..2],
         [
-            crate::core::SqlValue::String("acme_dw".into()),
-            crate::core::SqlValue::String(r"acme\_dw".into())
+            SqlValue::String("acme_dw".into()),
+            SqlValue::String(r"acme\_dw".into())
         ]
     );
 }

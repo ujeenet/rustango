@@ -2,13 +2,16 @@
 //! resolved view mounts a [`ViewSet`] once per pool and table; a request
 //! the resolver refuses gets the framework's plain 404.
 
+#[cfg(feature = "tenancy")]
+use rustango::api::viewset::OwnedBy;
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::extract::{Path, Request};
 use axum::http::request::Parts;
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
@@ -59,7 +62,7 @@ pub struct DynView {
     perms: ViewSetPerms,
     read_only: bool,
     #[cfg(feature = "tenancy")]
-    owned_by: Option<rustango::api::viewset::OwnedBy>,
+    owned_by: Option<OwnedBy>,
     /// What `customize` set, run on each `ViewSet` this builds.
     tuning: Vec<Step>,
     /// `customize` set a row filter, so callers may see different rows.
@@ -67,8 +70,8 @@ pub struct DynView {
     version: i64,
 }
 
-impl std::fmt::Debug for DynView {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for DynView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DynView")
             .field("table", &self.model.table())
             .field("fields", &self.fields)
@@ -198,7 +201,7 @@ impl DynView {
     /// # Errors
     /// [`DynModelError::UnknownField`] when the table has no such column.
     #[cfg(feature = "tenancy")]
-    pub fn owned_by(mut self, by: rustango::api::viewset::OwnedBy) -> Result<Self, DynModelError> {
+    pub fn owned_by(mut self, by: OwnedBy) -> Result<Self, DynModelError> {
         self.model.field_named(seam::owner_column(&by))?;
         self.owned_by = Some(by);
         Ok(self)
@@ -434,8 +437,7 @@ impl DynAccess {
 }
 
 /// The `DynView::new` action a method needs.
-fn action(method: &axum::http::Method) -> &'static str {
-    use axum::http::Method;
+fn action(method: &Method) -> &'static str {
     match *method {
         Method::POST => "add",
         Method::PUT | Method::PATCH => "change",
@@ -444,7 +446,7 @@ fn action(method: &axum::http::Method) -> &'static str {
     }
 }
 
-fn writes(method: &axum::http::Method) -> bool {
+fn writes(method: &Method) -> bool {
     matches!(action(method), "add" | "change")
 }
 
@@ -474,8 +476,8 @@ pub struct DynRouter {
     throttle: Throttle,
 }
 
-impl std::fmt::Debug for DynRouter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for DynRouter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DynRouter")
             .field("cap", &self.cap)
             .finish_non_exhaustive()

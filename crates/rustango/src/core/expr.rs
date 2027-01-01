@@ -36,6 +36,7 @@
 
 #![deny(clippy::exhaustive_structs)]
 
+use super::query::WhereExpr;
 use std::ops;
 
 use super::value::SqlValue;
@@ -319,14 +320,14 @@ pub enum JsonPathStep {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct CaseBranch {
-    pub condition: super::query::WhereExpr,
+    pub condition: WhereExpr,
     pub then: Expr,
 }
 
 impl CaseBranch {
     /// `WHEN condition THEN then`.
     #[must_use]
-    pub fn new(condition: super::query::WhereExpr, then: impl Into<Expr>) -> Self {
+    pub fn new(condition: WhereExpr, then: impl Into<Expr>) -> Self {
         Self {
             condition,
             then: then.into(),
@@ -348,9 +349,10 @@ pub enum ScalarFn {
     Upper,
     /// `LENGTH(s)`, on MySQL `CHAR_LENGTH(s)` — how many characters.
     Length,
-    /// `CONCAT(a, b, …)` — string concatenation. SQLite emits
-    /// `a || b || …`, the only form that works before 3.44. All three
-    /// dialects return NULL when any operand is NULL.
+    /// `CONCAT(a, b, …)` — string concatenation. PG and SQLite emit
+    /// `a || b || …`: PG's own `CONCAT` skips NULLs, and SQLite has one
+    /// only since 3.44. All three dialects return NULL when any operand
+    /// is NULL.
     Concat,
     /// `SUBSTRING(s FROM start FOR length)` (PG) /
     /// `SUBSTRING(s, start, length)` (MySQL) /
@@ -372,8 +374,9 @@ pub enum ScalarFn {
     Ceil,
     /// `FLOOR(x)` — floor.
     Floor,
-    /// `ROUND(x)` or `ROUND(x, n)`. PG rounds half to even; MySQL and
-    /// SQLite round half away from zero.
+    /// `ROUND(x)` or `ROUND(x, n)`. A decimal rounds half away from zero.
+    /// In `ROUND(x)` a float half goes to the even number on PG and MySQL
+    /// (2.5 is 2), away from zero on SQLite (2.5 is 3).
     Round,
 
     // --- Comparison / NULL handling ---
@@ -381,11 +384,11 @@ pub enum ScalarFn {
     /// Returns NULL only if every argument is NULL.
     Coalesce,
     /// `GREATEST(a, b, …)` — the largest value. Native on PG and
-    /// MySQL; SQLite uses scalar `MAX(a, b, …)`. NULL differs: PG and
-    /// SQLite return NULL if any operand is NULL, MySQL skips NULLs.
+    /// MySQL; SQLite uses scalar `MAX(a, b, …)`. NULL differs: MySQL
+    /// and SQLite return NULL if any operand is NULL, PG skips NULLs.
     /// Wrap the args in `COALESCE` when nulls are possible.
     Greatest,
-    /// `LEAST(a, b, …)` — mirror of `Greatest`.
+    /// `LEAST(a, b, …)` — mirror of `Greatest`, NULLs included.
     Least,
     /// `NULLIF(a, b)` — `NULL` when `a == b`, else `a`. Universal.
     NullIf,
@@ -439,7 +442,8 @@ pub enum ScalarFn {
     /// `JSON_ARRAY_LENGTH(x)` — element count of a JSON array.
     /// Arity 1. PG: `jsonb_array_length(x)`, MySQL: `JSON_LENGTH(x)`,
     /// SQLite: `json_array_length(x)`. Non-array input differs: PG
-    /// errors, MySQL returns 1, SQLite returns 0. Compare it to
+    /// errors, MySQL counts an object's keys and gives 1 for a scalar,
+    /// SQLite returns 0. Compare it to
     /// filter by length: `WHERE JSON_ARRAY_LENGTH(opts -> 'tags') > 0`.
     JsonArrayLength,
 
@@ -516,14 +520,14 @@ pub enum ScalarFn {
     /// `(needle, hay)`.
     Position,
     /// `REPEAT(s, n)` — repeat `s` `n` times. Arity 2. Native on PG /
-    /// MySQL; SQLite gets a `replace(printf('%.*c', n, ' '), ' ', s)`
+    /// MySQL; SQLite gets a `replace(hex(zeroblob(n)), '00', s)`
     /// fallback.
     Repeat,
     /// `REVERSE(s)` — reverse a string. Arity 1. Native on PG and
     /// MySQL; **SQLite errors**, it has no such function.
     Reverse,
     /// `SIGN(x)` → -1, 0, or 1. Arity 1. Native on PG / MySQL; SQLite
-    /// gets a `CASE WHEN x>0 THEN 1 WHEN x<0 THEN -1 ELSE 0 END`.
+    /// gets a `CASE` with the same result. NULL gives NULL.
     Sign,
     /// `POWER(a, b)` — `a` raised to the `b`th. Arity 2. Native on PG
     /// and MySQL. **SQLite errors**: the function needs 3.35+ built

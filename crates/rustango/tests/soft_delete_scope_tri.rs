@@ -6,19 +6,28 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use chrono::{DateTime, Utc};
-use rustango::core::GlobalScope;
+use rustango::core::{GlobalScope, Op};
 use rustango::prelude::*;
 use rustango::sql::{
     get_or_create_tx, transaction_pool, update_or_create_tx, Auto, ExecError, ForeignKey, Pool,
     PoolTx,
 };
-use rustango::{tri_dialect_test, Model};
+use rustango::testkit::matrix;
+use rustango::{sql, tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(
     table = "sdscope_post",
     app = "sdscope",
-    reverse_has(name = "comments", child = "Comment", child_fk_column = "post_id")
+    reverse_has(name = "comments", child = "Comment", child_fk_column = "post_id"),
+    reverse_has(name = "notes", child = "Comment", child_fk_column = "post"),
+    m2m(
+        name = "related",
+        to = "sdscope_post",
+        through = "sdscope_post_link",
+        src = "from_id",
+        dst = "to_id"
+    )
 )]
 pub struct Post {
     #[rustango(primary_key)]
@@ -41,10 +50,20 @@ pub struct Comment {
     pub deleted_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "sdscope_post_link", app = "sdscope")]
+pub struct PostLink {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub from_id: i64,
+    pub to_id: i64,
+}
+
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Comment::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Post>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Comment>(pool).await;
+    matrix::drop_table(pool, Comment::SCHEMA.table).await;
+    matrix::fresh_table::<Post>(pool).await;
+    matrix::fresh_table::<Comment>(pool).await;
+    matrix::fresh_table::<PostLink>(pool).await;
 }
 
 /// Live posts "a" (3), "b" (5); trashed "t" (40). Returns them in that order.
@@ -153,10 +172,10 @@ async fn bulk_writes_skip_trashed_rows(pool: &Pool) {
     assert_eq!(trashed.score, 40, "a bulk update reached a trashed row");
 
     let q = Post::objects().compile_delete().unwrap();
-    assert_eq!(rustango::sql::delete_pool(&q, pool).await.unwrap(), 2);
+    assert_eq!(sql::delete_pool(&q, pool).await.unwrap(), 2);
     assert_eq!(Post::objects().with_trashed().count(pool).await.unwrap(), 1);
     let q = Post::objects().with_trashed().compile_delete().unwrap();
-    assert_eq!(rustango::sql::delete_pool(&q, pool).await.unwrap(), 1);
+    assert_eq!(sql::delete_pool(&q, pool).await.unwrap(), 1);
 }
 
 async fn instance_methods_see_a_trashed_row(pool: &Pool) {
@@ -362,6 +381,57 @@ async fn relations_hide_trashed_children(pool: &Pool) {
     assert_eq!(titles(with.unwrap()), ["a"], "a trashed child counts");
     let without = Post::objects().where_doesnt_have("comments").fetch(pool);
     assert_eq!(titles(without.await.unwrap()), ["b"]);
+
+    // The child's key may be named by its column or by its field.
+    for (relation, exists) in [
+        ("comments", Post::comments_exists_expr()),
+        ("notes", Post::notes_exists_expr()),
+    ] {
+        for with in [
+            Post::objects().where_has(relation),
+            Post::objects().where_has_count(relation, Op::Eq, 1),
+            Post::objects().where_raw(exists.clone()),
+        ] {
+            let with = with.fetch(pool).await.expect(relation);
+            assert_eq!(titles(with), ["a"], "{relation}");
+        }
+    }
+    for (post, n) in [(&rows[0], 1), (&rows[1], 0)] {
+        assert_eq!(post.comments_count(pool).await.expect("comments"), n);
+        assert_eq!(post.notes_count(pool).await.expect("notes"), n);
+    }
+}
+
+/// A many-to-many counted its links, so a trashed target counted too.
+async fn a_link_to_a_trashed_row_does_not_count(pool: &Pool) {
+    let rows = seed(pool).await;
+    // "a" is linked to the trashed row alone, "b" to it and to "a".
+    for (from, to) in [(0, 2), (1, 2), (1, 0)] {
+        let mut link = PostLink {
+            id: Auto::default(),
+            from_id: pk(&rows[from]),
+            to_id: pk(&rows[to]),
+        };
+        link.insert(pool).await.expect("link");
+    }
+    let with = Post::objects().where_has("related");
+    assert_eq!(titles(with.clone().fetch(pool).await.unwrap()), ["b"]);
+    let without = Post::objects().where_doesnt_have("related").fetch(pool);
+    assert_eq!(titles(without.await.unwrap()), ["a"]);
+    let one = Post::objects().where_has_count("related", Op::Eq, 1);
+    assert_eq!(titles(one.fetch(pool).await.unwrap()), ["b"]);
+    let counts = Post::objects().annotate_count("related").fetch(pool).await;
+    let mut counts: Vec<_> = counts
+        .unwrap()
+        .iter()
+        .map(|r| format!("{:?} {:?}", r["title"], r["related_count"]))
+        .collect();
+    counts.sort_unstable();
+    assert_eq!(counts, [r#"String("a") I64(0)"#, r#"String("b") I64(1)"#]);
+
+    // MySQL reads no table it writes, unless wrapped.
+    let n = with.update().set("score", 9_i64).execute(pool).await;
+    assert_eq!(n.expect("update"), 1);
 }
 
 tri_dialect_test! {
@@ -374,6 +444,7 @@ tri_dialect_test! {
         instance_methods_see_a_trashed_row,
         a_forward_fk_loads_a_trashed_parent,
         relations_hide_trashed_children,
+        a_link_to_a_trashed_row_does_not_count,
         find_or_insert_refuses_a_trashed_key,
         get_or_create_refuses_a_trashed_match,
         lost_race_to_a_trashed_twin_is_soft_deleted,

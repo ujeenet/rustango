@@ -16,6 +16,11 @@
 
 pub use crate::auth::sso::*;
 
+use crate::auth::login_throttle::LoginDoor;
+use crate::auth::sso::policy::{LoginPage, Surface};
+use crate::auth::sso::FlowCookie;
+use crate::http::Path;
+use axum::http::{Extensions, Uri};
 use axum::{
     extract::{Query, State},
     http::{header, HeaderMap, HeaderValue},
@@ -24,24 +29,16 @@ use axum::{
     Router,
 };
 
-use super::session;
 use super::urls::AppState;
 use super::user::AdminUser;
+use super::{login_view, session, sso_provider};
 use crate::auth::sso::link::{signal_refused, Account, AccountLookup, EmailLookup};
 use crate::orm::signals::auth::{
-    meta_from_parts, send_user_logged_in, AuthFailureReason, AuthRequestMeta, UserLoggedInContext,
+    meta_of, send_user_logged_in, AuthFailureReason, AuthRequestMeta, UserLoggedInContext,
 };
 
 /// The auth-signal `source` for a bare-admin SSO sign-in.
 const SIGNAL_SOURCE: &str = "admin_sso";
-
-/// Query params on the IdP callback (`?code=…&state=…` or `?error=…`).
-#[derive(serde::Deserialize)]
-struct CallbackParams {
-    code: Option<String>,
-    state: Option<String>,
-    error: Option<String>,
-}
 
 /// SSO start params: where to land after sign-in, sealed into the flow.
 #[derive(serde::Deserialize, Default)]
@@ -75,19 +72,20 @@ fn login_path(state: &AppState) -> String {
     }
 }
 
-/// Per-provider callback URL built from the request host:
-/// `{scheme}://{host}{login_path}/sso/{slug}/callback`. The scheme
-/// comes from `X-Forwarded-Proto` sent by a trusted proxy, else `https`.
+/// Per-provider callback URL, `{origin}{login_path}/sso/{slug}/callback`, on
+/// [`external_origin`](crate::middleware::real_ip::external_origin).
 /// `None` for a host the admin's allowed hosts do not list.
 fn derive_bare_redirect(
     headers: &HeaderMap,
-    extensions: &axum::http::Extensions,
+    extensions: &Extensions,
+    uri: &Uri,
     state: &AppState,
     slug: &str,
 ) -> Option<String> {
     redirect_for(
         headers,
         extensions,
+        uri,
         &login_path(state),
         state.config.allowed_hosts.as_ref(),
         slug,
@@ -96,20 +94,19 @@ fn derive_bare_redirect(
 
 fn redirect_for(
     headers: &HeaderMap,
-    extensions: &axum::http::Extensions,
+    extensions: &Extensions,
+    uri: &Uri,
     login_path: &str,
     allowed: Option<&crate::middleware::host_validation::AllowedHostsLayer>,
     slug: &str,
 ) -> Option<String> {
-    let host = crate::http::urls::HostAuthority::parse(headers.get(header::HOST)?.to_str().ok()?)?;
+    let origin = crate::middleware::real_ip::external_origin(headers, extensions, uri)?;
+    let host = origin.host;
     if allowed.is_some_and(|a| !a.permits(&host.to_string())) {
         tracing::warn!(target: "rustango::admin::sso", %host, "SSO refused: the Host is not an allowed host");
         return None;
     }
-    let scheme =
-        crate::middleware::real_ip::trusted_forwarded(headers, extensions, "x-forwarded-proto")
-            .unwrap_or("https");
-    Some(format!("{scheme}://{host}{login_path}/sso/{slug}/callback"))
+    Some(format!("{origin}{login_path}/sso/{slug}/callback"))
 }
 
 /// Redirect back to the login page with a generic `?sso_error=` marker.
@@ -121,10 +118,10 @@ fn login_error(state: &AppState, code: &str) -> Response {
 // GET /login/sso/{slug}: start the handshake for one provider.
 async fn sso_begin(
     State(state): State<AppState>,
-    crate::http::Path(slug): crate::http::Path<String>,
+    Path(slug): Path<String>,
     headers: HeaderMap,
-    extensions: axum::http::Extensions,
-    uri: axum::http::Uri,
+    extensions: Extensions,
+    uri: Uri,
 ) -> Response {
     let Some(secret) = state.config.session_secret.as_ref() else {
         return login_error(&state, "disabled");
@@ -135,12 +132,13 @@ async fn sso_begin(
     {
         return refused;
     }
-    let Some(redirect_uri) = derive_bare_redirect(&headers, &extensions, &state, &slug) else {
+    let Some(redirect_uri) = derive_bare_redirect(&headers, &extensions, &uri, &state, &slug)
+    else {
         return login_error(&state, "config");
     };
-    let cfg = match super::sso_provider::resolve_by_slug(&state.pool, &slug, redirect_uri).await {
+    let cfg = match sso_provider::resolve_by_slug(&state.pool, &slug, redirect_uri).await {
         // Only a row offered on the bare admin login.
-        Ok(Some(c)) if c.pages.serves(crate::auth::sso::policy::LoginPage::ADMIN) => c,
+        Ok(Some(c)) if c.pages.serves(LoginPage::ADMIN) => c,
         Ok(_) => return login_error(&state, "disabled"),
         Err(e) => {
             tracing::error!(target: "rustango::admin::sso", "begin resolve: {e}");
@@ -157,7 +155,7 @@ async fn sso_begin(
     let (url, mut flow) = provider.begin();
     let params: BeginParams =
         serde_urlencoded::from_str(uri.query().unwrap_or("")).unwrap_or_default();
-    flow.next = super::login_view::admin_next(&state, params.next.as_deref());
+    flow.next = login_view::admin_next(&state, params.next.as_deref());
     let sealed = seal_flow(
         &flow,
         FlowScope::new(FlowPurpose::Admin, "", &slug),
@@ -175,19 +173,19 @@ async fn sso_begin(
 // account, mint the session.
 async fn sso_callback(
     State(state): State<AppState>,
-    crate::http::Path(slug): crate::http::Path<String>,
+    Path(slug): Path<String>,
     headers: HeaderMap,
-    extensions: axum::http::Extensions,
+    extensions: Extensions,
+    uri: Uri,
     Query(params): Query<CallbackParams>,
 ) -> Response {
     let Some(secret) = state.config.session_secret.as_ref() else {
         return login_error(&state, "disabled");
     };
-    if params.error.is_some() {
-        return login_error(&state, "denied");
-    }
-    let (Some(code), Some(cb_state)) = (params.code, params.state) else {
-        return login_error(&state, "callback");
+    let (code, cb_state) = match params.code_and_state(&slug) {
+        Ok(got) => got,
+        Err(NoCode::Denied) => return login_error(&state, "denied"),
+        Err(NoCode::Incomplete) => return login_error(&state, "callback"),
     };
     // Recover + verify the sealed flow from its cookie.
     let Some(sealed) = flow_cookie(&state).read(&headers) else {
@@ -202,8 +200,8 @@ async fn sso_callback(
         Err(_) => return login_error(&state, "expired"),
     };
     let scope = sso_scope(&state);
-    let path = format!("/login/sso/{slug}");
-    let door = login_door(&state, meta_from_parts(&extensions, &headers, Some(&path)));
+    let meta = || meta_of(&uri, &extensions, &headers);
+    let door = login_door(&state, meta());
     let attempt = match crate::auth::sso::policy::throttle_begin(
         &scope,
         &door,
@@ -219,12 +217,13 @@ async fn sso_callback(
     if !crate::auth::sso::claim_flow(&flow) {
         return login_error(&state, "expired");
     }
-    let Some(redirect_uri) = derive_bare_redirect(&headers, &extensions, &state, &slug) else {
+    let Some(redirect_uri) = derive_bare_redirect(&headers, &extensions, &uri, &state, &slug)
+    else {
         return login_error(&state, "config");
     };
-    let cfg = match super::sso_provider::resolve_by_slug(&state.pool, &slug, redirect_uri).await {
+    let cfg = match sso_provider::resolve_by_slug(&state.pool, &slug, redirect_uri).await {
         // Only a row offered on the bare admin login.
-        Ok(Some(c)) if c.pages.serves(crate::auth::sso::policy::LoginPage::ADMIN) => c,
+        Ok(Some(c)) if c.pages.serves(LoginPage::ADMIN) => c,
         Ok(_) => return login_error(&state, "disabled"),
         Err(e) => {
             tracing::error!(target: "rustango::admin::sso", "callback resolve: {e}");
@@ -238,14 +237,11 @@ async fn sso_callback(
             return login_error(&state, "config");
         }
     };
-    let identity = match provider.complete(&flow, &code, &cb_state).await {
-        Ok((u, tokens)) => {
-            crate::auth::sso::policy::Identity::from_handshake(&provider, u, &tokens, &flow).await
-        }
+    let handshake = finish_handshake(&provider, &flow, &code, &cb_state, attempt, &door).await;
+    let (identity, attempt) = match handshake {
+        Ok(done) => done,
         Err(e) => {
             tracing::warn!(target: "rustango::admin::sso", "handshake: {e}");
-            attempt.failed().await;
-            door.handshake_failed(&e).await;
             return login_error(&state, "handshake");
         }
     };
@@ -254,12 +250,11 @@ async fn sso_callback(
     // so a verified email never creates a link here.
     let key = cfg.key(LinkSource::Admin);
     let accounts = AdminAccounts(&state.pool);
-    let meta = || meta_from_parts(&extensions, &headers, Some(&path));
     let policy = crate::auth::sso::policy::EffectivePolicy::new(cfg.policy.clone(), false)
         .with_lifecycle(cfg.lifecycle.clone());
     let request = crate::auth::sso::policy::AdmitRequest::new(
         &state.pool,
-        crate::auth::sso::policy::Surface::BareAdmin,
+        Surface::BareAdmin,
         &key,
         &policy,
         &identity,
@@ -281,23 +276,22 @@ async fn sso_callback(
         Err(crate::auth::sso::policy::Denied::Refused(r)) => {
             let ctx = crate::auth::sso::policy::RefusalContext {
                 pool: &state.pool,
-                surface: crate::auth::sso::policy::Surface::BareAdmin,
+                surface: Surface::BareAdmin,
                 signal_source: SIGNAL_SOURCE,
                 provider: &slug,
                 key: &key,
                 identity: &identity,
                 tenant: state.config.tenant.clone(),
-                extensions: &extensions,
-                headers: &headers,
-                path: &path,
+                request: meta(),
             };
             crate::auth::sso::policy::refuse(&ctx, &r).await;
             attempt.failed().await;
             return login_error(&state, "nouser");
         }
         Err(e) => {
+            // The database failed: that says nothing about the account.
             tracing::error!(target: "rustango::admin::sso", slug, "sso sign-in failed: {e}");
-            return login_error(&state, "nouser");
+            return login_error(&state, "config");
         }
     };
     let user = match accounts.user(uid).await {
@@ -327,7 +321,7 @@ async fn sso_callback(
         Some(n) => Some(n),
         None => {
             let scoped = policy.scope(&identity);
-            super::login_view::admin_rule_landing(&state, Some(&scoped)).await
+            login_view::admin_rule_landing(&state, Some(&scoped)).await
         }
     };
     let ttl = policy.session_ttl(session::DEFAULT_TTL_SECS, user.is_superuser);
@@ -363,7 +357,7 @@ async fn mint_session(
         return login_error(state, "config");
     };
     // After the IdP and the code, as on the password login: no access, no cookie.
-    if super::login_view::sign_in_access(state, uid, user.is_superuser)
+    if login_view::sign_in_access(state, uid, user.is_superuser)
         .await
         .is_err()
     {
@@ -382,7 +376,7 @@ async fn mint_session(
         ttl_secs,
         state.config.idle,
     );
-    let redirect_to = super::login_view::admin_landing(state, next);
+    let redirect_to = login_view::admin_landing(state, next);
     let mut resp = Redirect::to(&redirect_to).into_response();
     if let Some(v) = session::set_cookie(&cookie_value, state.config.secure_cookies()) {
         resp.headers_mut().append(header::SET_COOKIE, v);
@@ -401,11 +395,8 @@ async fn mint_session(
 }
 
 /// The door of every SSO sign-in to the bare admin.
-fn login_door(
-    state: &AppState,
-    request: AuthRequestMeta,
-) -> crate::auth::login_throttle::LoginDoor {
-    crate::auth::login_throttle::LoginDoor {
+fn login_door(state: &AppState, request: AuthRequestMeta) -> LoginDoor {
+    LoginDoor {
         source: SIGNAL_SOURCE,
         request,
         tenant: state.config.tenant.clone(),
@@ -414,13 +405,13 @@ fn login_door(
 
 /// `user_login_failed` for a signed-in account the access rule refused.
 async fn signal_refused_user(username: &str, request: AuthRequestMeta, state: &AppState) {
-    let reason = crate::orm::signals::auth::AuthFailureReason::NoAccess;
+    let reason = AuthFailureReason::NoAccess;
     login_door(state, request).failed(username, reason).await;
 }
 
 /// The bare admin's flow cookie: at `/`, so `__Host-` over HTTPS.
-fn flow_cookie(state: &AppState) -> crate::auth::sso::FlowCookie<'static> {
-    crate::auth::sso::FlowCookie::new(SSO_FLOW_COOKIE, "/", state.config.secure_cookies())
+fn flow_cookie(state: &AppState) -> FlowCookie<'static> {
+    FlowCookie::new(SSO_FLOW_COOKIE, "/", state.config.secure_cookies())
 }
 
 /// Expire the flow cookie.
@@ -444,8 +435,11 @@ fn clear_cookie(resp: &mut Response, name: &str) {
 /// user is; a signed, short-lived cookie carries that to the code form.
 #[cfg(feature = "totp")]
 mod second_factor {
+    use super::super::totp_store;
     use super::*;
     use crate::auth::signed_cookie::PendingSecondFactor as Pending;
+    use crate::http::api_errors::ApiError;
+    use crate::http::Form;
 
     const PENDING_COOKIE: &str = "rustango_admin_sso_totp";
     /// Domain tag: a pending cookie is never a valid MAC of a session.
@@ -463,7 +457,7 @@ mod second_factor {
     /// Ask for the code: the TOTP-only login form plus the pending cookie.
     pub(super) async fn prompt(
         state: &AppState,
-        extensions: &axum::http::Extensions,
+        extensions: &Extensions,
         headers: &HeaderMap,
         secret: &session::AdminSessionSecret,
         user: &AdminUser,
@@ -474,7 +468,7 @@ mod second_factor {
             tracing::error!(target: "rustango::admin::sso", "signed-in user has no id");
             return login_error(state, "config");
         };
-        let mut pending = Pending::new(secret, uid, &user.password_hash);
+        let mut pending = Pending::new(secret, uid, &user.password_hash, user.sessions_revoked_at);
         // Signed with the rest, so the code step keeps the provider's lifetime.
         pending.session_ttl = Some(session_ttl);
         pending.next = next;
@@ -487,8 +481,7 @@ mod second_factor {
             "{PENDING_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={TTL_SECS}{secure}",
             seal(secret, &pending),
         );
-        let mut resp =
-            crate::admin::login_view::sso_totp_response(state, extensions, headers, None).await;
+        let mut resp = login_view::sso_totp_response(state, extensions, headers, None).await;
         if let Ok(v) = HeaderValue::from_str(&cookie) {
             resp.headers_mut().append(header::SET_COOKIE, v);
         }
@@ -508,17 +501,21 @@ mod second_factor {
     pub(super) async fn submit(
         State(state): State<AppState>,
         ip: crate::auth::login_throttle::ClientIp,
-        uri: axum::http::Uri,
-        extensions: axum::http::Extensions,
+        uri: Uri,
+        extensions: Extensions,
         headers: HeaderMap,
-        crate::http::Form(form): crate::http::Form<CodeInput>,
+        Form(form): Form<CodeInput>,
     ) -> Response {
-        use crate::auth::login_throttle::LoginScope;
+        use crate::auth::login_throttle::{CodeStep, LoginScope};
         let Some(secret) = state.config.session_secret.as_ref() else {
             return login_error(&state, "disabled");
         };
-        if !crate::forms::csrf::verify_form_token_at(&uri, &headers, form.csrf_token.as_deref()) {
-            return crate::admin::login_view::sso_totp_response(
+        if !crate::forms::csrf::verify_form_token_under_layer(
+            (&uri, &headers),
+            &extensions,
+            form.csrf_token.as_deref(),
+        ) {
+            return login_view::sso_totp_response(
                 &state,
                 &extensions,
                 &headers,
@@ -534,29 +531,19 @@ mod second_factor {
         let user = match AdminAccounts(&state.pool).user(pending.uid).await {
             Ok(Some(user)) => user,
             Ok(None) => return login_error(&state, "nouser"),
-            Err(e) => {
-                return crate::http::api_errors::ApiError::page_outage(
-                    "admin SSO: reading the user",
-                    &e,
-                )
-            }
+            Err(e) => return ApiError::page_outage("admin SSO: reading the user", &e),
         };
-        if !user.active || !pending.pwf.matches(secret, &user.password_hash) {
+        let revoked = user.sessions_revoked_at;
+        if !user.active || !pending.survives(secret, &user.password_hash, None, revoked) {
             return login_error(&state, "expired");
         }
         // Same lock and limits as the password login's code check.
-        let meta = meta_from_parts(&extensions, &headers, Some("/login/sso-totp"));
-        let door = super::login_door(&state, meta);
+        let door = super::login_door(&state, meta_of(&uri, &extensions, &headers));
         let attempt = match door.begin(&LoginScope::Admin, &ip, &user.username).await {
             Ok(a) => a,
             Err(refused) => return refused,
         };
-        let device = match super::super::totp_store::confirmed_secret_checked(
-            &state.pool,
-            pending.uid,
-        )
-        .await
-        {
+        let device = match totp_store::confirmed_secret_checked(&state.pool, pending.uid).await {
             Ok(Some(device)) => device,
             Ok(None) => {
                 attempt.prompted().await;
@@ -564,32 +551,28 @@ mod second_factor {
             }
             Err(e) => {
                 attempt.prompted().await;
-                return crate::http::api_errors::ApiError::page_outage(
-                    "admin SSO: reading the TOTP device",
-                    &e,
-                );
+                return ApiError::page_outage("admin SSO: reading the TOTP device", &e);
             }
         };
         let code = form.totp_code.as_deref().unwrap_or("").trim();
-        let redeem = super::super::totp_store::redeem_code(&state.pool, pending.uid, &device, code);
+        let redeem = totp_store::redeem_code(&state.pool, pending.uid, &device, code);
         let (attempt, accepted) = match attempt.check_code(code, redeem).await {
             Ok(checked) => checked,
-            Err(e) => {
-                return crate::http::api_errors::ApiError::page_outage(
-                    "admin SSO: redeeming a code",
-                    &e,
-                )
-            }
+            Err(e) => return ApiError::page_outage("admin SSO: redeeming a code", &e),
         };
         if !accepted {
-            if code.is_empty() {
-                attempt.prompted().await;
-            } else {
-                attempt.failed().await;
+            attempt
+                .settle_code(Some(false), code, CodeStep::SignIn)
+                .await;
+            if !code.is_empty() {
+                let source = crate::orm::audit::AuditSource::User {
+                    id: pending.uid.to_string(),
+                };
+                login_view::account_audit_as(&state, pending.uid, source, "totp_failed").await;
+                let reason = AuthFailureReason::InvalidCredentials;
+                door.failed(&user.username, reason).await;
             }
-            let reason = crate::orm::signals::auth::AuthFailureReason::InvalidCredentials;
-            door.failed(&user.username, reason).await;
-            return crate::admin::login_view::sso_totp_response(
+            return login_view::sso_totp_response(
                 &state,
                 &extensions,
                 &headers,
@@ -660,6 +643,8 @@ impl AccountLookup for AdminAccounts<'_> {
 
 #[cfg(test)]
 mod redirect_tests {
+    use axum::http::Extensions;
+
     /// The redirect URI uses only a Host the allowed hosts list.
     #[test]
     fn the_redirect_uri_needs_an_allowed_host() {
@@ -668,10 +653,11 @@ mod redirect_tests {
             h.insert(axum::http::header::HOST, host.parse().unwrap());
             h
         };
-        let ext = axum::http::Extensions::new();
+        let ext = Extensions::new();
         let allowed =
             crate::middleware::host_validation::AllowedHostsLayer::new(["admin.example.com"]);
-        let go = |host: &str, a| super::redirect_for(&headers(host), &ext, "/login", a, "g");
+        let uri = axum::http::Uri::from_static("/login/sso/g");
+        let go = |host: &str, a| super::redirect_for(&headers(host), &ext, &uri, "/login", a, "g");
         assert_eq!(
             go("admin.example.com:8443", Some(&allowed)).as_deref(),
             Some("https://admin.example.com:8443/login/sso/g/callback")
@@ -679,18 +665,35 @@ mod redirect_tests {
         assert_eq!(go("evil.example", Some(&allowed)), None);
         // No list: any plain host, as before.
         assert!(go("evil.example", None).is_some());
+        // Local work has no TLS.
+        assert_eq!(
+            go("localhost:8000", None).as_deref(),
+            Some("http://localhost:8000/login/sso/g/callback")
+        );
+        // The public host is the one checked, not the proxy's own.
+        let mut behind = headers("app-internal");
+        behind.insert("x-forwarded-host", "admin.example.com".parse().unwrap());
+        let mut trusted = Extensions::new();
+        trusted.insert(crate::middleware::real_ip::TrustedRealIp(
+            [10, 0, 0, 2].into(),
+        ));
+        assert_eq!(
+            super::redirect_for(&behind, &trusted, &uri, "/login", Some(&allowed), "g").as_deref(),
+            Some("https://admin.example.com/login/sso/g/callback")
+        );
     }
 }
 
 #[cfg(all(test, feature = "testkit"))]
 mod tests {
     use super::AdminUser;
+    use chrono::TimeDelta;
 
     /// The admin account carries its creation and insert times, so stale links are noticed.
     #[test]
     fn admin_account_carries_created_at_and_joined_at() {
-        let at = chrono::Utc::now() - chrono::TimeDelta::days(3);
-        let joined = at - chrono::TimeDelta::days(1);
+        let at = chrono::Utc::now() - TimeDelta::days(3);
+        let joined = at - TimeDelta::days(1);
         let u = AdminUser {
             id: crate::sql::Auto::Set(7),
             created_at: at,

@@ -9,7 +9,7 @@
 //! inspected either.
 
 use axum::response::Html;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::helpers::{chrome_context, inventory_entries_dedup_by_table};
 use super::templates::render_with_chrome;
@@ -19,7 +19,7 @@ use crate::core::Relation;
 pub(crate) async fn docs_view(state: AppState) -> Html<String> {
     // Group models by app label, as the sidebar does, keeping
     // registration order inside each app.
-    let mut by_app: indexmap::IndexMap<String, Vec<serde_json::Value>> = indexmap::IndexMap::new();
+    let mut by_app: indexmap::IndexMap<String, Vec<Value>> = indexmap::IndexMap::new();
     for entry in inventory_entries_dedup_by_table() {
         let schema = entry.schema;
         // Honour the admin's visibility config, so this page never
@@ -28,7 +28,7 @@ pub(crate) async fn docs_view(state: AppState) -> Html<String> {
             continue;
         }
         let app = entry.resolved_app_label().unwrap_or("(project)").to_owned();
-        let fields: Vec<serde_json::Value> = schema
+        let fields: Vec<Value> = schema
             .fields
             .iter()
             .map(|f| {
@@ -55,7 +55,7 @@ pub(crate) async fn docs_view(state: AppState) -> Html<String> {
         }));
     }
 
-    let apps: Vec<serde_json::Value> = by_app
+    let apps: Vec<Value> = by_app
         .into_iter()
         .map(|(app, models)| json!({ "app": app, "models": models }))
         .collect();

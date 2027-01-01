@@ -11,15 +11,16 @@
 
 #![cfg(all(feature = "postgres", feature = "admin"))]
 
+use rustango::http::url_codec;
 use std::collections::HashMap;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
 use rustango::admin::inlines::InlineKind;
-use rustango::register_admin_inline;
-use rustango::sql::sqlx;
 use rustango::sql::Auto;
+use rustango::sql::{sqlx, PgPool};
 use rustango::Model;
+use rustango::{admin, register_admin_inline};
 use tower::ServiceExt;
 
 use tokio::sync::Mutex;
@@ -30,10 +31,10 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
@@ -73,7 +74,7 @@ register_admin_inline!(
     extra = 2,
 );
 
-async fn fresh(pool: &rustango::sql::PgPool) {
+async fn fresh(pool: &PgPool) {
     for t in ["ile_blog_post", "ile_blog"] {
         rustango::testkit::sql::query(&format!(r#"DROP TABLE IF EXISTS "{t}" CASCADE"#))
             .execute(pool)
@@ -108,9 +109,9 @@ fn urlencode(form: &HashMap<&str, &str>) -> String {
         if i > 0 {
             out.push('&');
         }
-        out.push_str(&rustango::http::url_codec::url_encode(k));
+        out.push_str(&url_codec::url_encode(k));
         out.push('=');
-        out.push_str(&rustango::http::url_codec::url_encode(v));
+        out.push_str(&url_codec::url_encode(v));
     }
     out
 }
@@ -150,7 +151,7 @@ async fn edit_page_round_trips_update_delete_insert_across_inline_rows() {
     let drop_id = *post_drop.id.get().expect("PK assigned");
 
     // ----- 1. GET edit form -----
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let req = Request::builder()
         .uri(format!("/ile_blog/{blog_id}/edit"))
         .body(Body::empty())
@@ -285,7 +286,7 @@ async fn edit_page_skips_blank_extra_rows_without_failures() {
     blog.insert(&pool.clone().into()).await.unwrap();
     let blog_id = *blog.id.get().expect("PK assigned");
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let mut form: HashMap<&str, &str> = HashMap::new();
     form.insert("name", "Blank Extras Blog");
     form.insert("ile_blog_post-TOTAL_FORMS", "2");

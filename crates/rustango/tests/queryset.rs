@@ -1,7 +1,7 @@
 //! Covers FK/O2O attributes, the inherent `objects()` shortcut, and
 //! `QuerySet::compile()` validation against the schema.
 
-use rustango::core::{FieldType, Filter, Model as _, Op, QueryError, Relation, SqlValue};
+use rustango::core::{Expr, FieldType, Filter, Model as _, Op, QueryError, Relation, SqlValue};
 use rustango::Model;
 
 #[derive(Model)]
@@ -152,14 +152,11 @@ fn update_builder_accumulates_set_assignments() {
 
     assert_eq!(query.set.len(), 2);
     assert_eq!(query.set[0].column, "is_active");
-    assert_eq!(
-        query.set[0].value,
-        rustango::core::Expr::Literal(SqlValue::Bool(false))
-    );
+    assert_eq!(query.set[0].value, Expr::Literal(SqlValue::Bool(false)));
     assert_eq!(query.set[1].column, "name");
     assert_eq!(
         query.set[1].value,
-        rustango::core::Expr::Literal(SqlValue::String("ALICE".into()))
+        Expr::Literal(SqlValue::String("ALICE".into()))
     );
 
     let filters = query.where_clause.as_flat_and().unwrap();

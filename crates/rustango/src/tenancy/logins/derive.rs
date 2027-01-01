@@ -3,8 +3,10 @@
 
 use crate::auth::signed_cookie::{SessionSecret, SessionSecretError};
 use crate::core::tenant::Org;
+use crate::env;
 pub use crate::sql::server::LoginScope;
 use crate::sql::server::{Login, LoginPassword};
+use std::fmt;
 
 use super::LoginError;
 
@@ -90,8 +92,8 @@ pub enum SecretError {
 
 /// The text too: a `main` that returns the error prints its `Debug`, and
 /// `Missing` alone names no setting.
-impl std::fmt::Debug for SecretError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for SecretError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let variant = match self {
             Self::Missing => "Missing",
             Self::Unusable { .. } => "Unusable",
@@ -121,8 +123,8 @@ pub struct LoginDeriver {
     previous: Option<SessionSecret>,
 }
 
-impl std::fmt::Debug for LoginDeriver {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for LoginDeriver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LoginDeriver")
             .field("previous", &self.previous.is_some())
             .finish_non_exhaustive()
@@ -140,12 +142,11 @@ impl LoginDeriver {
     /// # Errors
     /// [`SecretError`] naming the variable and its fix.
     pub fn from_env() -> Result<Self, SecretError> {
-        let current = match std::env::var(ROLE_SECRET_ENV) {
-            Ok(raw) => parse_secret(ROLE_SECRET_ENV, &raw)?,
-            Err(_) if crate::env::is_prod_tier(&crate::env::tier_from_env()) => {
-                return Err(SecretError::Missing)
-            }
-            Err(_) => crate::private_file::load_or_create_key_file(
+        // Blank counts as not set, as for every other key.
+        let current = match env::non_blank(ROLE_SECRET_ENV) {
+            Some(raw) => parse_secret(ROLE_SECRET_ENV, &raw)?,
+            None if env::is_prod_tier(&env::tier_from_env()) => return Err(SecretError::Missing),
+            None => crate::private_file::load_or_create_key_file(
                 std::path::Path::new(ROLE_KEY_PATH),
                 "tenant role secret",
                 ROLE_SECRET_ENV,
@@ -156,11 +157,22 @@ impl LoginDeriver {
                 problem: SecretProblem::KeyFile { kind: e.kind() },
             })?,
         };
-        let previous = match std::env::var(ROLE_SECRET_PREVIOUS_ENV) {
-            Ok(raw) => Some(parse_secret(ROLE_SECRET_PREVIOUS_ENV, &raw)?),
-            Err(_) => None,
-        };
+        let previous = env::non_blank(ROLE_SECRET_PREVIOUS_ENV)
+            .map(|raw| parse_secret(ROLE_SECRET_PREVIOUS_ENV, &raw))
+            .transpose()?;
         Ok(Self { current, previous })
+    }
+
+    /// What a start on the prod tier refuses about the secrets. Reads the
+    /// environment only: no key file is read or made.
+    pub(crate) fn prod_problem() -> Option<SecretError> {
+        let Some(current) = env::non_blank(ROLE_SECRET_ENV) else {
+            return Some(SecretError::Missing);
+        };
+        let previous = env::non_blank(ROLE_SECRET_PREVIOUS_ENV);
+        parse_secret(ROLE_SECRET_ENV, &current)
+            .err()
+            .or_else(|| previous.and_then(|raw| parse_secret(ROLE_SECRET_PREVIOUS_ENV, &raw).err()))
     }
 
     /// The login of `scope` at `generation`, with both passwords.
@@ -232,7 +244,6 @@ impl TenantLogin {
     }
 
     /// This login on the previous secret's password, for the fallback.
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     pub(crate) fn on_previous(&self) -> Option<Self> {
         self.previous.clone().map(|current| Self {
             login: self.login.clone(),
@@ -294,6 +305,26 @@ mod tests {
     fn role(secret: u8, database: &str) -> TenantLogin {
         LoginDeriver::new(SessionSecret::from_bytes(vec![secret; 32]), None)
             .login_for(&schema(database, "acme"), LoginGeneration::ZERO)
+    }
+
+    /// A blank line in an env file is not a bad secret.
+    #[test]
+    fn a_blank_secret_is_not_set() {
+        let mut g = crate::error::test_env::lock();
+        g.set("RUSTANGO_ENV", "prod");
+        g.set(ROLE_SECRET_ENV, " ");
+        let blank = LoginDeriver::from_env();
+        g.set(
+            ROLE_SECRET_ENV,
+            "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY=",
+        );
+        g.set(ROLE_SECRET_PREVIOUS_ENV, "");
+        let no_previous = LoginDeriver::from_env();
+        for name in ["RUSTANGO_ENV", ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV] {
+            g.remove(name);
+        }
+        assert!(matches!(blank, Err(SecretError::Missing)));
+        assert!(no_previous.is_ok());
     }
 
     #[test]

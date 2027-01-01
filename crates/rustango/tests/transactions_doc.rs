@@ -17,10 +17,10 @@ use rustango::core::{BulkUpdateQuery, SqlValue};
 use rustango::sql::model_shortcuts::increment_one_on;
 use rustango::sql::{
     atomic, atomic_with, bulk_update_on, get_or_create_tx, in_atomic, on_commit,
-    run_ddl_idempotent, transaction_pool, update_or_create_tx, AtomicOptions, Auto, ExecError,
-    Isolation, Pool, RetryError, SqlError, TxSetting,
+    run_ddl_idempotent, sqlx, transaction_pool, update_or_create_tx, AtomicOptions, Auto,
+    ExecError, Isolation, Pool, RetryError, SqlError, TxSetting,
 };
-use rustango::Model;
+use rustango::{sql, Model};
 
 type BoxError = Box<dyn std::error::Error>;
 
@@ -114,7 +114,7 @@ async fn a_nested_block_is_a_savepoint() -> Result<(), BoxError> {
                 Box::pin(async move {
                     account("b@example.com", 0).insert(&q).await?;
                     // Stands in for any failure inside the nested block.
-                    Err::<(), _>(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound))
+                    Err::<(), _>(ExecError::Driver(sqlx::Error::RowNotFound))
                 })
             })
             .await;
@@ -183,7 +183,7 @@ fn a_wrapped_framework_error_answers_is_transient() {
         }
     }
 
-    let busy = || rustango::sql::sqlx::Error::PoolTimedOut;
+    let busy = || sqlx::Error::PoolTimedOut;
     let wrapped = SignupError::from(ExecError::Driver(busy()));
     assert!(wrapped.exec_error().is_some() && wrapped.is_transient());
     let bare = SignupError::Tenant(TenancyError::Driver(busy()));
@@ -250,7 +250,7 @@ async fn on_commit_runs_after_the_outermost_commit_only() -> Result<(), BoxError
     let _ = atomic(pool, move |_tx| {
         Box::pin(async move {
             on_commit(move || log.lock().unwrap().push("rolled back"));
-            Err::<(), _>(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound))
+            Err::<(), _>(ExecError::Driver(sqlx::Error::RowNotFound))
         })
     })
     .await;
@@ -296,8 +296,7 @@ async fn a_failed_step_in_a_nested_block_keeps_the_outer_one() -> Result<(), Box
             let q = p.clone();
             let bad = atomic(&p, move |_sp| {
                 Box::pin(async move {
-                    rustango::sql::raw_query_pool::<(i64,)>("SELECT x FROM missing", vec![], &q)
-                        .await
+                    sql::raw_query_pool::<(i64,)>("SELECT x FROM missing", vec![], &q).await
                 })
             })
             .await;
@@ -526,12 +525,11 @@ async fn ddl_in_a_sqlite_block_rolls_back_with_it() {
     let _ = atomic(&pool, move |_tx| {
         Box::pin(async move {
             run_ddl_idempotent("CREATE TABLE notes (id INTEGER)", &p).await?;
-            Err::<(), _>(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound))
+            Err::<(), _>(ExecError::Driver(sqlx::Error::RowNotFound))
         })
     })
     .await;
-    let probe =
-        rustango::sql::raw_query_pool::<(i64,)>("SELECT COUNT(*) FROM notes", vec![], &pool).await;
+    let probe = sql::raw_query_pool::<(i64,)>("SELECT COUNT(*) FROM notes", vec![], &pool).await;
     assert!(probe.is_err(), "the table outlived the rollback");
 }
 

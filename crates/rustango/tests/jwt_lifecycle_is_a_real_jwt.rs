@@ -15,7 +15,19 @@
 #![cfg(feature = "tenancy")]
 
 use base64::Engine as _;
+use chrono::Utc;
+#[cfg(feature = "jwt")]
+use rustango::auth::jwt;
+use rustango::auth::signed_cookie::SessionSecret;
+#[cfg(feature = "mcp")]
+use rustango::auth::AgentId;
+use rustango::auth::UserId;
+#[cfg(feature = "mcp")]
+use rustango::core::tenant::TenantSlug;
+#[cfg(feature = "mcp")]
+use rustango::mcp::auth::{issue_agent_token, verify_agent_token};
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
+use serde_json::{json, Map, Value};
 
 fn secret() -> Vec<u8> {
     vec![7u8; 32]
@@ -23,10 +35,7 @@ fn secret() -> Vec<u8> {
 
 /// A lifecycle with no registry: revocations kept in this process.
 fn in_memory() -> JwtLifecycle {
-    JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
-        secret(),
-    ))
-    .with_jti_store(std::sync::Arc::new(
+    JwtLifecycle::new(SessionSecret::from_bytes(secret())).with_jti_store(std::sync::Arc::new(
         rustango::auth::jti_store::InMemoryJtiStore::new(),
     ))
 }
@@ -41,7 +50,7 @@ fn b64(part: &str) -> Vec<u8> {
 #[test]
 fn issued_tokens_have_a_jose_header() {
     let life = in_memory();
-    let pair = life.issue_pair(rustango::auth::UserId::new(42));
+    let pair = life.issue_pair(UserId::new(42));
 
     let parts: Vec<&str> = pair.access.split('.').collect();
     assert_eq!(
@@ -52,7 +61,7 @@ fn issued_tokens_have_a_jose_header() {
         pair.access
     );
 
-    let header: serde_json::Value = serde_json::from_slice(&b64(parts[0])).expect("header is JSON");
+    let header: Value = serde_json::from_slice(&b64(parts[0])).expect("header is JSON");
     assert_eq!(header["alg"], "HS256", "header must name the algorithm");
     assert_eq!(header["typ"], "JWT");
 }
@@ -62,11 +71,10 @@ fn issued_tokens_have_a_jose_header() {
 #[test]
 fn the_payload_still_carries_the_reserved_claims() {
     let life = in_memory();
-    let pair = life.issue_pair(rustango::auth::UserId::new(42));
+    let pair = life.issue_pair(UserId::new(42));
     let parts: Vec<&str> = pair.access.split('.').collect();
 
-    let payload: serde_json::Value =
-        serde_json::from_slice(&b64(parts[1])).expect("payload is JSON");
+    let payload: Value = serde_json::from_slice(&b64(parts[1])).expect("payload is JSON");
     assert_eq!(payload["sub"], 42);
     assert_eq!(payload["typ"], "access");
     assert!(payload["exp"].is_i64());
@@ -86,9 +94,9 @@ fn the_payload_still_carries_the_reserved_claims() {
 #[test]
 fn rustangos_own_decoder_accepts_the_token() {
     let life = in_memory();
-    let pair = life.issue_pair(rustango::auth::UserId::new(42));
+    let pair = life.issue_pair(UserId::new(42));
 
-    let claims = rustango::auth::jwt::decode(&pair.access, &secret())
+    let claims = jwt::decode(&pair.access, &secret())
         .expect("rustango::jwt::decode must accept a token rustango issued");
 
     assert_eq!(
@@ -102,7 +110,7 @@ fn rustangos_own_decoder_accepts_the_token() {
 #[tokio::test]
 async fn issued_tokens_still_verify() {
     let life = in_memory();
-    let pair = life.issue_pair(rustango::auth::UserId::new(42));
+    let pair = life.issue_pair(UserId::new(42));
 
     let claims = life
         .verify_access(&pair.access)
@@ -124,8 +132,8 @@ async fn a_two_segment_token_is_refused() {
     use sha2::Sha256;
 
     let life = in_memory();
-    let exp = chrono::Utc::now().timestamp() + 600;
-    let payload = serde_json::json!({
+    let exp = Utc::now().timestamp() + 600;
+    let payload = json!({
         "sub": 42, "exp": exp, "iat": exp - 600, "jti": "legacy-jti", "typ": "access",
     });
     let payload_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -139,9 +147,8 @@ async fn a_two_segment_token_is_refused() {
     assert!(life.verify_access(&legacy).await.is_none(), "lifecycle");
     assert!(!life.revoke(&legacy).await, "revoke reads the same codec");
 
-    let backend = rustango::tenancy::auth_backends::JwtBackend::new(
-        rustango::auth::signed_cookie::SessionSecret::from_bytes(secret()),
-    );
+    let backend =
+        rustango::tenancy::auth_backends::JwtBackend::new(SessionSecret::from_bytes(secret()));
     let req = axum::http::Request::builder()
         .header("authorization", format!("Bearer {legacy}"))
         .body(())
@@ -164,12 +171,12 @@ async fn a_two_segment_token_is_refused() {
 #[tokio::test]
 async fn alg_none_is_refused() {
     let life = in_memory();
-    let exp = chrono::Utc::now().timestamp() + 600;
+    let exp = Utc::now().timestamp() + 600;
 
     let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(serde_json::to_vec(&serde_json::json!({"alg": "none", "typ": "JWT"})).unwrap());
+        .encode(serde_json::to_vec(&json!({"alg": "none", "typ": "JWT"})).unwrap());
     let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
-        serde_json::to_vec(&serde_json::json!({
+        serde_json::to_vec(&json!({
             "sub": 42, "exp": exp, "jti": "x", "typ": "access",
         }))
         .unwrap(),
@@ -197,20 +204,17 @@ async fn alg_none_is_refused() {
 #[test]
 fn custom_claims_round_trip_through_a_standard_decoder() {
     let life = in_memory();
-    let mut custom = serde_json::Map::new();
-    custom.insert("plan".into(), serde_json::json!("pro"));
-    custom.insert("role".into(), serde_json::json!("editor"));
-    custom.insert(
-        "scopes".into(),
-        serde_json::json!(["read:posts", "write:posts"]),
-    );
-    custom.insert("nested".into(), serde_json::json!({"a": {"b": 1}}));
+    let mut custom = Map::new();
+    custom.insert("plan".into(), json!("pro"));
+    custom.insert("role".into(), json!("editor"));
+    custom.insert("scopes".into(), json!(["read:posts", "write:posts"]));
+    custom.insert("nested".into(), json!({"a": {"b": 1}}));
 
     let token = life
-        .issue_access_with(rustango::auth::UserId::new(42), custom)
+        .issue_access_with(UserId::new(42), custom)
         .expect("non-reserved claims are accepted");
 
-    let claims = rustango::auth::jwt::decode(&token, &secret()).expect("decodes as a standard JWT");
+    let claims = jwt::decode(&token, &secret()).expect("decodes as a standard JWT");
 
     assert_eq!(claims.get::<i64>("sub"), Some(42));
     assert_eq!(claims.get::<String>("plan").as_deref(), Some("pro"));
@@ -222,7 +226,7 @@ fn custom_claims_round_trip_through_a_standard_decoder() {
     );
     assert_eq!(
         claims
-            .get::<serde_json::Value>("nested")
+            .get::<Value>("nested")
             .and_then(|v| v["a"]["b"].as_i64()),
         Some(1),
         "nested objects too"
@@ -233,12 +237,12 @@ fn custom_claims_round_trip_through_a_standard_decoder() {
 #[tokio::test]
 async fn custom_claims_round_trip_through_the_issuer() {
     let life = in_memory();
-    let mut custom = serde_json::Map::new();
-    custom.insert("plan".into(), serde_json::json!("pro"));
-    custom.insert("scopes".into(), serde_json::json!(["a", "b"]));
+    let mut custom = Map::new();
+    custom.insert("plan".into(), json!("pro"));
+    custom.insert("scopes".into(), json!(["a", "b"]));
 
     let token = life
-        .issue_access_with(rustango::auth::UserId::new(7), custom)
+        .issue_access_with(UserId::new(7), custom)
         .expect("issue");
     let claims = life.verify_access(&token).await.expect("verify");
 
@@ -262,19 +266,17 @@ async fn custom_claims_round_trip_through_the_issuer() {
 #[cfg(feature = "mcp")]
 #[tokio::test]
 async fn mcp_agent_tokens_are_jwt_shaped_and_still_resolve() {
-    use rustango::mcp::auth::{issue_agent_token, verify_agent_token};
-
     let life = in_memory();
     let skills = vec!["search".to_owned(), "summarise".to_owned()];
     let tools = vec!["fetch".to_owned()];
 
     let token = issue_agent_token(
         &life,
-        rustango::auth::AgentId::new(99),
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+        AgentId::new(99),
+        &TenantSlug::new(1, "acme"),
         &skills,
         &tools,
-        Some(rustango::auth::UserId::new(5)),
+        Some(UserId::new(5)),
         "abcd1234",
     )
     .expect("agent token issues");
@@ -285,18 +287,14 @@ async fn mcp_agent_tokens_are_jwt_shaped_and_still_resolve() {
         "an agent token is a JWT like any other"
     );
 
-    let agent = verify_agent_token(
-        &life,
-        &token,
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
-    )
-    .await
-    .expect("agent token must still verify");
-    assert_eq!(agent.agent_id, rustango::auth::AgentId::new(99));
+    let agent = verify_agent_token(&life, &token, &TenantSlug::new(1, "acme"))
+        .await
+        .expect("agent token must still verify");
+    assert_eq!(agent.agent_id, AgentId::new(99));
     assert_eq!(agent.tenant, "acme");
     assert_eq!(agent.skills, skills);
     assert_eq!(agent.tools, tools);
-    assert_eq!(agent.user_id, Some(rustango::auth::UserId::new(5)));
+    assert_eq!(agent.user_id, Some(UserId::new(5)));
 }
 
 /// And every one of those claims is readable by a standard decoder —
@@ -304,23 +302,21 @@ async fn mcp_agent_tokens_are_jwt_shaped_and_still_resolve() {
 #[cfg(all(feature = "mcp", feature = "jwt"))]
 #[test]
 fn mcp_agent_claims_are_readable_by_a_standard_decoder() {
-    use rustango::mcp::auth::issue_agent_token;
-
     let life = in_memory();
     let skills = vec!["search".to_owned(), "summarise".to_owned()];
     let tools = vec!["fetch".to_owned()];
     let token = issue_agent_token(
         &life,
-        rustango::auth::AgentId::new(99),
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+        AgentId::new(99),
+        &TenantSlug::new(1, "acme"),
         &skills,
         &tools,
-        Some(rustango::auth::UserId::new(5)),
+        Some(UserId::new(5)),
         "abcd1234",
     )
     .expect("agent token issues");
 
-    let std_claims = rustango::auth::jwt::decode(&token, &secret()).expect("standard decode");
+    let std_claims = jwt::decode(&token, &secret()).expect("standard decode");
     assert_eq!(std_claims.get::<String>("kind").as_deref(), Some("agent"));
     assert_eq!(std_claims.get::<String>("tenant").as_deref(), Some("acme"));
     assert_eq!(std_claims.get::<Vec<String>>("skills"), Some(skills));
@@ -334,13 +330,11 @@ fn mcp_agent_claims_are_readable_by_a_standard_decoder() {
 #[cfg(feature = "mcp")]
 #[tokio::test]
 async fn an_mcp_agent_token_is_still_pinned_to_its_tenant() {
-    use rustango::mcp::auth::{issue_agent_token, verify_agent_token};
-
     let life = in_memory();
     let token = issue_agent_token(
         &life,
-        rustango::auth::AgentId::new(99),
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+        AgentId::new(99),
+        &TenantSlug::new(1, "acme"),
         &[],
         &[],
         None,
@@ -349,13 +343,9 @@ async fn an_mcp_agent_token_is_still_pinned_to_its_tenant() {
     .expect("issue");
 
     assert!(
-        verify_agent_token(
-            &life,
-            &token,
-            &rustango::core::tenant::TenantSlug::new(2, "globex")
-        )
-        .await
-        .is_none(),
+        verify_agent_token(&life, &token, &TenantSlug::new(2, "globex"))
+            .await
+            .is_none(),
         "a token minted for acme must not verify against globex"
     );
 }
@@ -365,19 +355,13 @@ async fn an_mcp_agent_token_is_still_pinned_to_its_tenant() {
 #[cfg(feature = "mcp")]
 #[tokio::test]
 async fn a_non_agent_token_is_refused_by_the_mcp_path() {
-    use rustango::mcp::auth::verify_agent_token;
-
     let life = in_memory();
-    let pair = life.issue_pair(rustango::auth::UserId::new(42)); // ordinary login token, no `kind`
+    let pair = life.issue_pair(UserId::new(42)); // ordinary login token, no `kind`
 
     assert!(
-        verify_agent_token(
-            &life,
-            &pair.access,
-            &rustango::core::tenant::TenantSlug::new(1, "acme")
-        )
-        .await
-        .is_none(),
+        verify_agent_token(&life, &pair.access, &TenantSlug::new(1, "acme"))
+            .await
+            .is_none(),
         "an ordinary access token must not be accepted as an agent"
     );
 }
@@ -387,11 +371,11 @@ async fn a_non_agent_token_is_refused_by_the_mcp_path() {
 #[tokio::test]
 async fn tampering_with_the_payload_invalidates_the_token() {
     let life = in_memory();
-    let pair = life.issue_pair(rustango::auth::UserId::new(42));
+    let pair = life.issue_pair(UserId::new(42));
     let parts: Vec<&str> = pair.access.split('.').collect();
 
-    let mut payload: serde_json::Value = serde_json::from_slice(&b64(parts[1])).unwrap();
-    payload["sub"] = serde_json::Value::from(1);
+    let mut payload: Value = serde_json::from_slice(&b64(parts[1])).unwrap();
+    payload["sub"] = Value::from(1);
     let swapped = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .encode(serde_json::to_vec(&payload).unwrap());
 

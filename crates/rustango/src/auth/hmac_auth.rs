@@ -63,17 +63,30 @@
 //!
 //! [`sign_request`]: crate::auth::hmac_auth::sign_request
 
+#[cfg(feature = "cache")]
+use crate::cache;
+#[cfg(feature = "cache")]
+use crate::cache::{Cache, OnStoreError};
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::TenantSlug;
+use axum::http::uri::Authority;
+use chrono::{DateTime, Utc};
 use std::convert::Infallible;
+use std::net::Ipv6Addr;
 use std::pin::Pin;
 use std::sync::Arc;
+#[cfg(feature = "cache")]
+use std::sync::OnceLock;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
-use axum::body::{to_bytes, Body};
-use axum::http::{Request, Response, StatusCode};
+use axum::body::Body;
+use axum::http::{header, HeaderName, HeaderValue, Request, Response};
 use axum::response::IntoResponse as _;
 use base64::Engine;
 
-use crate::http::api_errors::ApiError;
+use crate::http::api_errors::{read_or_refuse, ApiError};
+use crate::middleware::after::take_ready;
 use subtle::ConstantTimeEq;
 use tower::Service;
 
@@ -89,8 +102,7 @@ pub type KeyResolver = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 
 /// Maps a `key_id` to the tenant (slug and org id) it is bound to; `None` = any tenant.
 #[cfg(feature = "tenancy")]
-pub type KeyTenantResolver =
-    Arc<dyn Fn(&str) -> Option<crate::core::tenant::TenantSlug> + Send + Sync>;
+pub type KeyTenantResolver = Arc<dyn Fn(&str) -> Option<TenantSlug> + Send + Sync>;
 
 /// Pseudo-header name of the signed port; no real header can take it.
 const PORT_LINE: &str = ":port";
@@ -108,7 +120,7 @@ struct HmacAuthConfig {
     /// Signed host when set; else the request's own.
     host: Option<SignedHost>,
     /// Extra headers in the signature, lowercase.
-    signed_headers: Vec<axum::http::HeaderName>,
+    signed_headers: Vec<HeaderName>,
     /// Sign the port the request came in on.
     sign_port: bool,
     /// The tenant slug each key is bound to.
@@ -119,12 +131,12 @@ struct HmacAuthConfig {
     /// `X-Date` window alone only limits how long a replay works;
     /// this stops it. Without one, the app's shared cache, if installed.
     #[cfg(feature = "cache")]
-    nonce_store: Option<Arc<dyn crate::cache::Cache>>,
+    nonce_store: Option<Arc<dyn Cache>>,
     /// The app's shared cache, picked at the first request.
     #[cfg(feature = "cache")]
-    shared_nonce: std::sync::OnceLock<Option<crate::cache::BoxedCache>>,
+    shared_nonce: OnceLock<Option<crate::cache::BoxedCache>>,
     #[cfg(feature = "cache")]
-    on_store_error: crate::cache::OnStoreError,
+    on_store_error: OnStoreError,
 }
 
 impl HmacAuthLayer {
@@ -143,9 +155,9 @@ impl HmacAuthLayer {
                 #[cfg(feature = "cache")]
                 nonce_store: None,
                 #[cfg(feature = "cache")]
-                shared_nonce: std::sync::OnceLock::new(),
+                shared_nonce: OnceLock::new(),
                 #[cfg(feature = "cache")]
-                on_store_error: crate::cache::OnStoreError::Allow,
+                on_store_error: OnStoreError::Allow,
             }),
         }
     }
@@ -170,9 +182,9 @@ impl HmacAuthLayer {
     /// so it turns replay protection off; boot warns about it.
     #[cfg(feature = "cache")]
     #[must_use]
-    pub fn nonce_store(mut self, store: Arc<dyn crate::cache::Cache>) -> Self {
-        crate::cache::note_cache(crate::cache::SecurityStore::HmacNonce, store.as_ref());
-        Arc::make_mut(&mut self.inner).nonce_store = Some(crate::cache::unobserved(store));
+    pub fn nonce_store(mut self, store: Arc<dyn Cache>) -> Self {
+        cache::note_cache(crate::cache::SecurityStore::HmacNonce, store.as_ref());
+        Arc::make_mut(&mut self.inner).nonce_store = Some(cache::unobserved(store));
         self
     }
 
@@ -184,7 +196,7 @@ impl HmacAuthLayer {
     /// [`OnStoreError::Deny`]: crate::cache::OnStoreError::Deny
     #[cfg(feature = "cache")]
     #[must_use]
-    pub fn on_store_error(mut self, policy: crate::cache::OnStoreError) -> Self {
+    pub fn on_store_error(mut self, policy: OnStoreError) -> Self {
         Arc::make_mut(&mut self.inner).on_store_error = policy;
         self
     }
@@ -215,7 +227,7 @@ impl HmacAuthLayer {
     {
         let cfg = Arc::make_mut(&mut self.inner);
         for name in names {
-            let name = axum::http::HeaderName::try_from(name.as_ref())
+            let name = HeaderName::try_from(name.as_ref())
                 .unwrap_or_else(|_| panic!("HmacAuthLayer: invalid header {:?}", name.as_ref()));
             if !cfg.signed_headers.contains(&name) {
                 cfg.signed_headers.push(name);
@@ -290,7 +302,7 @@ where
 
     fn call(&mut self, req: Request<Body>) -> Self::Future {
         let cfg = Arc::clone(&self.cfg);
-        let mut inner = self.inner.clone();
+        let mut inner = take_ready(&mut self.inner);
         Box::pin(async move {
             match verify_request(&cfg, req).await {
                 Ok(req) => inner.call(req).await,
@@ -355,10 +367,7 @@ async fn verify_request(
     let query = signed.query().unwrap_or("").to_owned();
 
     let (mut parts, body) = req.into_parts();
-    let bytes = match to_bytes(body, cfg.body_limit).await {
-        Ok(b) => b,
-        Err(_) => return Err(too_large()),
-    };
+    let bytes = read_or_refuse(body, cfg.body_limit).await?;
     let body_hash = sha256_hex(&bytes);
 
     let canonical = canonical_request(
@@ -386,11 +395,10 @@ async fn verify_request(
     // carries the same one. `add` claims it in one step, so of two
     // simultaneous copies only one wins.
     #[cfg(feature = "cache")]
-    let store = cfg.nonce_store.as_ref().or_else(|| {
-        cfg.shared_nonce
-            .get_or_init(crate::cache::shared_store)
-            .as_ref()
-    });
+    let store = cfg
+        .nonce_store
+        .as_ref()
+        .or_else(|| cfg.shared_nonce.get_or_init(cache::shared_store).as_ref());
     #[cfg(feature = "cache")]
     if let Some(store) = store {
         let nonce_key = format!(
@@ -399,11 +407,11 @@ async fn verify_request(
         );
         // X-Date is accepted ±tolerance, so a signature stays valid for
         // up to 2 × tolerance; keep the nonce that long.
-        let ttl = std::time::Duration::from_secs(cfg.tolerance_secs.saturating_mul(2));
+        let ttl = Duration::from_secs(cfg.tolerance_secs.saturating_mul(2));
         match store.add(&nonce_key, "1", Some(ttl)).await {
             Ok(true) => {}
             Ok(false) => return Err(deny("replayed request")),
-            Err(e) if cfg.on_store_error == crate::cache::OnStoreError::Deny => {
+            Err(e) if cfg.on_store_error == OnStoreError::Deny => {
                 tracing::error!(
                     target: "rustango::hmac_auth",
                     error = %e,
@@ -428,11 +436,10 @@ async fn verify_request(
 }
 
 fn deny(msg: &str) -> Response<Body> {
-    ApiError::unauthorized(msg).into_response()
-}
-
-fn too_large() -> Response<Body> {
-    ApiError::from_status(StatusCode::PAYLOAD_TOO_LARGE, "payload too large").into_response()
+    let mut resp = ApiError::unauthorized(msg).into_response();
+    resp.headers_mut()
+        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static(SCHEME));
+    resp
 }
 
 // =====================================================================
@@ -477,17 +484,17 @@ impl SignedHost {
     /// `None` for an empty or malformed host, or one with userinfo.
     fn parse(raw: &str) -> Option<Self> {
         let raw = raw.trim();
-        if let Ok(ip) = raw.parse::<std::net::Ipv6Addr>() {
+        if let Ok(ip) = raw.parse::<Ipv6Addr>() {
             return Some(Self(format!("[{ip}]")));
         }
-        let authority = raw.parse::<axum::http::uri::Authority>().ok()?;
+        let authority = raw.parse::<Authority>().ok()?;
         if authority.as_str().contains('@') {
             return None;
         }
         let host = authority.host();
         if let Some(ip) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
             return ip
-                .parse::<std::net::Ipv6Addr>()
+                .parse::<Ipv6Addr>()
                 .ok()
                 .map(|ip| Self(format!("[{ip}]")));
         }
@@ -499,7 +506,7 @@ impl SignedHost {
 /// The `Host` header, or the HTTP/2 `:authority` when there is none.
 /// Both present and naming different hosts is refused.
 fn request_host(req: &Request<Body>) -> Result<SignedHost, &'static str> {
-    let header = match req.headers().get(axum::http::header::HOST) {
+    let header = match req.headers().get(header::HOST) {
         Some(v) => match v.to_str().ok().and_then(SignedHost::parse) {
             Some(h) => Some(h),
             None => return Err("malformed Host"),
@@ -522,7 +529,7 @@ fn request_host(req: &Request<Body>) -> Result<SignedHost, &'static str> {
 #[cfg(feature = "tenancy")]
 async fn bound_tenant_matches(
     parts: &axum::http::request::Parts,
-    bound: &crate::core::tenant::TenantSlug,
+    bound: &TenantSlug,
 ) -> Result<(), Response<Body>> {
     let refuse = || ApiError::forbidden("key is bound to another tenant").into_response();
     let Some(mounted) = crate::tenancy::extractors::MountedTenantContext::of(&parts.extensions)
@@ -530,10 +537,7 @@ async fn bound_tenant_matches(
         return Err(refuse());
     };
     match mounted.resolve(parts).await {
-        Ok(Some(org))
-            if crate::core::tenant::TenantSlug::of(&org)
-                .is_some_and(|t| bound.binds(&t.slug, t.org_id)) =>
-        {
+        Ok(Some(org)) if TenantSlug::of(&org).is_some_and(|t| bound.binds(&t.slug, t.org_id)) => {
             Ok(())
         }
         Ok(_) => Err(refuse()),
@@ -544,9 +548,9 @@ async fn bound_tenant_matches(
 /// The port in `Host`, else in the request target.
 fn request_port(req: &Request<Body>) -> Option<u16> {
     req.headers()
-        .get(axum::http::header::HOST)
+        .get(header::HOST)
         .and_then(|v| v.to_str().ok())
-        .and_then(|h| h.parse::<axum::http::uri::Authority>().ok())
+        .and_then(|h| h.parse::<Authority>().ok())
         .and_then(|a| a.port_u16())
         .or_else(|| req.uri().port_u16())
 }
@@ -602,16 +606,11 @@ fn sort_query(q: &str) -> String {
 use crate::crypto::internal::{hmac_sha256, sha256_hex};
 
 fn date_within_tolerance(date_str: &str, tolerance_secs: u64) -> bool {
-    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(date_str) else {
+    let Ok(parsed) = DateTime::parse_from_rfc3339(date_str) else {
         return false;
     };
-    let then = parsed.timestamp();
-    // A clock that cannot be read accepts no date.
-    let Ok(now) = crate::core::clock::unix_now_i64() else {
-        return false;
-    };
-    let delta = (now - then).abs();
-    u64::try_from(delta).map_or(false, |d| d <= tolerance_secs)
+    let max_age = Duration::from_secs(tolerance_secs);
+    crate::core::clock::within_age(parsed.timestamp(), max_age)
 }
 
 // =====================================================================
@@ -707,11 +706,11 @@ impl<'a> RequestToSign<'a> {
 
 /// The current time in nanoseconds, never twice the same in this process:
 /// the clock of some systems is coarser than two calls.
-fn unique_now() -> chrono::DateTime<chrono::Utc> {
+fn unique_now() -> DateTime<Utc> {
     use std::sync::atomic::{AtomicI64, Ordering};
     static LAST: AtomicI64 = AtomicI64::new(0);
     const SECOND: i64 = 1_000_000_000;
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     let Some(nanos) = now.timestamp_nanos_opt() else {
         return now;
     };
@@ -728,7 +727,7 @@ fn unique_now() -> chrono::DateTime<chrono::Utc> {
             Err(seen) => last = seen,
         }
     }
-    chrono::DateTime::from_timestamp_nanos(next(last))
+    DateTime::from_timestamp_nanos(next(last))
 }
 
 /// Sign with the current time and return both headers: the RFC 3339
@@ -752,8 +751,16 @@ pub fn sign_now(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "cache")]
+    use crate::cache;
+    #[cfg(feature = "cache")]
+    use crate::cache::{Cache, CacheError, InMemoryCache, OnStoreError};
+    #[cfg(all(feature = "cache", feature = "runtime"))]
+    use crate::testkit::CaptureWriter;
+    use axum::body::to_bytes;
     use axum::routing::post;
     use axum::Router;
+    use chrono::SecondsFormat;
     use tower::{Layer, ServiceExt};
 
     const HOST: &str = "api.test";
@@ -771,7 +778,7 @@ mod tests {
     fn app() -> Router {
         Router::new().route(
             "/r",
-            post(|body: axum::body::Body| async move {
+            post(|body: Body| async move {
                 let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
                 format!("ok:{}", bytes.len())
             }),
@@ -984,7 +991,7 @@ mod tests {
     }
 
     fn now() -> String {
-        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
     }
 
     /// A request signed for one tenant header fails for another.
@@ -1090,14 +1097,14 @@ mod tests {
     async fn a_bound_key_only_acts_on_its_resolved_tenant() {
         use crate::tenancy::extractors::TenantContext;
         use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
-        let ctx = Arc::new(TenantContext {
-            pools: Arc::new(TenantPools::new(
+        let ctx = Arc::new(TenantContext::new(
+            Arc::new(TenantPools::new(
                 crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
             )),
-            resolver: ChainResolver::new().push(FirstLabel),
-            session_secret: SessionSecret::from_bytes(vec![1; 32]),
-            operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-        });
+            ChainResolver::new().push(FirstLabel),
+            SessionSecret::from_bytes(vec![1; 32]),
+            SessionSecret::from_bytes(vec![2; 32]),
+        ));
         let keys: KeyResolver = Arc::new(|k| matches!(k, "k1" | "k2").then(|| b"secret".to_vec()));
         let tenant_of: KeyTenantResolver =
             Arc::new(|k| (k == "k1").then(|| crate::core::tenant::TenantSlug::new(1, "acme")));
@@ -1156,13 +1163,13 @@ mod tests {
             .unwrap();
         let resp = svc.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), 401);
+        assert_eq!(resp.headers()[header::WWW_AUTHENTICATE], SCHEME);
     }
 
     #[cfg(feature = "cache")]
     #[tokio::test]
     async fn nonce_store_rejects_replay_within_window() {
-        use crate::cache::InMemoryCache;
-        let store = std::sync::Arc::new(InMemoryCache::new());
+        let store = Arc::new(InMemoryCache::new());
         let layer = HmacAuthLayer::new(resolver_for("k1", b"secret")).nonce_store(store);
         // One signed request, replayed verbatim (identical signature).
         let (date, auth) = sign_now("k1", b"secret", "POST", HOST, "/r", "", b"hello");
@@ -1188,7 +1195,7 @@ mod tests {
     #[cfg(feature = "cache")]
     #[tokio::test]
     async fn equal_requests_in_one_second_all_pass() {
-        let store = Arc::new(crate::cache::InMemoryCache::new());
+        let store = Arc::new(InMemoryCache::new());
         let layer = HmacAuthLayer::new(resolver_for("k1", b"secret")).nonce_store(store);
         // Signed first, so all fall in one second.
         let signed: Vec<_> = (0..50)
@@ -1203,47 +1210,33 @@ mod tests {
     /// A cache whose `exists` is slow, so a check-then-set lets two
     /// copies through; `add` stays the inner cache's atomic one.
     #[cfg(feature = "cache")]
-    struct SlowExists(crate::cache::InMemoryCache);
+    struct SlowExists(InMemoryCache);
 
     #[cfg(feature = "cache")]
     #[async_trait::async_trait]
-    impl crate::cache::Cache for SlowExists {
-        async fn touch(
-            &self,
-            _: &str,
-            _: Option<std::time::Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+    impl Cache for SlowExists {
+        async fn touch(&self, _: &str, _: Option<Duration>) -> Result<bool, CacheError> {
             Ok(false)
         }
-        async fn get(&self, k: &str) -> Result<Option<String>, crate::cache::CacheError> {
+        async fn get(&self, k: &str) -> Result<Option<String>, CacheError> {
             self.0.get(k).await
         }
-        async fn set(
-            &self,
-            k: &str,
-            v: &str,
-            ttl: Option<std::time::Duration>,
-        ) -> Result<(), crate::cache::CacheError> {
+        async fn set(&self, k: &str, v: &str, ttl: Option<Duration>) -> Result<(), CacheError> {
             self.0.set(k, v, ttl).await
         }
-        async fn delete(&self, k: &str) -> Result<(), crate::cache::CacheError> {
+        async fn delete(&self, k: &str) -> Result<(), CacheError> {
             self.0.delete(k).await
         }
-        async fn exists(&self, k: &str) -> Result<bool, crate::cache::CacheError> {
+        async fn exists(&self, k: &str) -> Result<bool, CacheError> {
             // Read, then stall: the answer goes stale before the caller acts.
             let seen = self.0.exists(k).await;
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
             seen
         }
-        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+        async fn clear(&self) -> Result<(), CacheError> {
             self.0.clear().await
         }
-        async fn add(
-            &self,
-            k: &str,
-            v: &str,
-            ttl: Option<std::time::Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+        async fn add(&self, k: &str, v: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
             self.0.add(k, v, ttl).await
         }
     }
@@ -1252,7 +1245,7 @@ mod tests {
     #[cfg(feature = "cache")]
     #[tokio::test]
     async fn simultaneous_replays_let_only_one_through() {
-        let store = Arc::new(SlowExists(crate::cache::InMemoryCache::new()));
+        let store = Arc::new(SlowExists(InMemoryCache::new()));
         let layer = HmacAuthLayer::new(resolver_for("k1", b"secret")).nonce_store(store);
         let (date, auth) = sign_now("k1", b"secret", "POST", HOST, "/r", "", b"hello");
         let send = || {
@@ -1278,12 +1271,12 @@ mod tests {
     #[cfg(feature = "cache")]
     #[tokio::test]
     async fn a_future_dated_request_cannot_be_replayed_after_tolerance() {
-        let store = Arc::new(crate::cache::InMemoryCache::new());
+        let store = Arc::new(InMemoryCache::new());
         let layer = HmacAuthLayer::new(resolver_for("k1", b"secret"))
             .tolerance_secs(2)
             .nonce_store(store);
-        let date = (chrono::Utc::now() + chrono::Duration::seconds(2))
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let date =
+            (Utc::now() + chrono::Duration::seconds(2)).to_rfc3339_opts(SecondsFormat::Secs, true);
         let auth = sign_request("k1", b"secret", "POST", HOST, "/r", "", &date, b"x");
         let send = || {
             let svc = layer.clone().layer(app().into_service::<Body>());
@@ -1299,7 +1292,7 @@ mod tests {
         };
         assert_eq!(send().await, 200);
         // Past `tolerance`, but X-Date is still inside the window.
-        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+        tokio::time::sleep(Duration::from_millis(2500)).await;
         assert_eq!(send().await, 401, "the replay outlived its nonce");
     }
 
@@ -1309,33 +1302,24 @@ mod tests {
 
     #[cfg(feature = "cache")]
     #[async_trait::async_trait]
-    impl crate::cache::Cache for Down {
-        async fn touch(
-            &self,
-            _: &str,
-            _: Option<std::time::Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+    impl Cache for Down {
+        async fn touch(&self, _: &str, _: Option<Duration>) -> Result<bool, CacheError> {
             Ok(false)
         }
-        async fn get(&self, _: &str) -> Result<Option<String>, crate::cache::CacheError> {
-            Err(crate::cache::CacheError::Connection("down".into()))
+        async fn get(&self, _: &str) -> Result<Option<String>, CacheError> {
+            Err(CacheError::Connection("down".into()))
         }
-        async fn set(
-            &self,
-            _: &str,
-            _: &str,
-            _: Option<std::time::Duration>,
-        ) -> Result<(), crate::cache::CacheError> {
-            Err(crate::cache::CacheError::Connection("down".into()))
+        async fn set(&self, _: &str, _: &str, _: Option<Duration>) -> Result<(), CacheError> {
+            Err(CacheError::Connection("down".into()))
         }
-        async fn delete(&self, _: &str) -> Result<(), crate::cache::CacheError> {
-            Err(crate::cache::CacheError::Connection("down".into()))
+        async fn delete(&self, _: &str) -> Result<(), CacheError> {
+            Err(CacheError::Connection("down".into()))
         }
-        async fn exists(&self, _: &str) -> Result<bool, crate::cache::CacheError> {
-            Err(crate::cache::CacheError::Connection("down".into()))
+        async fn exists(&self, _: &str) -> Result<bool, CacheError> {
+            Err(CacheError::Connection("down".into()))
         }
-        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
-            Err(crate::cache::CacheError::Connection("down".into()))
+        async fn clear(&self) -> Result<(), CacheError> {
+            Err(CacheError::Connection("down".into()))
         }
     }
 
@@ -1351,8 +1335,8 @@ mod tests {
             let req = build_signed("POST", "/r", b"x", "k1", b"secret");
             svc.oneshot(req).await.unwrap()
         };
-        assert_eq!(send(crate::cache::OnStoreError::Allow).await.status(), 200);
-        let denied = send(crate::cache::OnStoreError::Deny).await;
+        assert_eq!(send(OnStoreError::Allow).await.status(), 200);
+        let denied = send(OnStoreError::Deny).await;
         assert_eq!(denied.status(), 503);
         assert_eq!(denied.headers()["retry-after"], "1");
     }
@@ -1361,9 +1345,8 @@ mod tests {
     #[cfg(feature = "cache")]
     #[tokio::test]
     async fn the_shared_cache_is_the_default_nonce_store() {
-        let shared: Arc<dyn crate::cache::Cache> =
-            Arc::new(crate::cache::testing::SharedMemory::default());
-        crate::cache::with_test_shared(Some(shared), async {
+        let shared: Arc<dyn Cache> = Arc::new(crate::cache::testing::SharedMemory::default());
+        cache::with_test_shared(Some(shared), async {
             let layer = HmacAuthLayer::new(resolver_for("k1", b"secret"));
             let (date, auth) = sign_now("k1", b"secret", "POST", HOST, "/r", "", b"hi");
             let mk = || {
@@ -1387,7 +1370,7 @@ mod tests {
     #[cfg(all(feature = "cache", feature = "runtime"))]
     #[test]
     fn a_failing_nonce_store_passes_and_warns() {
-        let buf = crate::testkit::CaptureWriter::default();
+        let buf = CaptureWriter::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(buf.clone())
             .with_ansi(false)
@@ -1413,7 +1396,7 @@ mod tests {
     #[cfg(all(feature = "cache", feature = "runtime"))]
     #[test]
     fn a_null_nonce_store_warns() {
-        let buf = crate::testkit::CaptureWriter::default();
+        let buf = CaptureWriter::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(buf.clone())
             .with_ansi(false)
@@ -1421,8 +1404,8 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || {
             let _ = HmacAuthLayer::new(resolver_for("k1", b"secret"))
                 .nonce_store(Arc::new(crate::cache::NullCache));
-            crate::cache::warn_weak_stores();
-            crate::cache::warn_weak_stores();
+            cache::warn_weak_stores();
+            cache::warn_weak_stores();
         });
         let out = buf.contents();
         let line = "HMAC nonce store uses a cache that stores nothing";
@@ -1454,8 +1437,8 @@ mod tests {
         let layer = HmacAuthLayer::new(resolver_for("k1", b"secret")).tolerance_secs(60); // 1 min
         let svc = layer.layer(app().into_service::<Body>());
         // Sign with a date 10 min in the past.
-        let old = (chrono::Utc::now() - chrono::Duration::minutes(10))
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let old =
+            (Utc::now() - chrono::Duration::minutes(10)).to_rfc3339_opts(SecondsFormat::Secs, true);
         let auth = sign_request("k1", b"secret", "POST", HOST, "/r", "", &old, b"");
         let req = Request::builder()
             .method("POST")
@@ -1539,14 +1522,14 @@ mod tests {
 
     #[test]
     fn date_within_tolerance_round_trip() {
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         assert!(date_within_tolerance(&now, 60));
     }
 
     #[test]
     fn date_far_outside_tolerance_rejected() {
-        let old = (chrono::Utc::now() - chrono::Duration::hours(1))
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let old =
+            (Utc::now() - chrono::Duration::hours(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
         assert!(!date_within_tolerance(&old, 60));
     }
 
@@ -1563,5 +1546,19 @@ mod tests {
             h,
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
+    }
+
+    /// A body that breaks off is the client's bad request, not a big one.
+    #[tokio::test]
+    async fn a_broken_body_is_400_not_413() {
+        let layer = HmacAuthLayer::new(resolver_for("k1", b"secret"));
+        let svc = layer.layer(app().into_service::<Body>());
+        let mut req = build_signed("POST", "/r", b"hello", "k1", b"secret");
+        *req.body_mut() = Body::from_stream(futures_util::stream::iter([
+            Ok("he"),
+            Err(std::io::Error::other("connection reset")),
+        ]));
+        let resp = svc.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), 400);
     }
 }

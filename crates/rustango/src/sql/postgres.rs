@@ -9,6 +9,7 @@
 //! and `compile_*` methods that hand off to the writers.
 
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use crate::core::{
     AggregateQuery, BulkInsertQuery, BulkUpdateQuery, ConflictClause, CountQuery, DeleteQuery,
@@ -66,6 +67,10 @@ impl super::dialect::sealed::Sealed for Postgres {}
 impl Dialect for Postgres {
     fn kind(&self) -> DialectKind {
         DialectKind::Postgres
+    }
+
+    fn quote_literal(&self, text: &str) -> String {
+        escape_string_literal(text)
     }
 
     // Postgres uses ANSI-style double-quoted identifiers — same as the
@@ -205,7 +210,7 @@ impl Dialect for Postgres {
 
     /// Autovacuum never analyzes a temp table.
     fn analyze_temp_table_sql(&self, table: &str) -> Option<String> {
-        let target = crate::sql::TableTarget::in_schema(self.temp_schema(), table);
+        let target = TableTarget::in_schema(self.temp_schema(), table);
         Some(format!("ANALYZE {}", target.quoted(self)))
     }
 
@@ -520,7 +525,7 @@ impl Dialect for Postgres {
     }
 
     fn ci_text_extension_sql(&self) -> Option<&'static str> {
-        static SQL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        static SQL: OnceLock<Option<String>> = OnceLock::new();
         SQL.get_or_init(|| {
             self.ci_text_extension()
                 .map(|e| format!("CREATE EXTENSION IF NOT EXISTS {e} SCHEMA public;"))
@@ -627,36 +632,7 @@ impl Dialect for Postgres {
         _columns: &[&str],
         conflict: &ConflictClause,
     ) -> Result<(), SqlError> {
-        match conflict {
-            ConflictClause::DoNothing => {
-                sql.push_str(" ON CONFLICT DO NOTHING");
-            }
-            ConflictClause::DoUpdate {
-                target,
-                update_columns,
-            } => {
-                sql.push_str(" ON CONFLICT (");
-                let mut first = true;
-                for col in target {
-                    if !first {
-                        sql.push_str(", ");
-                    }
-                    first = false;
-                    write_pg_ident(sql, col);
-                }
-                sql.push_str(") DO UPDATE SET ");
-                let mut first = true;
-                for col in update_columns {
-                    if !first {
-                        sql.push_str(", ");
-                    }
-                    first = false;
-                    write_pg_ident(sql, col);
-                    sql.push_str(" = EXCLUDED.");
-                    write_pg_ident(sql, col);
-                }
-            }
-        }
+        super::dialect::write_on_conflict(sql, conflict, "EXCLUDED");
         Ok(())
     }
 
@@ -762,21 +738,4 @@ impl Dialect for Postgres {
         write_bulk_update_pg(&mut b, query)?;
         b.finish()
     }
-}
-
-/// Direct Postgres-quoted identifier writer used by
-/// [`Postgres::write_conflict_clause`]. The conflict clause writes
-/// directly into a `&mut String` (it's part of the `Dialect` trait
-/// surface, not a `Sql<'_>` builder), so we need a small helper that
-/// doesn't go through the builder.
-fn write_pg_ident(sql: &mut String, name: &str) {
-    sql.push('"');
-    for ch in name.chars() {
-        if ch == '"' {
-            sql.push_str("\"\"");
-        } else {
-            sql.push(ch);
-        }
-    }
-    sql.push('"');
 }

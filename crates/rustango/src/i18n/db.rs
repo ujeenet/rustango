@@ -24,10 +24,17 @@
 //! tenancy or not. `migrate` creates it; tenancy apps keep it on the
 //! registry pool.
 
-use crate::i18n::Translator;
+use crate::core::{DeleteQuery, Filter, Op, SqlValue, WhereExpr};
+use crate::i18n::{Locale, Translator};
 use crate::orm::shortcuts::ModelShortcuts as _;
-use crate::sql::{Auto, ExecError, Pool};
-use crate::Model;
+use crate::sql::{Auto, DialectKind, ExecError, Pool, PoolId};
+use crate::{sql, Model};
+use chrono::{DateTime, Utc};
+#[cfg(feature = "admin")]
+use std::collections::hash_map::Entry;
+#[cfg(feature = "admin")]
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 /// One editable translation, table `rustango_translations`. The
 /// `(locale, key)` pair is unique — one editable value per key per
@@ -75,11 +82,11 @@ pub struct Translation {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     #[rustango(auto_now)]
     #[rustango(help_text = "When the row last changed. Set on every save.")]
     #[rustango(verbose_name = "Updated at")]
-    pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Auto<DateTime<Utc>>,
 }
 
 /// `max_length` of `locale` and `key`.
@@ -122,7 +129,7 @@ pub(crate) fn ddl(dialect: &dyn crate::sql::Dialect) -> String {
         dialect.cs_text_type(KEY_LEN),
     );
     match dialect.kind() {
-        crate::sql::DialectKind::Mysql => format!(
+        DialectKind::Mysql => format!(
             r"
 CREATE TABLE IF NOT EXISTS `rustango_translations` (
     `id`         BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -136,7 +143,7 @@ CREATE TABLE IF NOT EXISTS `rustango_translations` (
 );
 "
         ),
-        crate::sql::DialectKind::Sqlite => format!(
+        DialectKind::Sqlite => format!(
             r#"
 CREATE TABLE IF NOT EXISTS "rustango_translations" (
     "id"         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -151,7 +158,7 @@ CREATE TABLE IF NOT EXISTS "rustango_translations" (
 "#
         ),
         // Postgres + any future dialect: the standard `"`-quoted DDL.
-        crate::sql::DialectKind::Postgres => format!(
+        DialectKind::Postgres => format!(
             r#"
 CREATE TABLE IF NOT EXISTS "rustango_translations" (
     "id"         BIGSERIAL PRIMARY KEY,
@@ -175,8 +182,8 @@ CREATE TABLE IF NOT EXISTS "rustango_translations" (
 /// Driver / SQL failures other than the duplicate-object errors that
 /// [`crate::sql::run_ddl_idempotent`] swallows. A refused collation upgrade
 /// only warns: the table keeps working, case-insensitively.
-pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
-    crate::sql::run_ddl_idempotent(&ddl(pool.dialect()), pool).await?;
+pub async fn ensure_table(pool: &Pool) -> Result<(), ExecError> {
+    sql::run_ddl_idempotent(&ddl(pool.dialect()), pool).await?;
     if refused(pool) {
         return Ok(());
     }
@@ -186,7 +193,7 @@ pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
             "rustango_translations keeps case-insensitive keys: moving them needs ALTER"
         );
         // Each pool tries once per process, not on every ensure call.
-        refused_pools().push(crate::sql::PoolId::of(pool));
+        refused_pools().push(PoolId::of(pool));
     }
     Ok(())
 }
@@ -208,11 +215,9 @@ inventory::submit! {
     }
 }
 
-fn refused_pools() -> std::sync::MutexGuard<'static, Vec<crate::sql::PoolId>> {
-    static REFUSED: std::sync::Mutex<Vec<crate::sql::PoolId>> = std::sync::Mutex::new(Vec::new());
-    REFUSED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn refused_pools() -> std::sync::MutexGuard<'static, Vec<PoolId>> {
+    static REFUSED: Mutex<Vec<PoolId>> = Mutex::new(Vec::new());
+    REFUSED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// `true` when this pool's upgrade already failed; drops closed pools' entries.
@@ -229,7 +234,7 @@ async fn case_sensitive_keys(pool: &Pool) -> Result<(), ExecError> {
     let Some(probe) = d.ci_columns_sql("rustango_translations") else {
         return Ok(());
     };
-    let found: Vec<(String,)> = crate::sql::raw_query_stmt(probe, pool).await?;
+    let found: Vec<(String,)> = sql::raw_query_stmt(probe, pool).await?;
     for (column,) in found {
         let len = match column.as_str() {
             "locale" => LOCALE_LEN,
@@ -242,7 +247,7 @@ async fn case_sensitive_keys(pool: &Pool) -> Result<(), ExecError> {
             d.quote_ident(&column),
             d.cs_text_type(len),
         );
-        crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
+        sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
     }
     Ok(())
 }
@@ -265,14 +270,13 @@ pub async fn all(pool: &Pool) -> Result<Vec<Translation>, ExecError> {
 #[cfg(feature = "admin")]
 #[must_use]
 pub(crate) fn effective_rows(rows: Vec<Translation>) -> Vec<(String, String, String)> {
-    let mut at: std::collections::HashMap<(String, String), usize> =
-        std::collections::HashMap::new();
+    let mut at: HashMap<(String, String), usize> = HashMap::new();
     let mut out: Vec<(String, String, String)> = Vec::new();
     for t in rows {
-        let locale = crate::i18n::Locale::new(t.locale).as_str().to_owned();
+        let locale = Locale::new(t.locale).as_str().to_owned();
         match at.entry((locale.clone(), t.key.clone())) {
-            std::collections::hash_map::Entry::Occupied(e) => out[*e.get()].2 = t.value,
-            std::collections::hash_map::Entry::Vacant(e) => {
+            Entry::Occupied(e) => out[*e.get()].2 = t.value,
+            Entry::Vacant(e) => {
                 e.insert(out.len());
                 out.push((locale, t.key, t.value));
             }
@@ -298,7 +302,7 @@ async fn spelling_ids(
     Ok(rows
         .into_iter()
         .filter(|t| {
-            crate::i18n::Locale::new(t.locale.as_str()).as_str() == locale
+            Locale::new(t.locale.as_str()).as_str() == locale
                 && !(keep_normalized && t.locale == locale)
         })
         .filter_map(|t| match t.id {
@@ -310,10 +314,9 @@ async fn spelling_ids(
 
 async fn delete_ids(pool: &Pool, ids: &[i64]) -> Result<u64, ExecError> {
     use crate::core::Model as _;
-    use crate::core::{DeleteQuery, Filter, Op, SqlValue, WhereExpr};
     let mut n = 0;
     for id in ids {
-        n += crate::sql::delete_pool(
+        n += sql::delete_pool(
             &DeleteQuery {
                 model: Translation::SCHEMA,
                 where_clause: WhereExpr::and_predicates(vec![Filter {
@@ -345,7 +348,7 @@ pub async fn upsert(
     updated_by: &str,
 ) -> Result<(), ExecError> {
     // One locale, one row per key: store it normalized and drop the other spellings.
-    let locale = crate::i18n::Locale::new(locale).as_str().to_owned();
+    let locale = Locale::new(locale).as_str().to_owned();
     let locale = locale.as_str();
     let row = Translation {
         id: Auto::Unset,
@@ -418,8 +421,7 @@ pub async fn seed_from_translator(
 /// As the ORM delete path ([`ExecError`]).
 pub async fn delete_key(pool: &Pool, key: &str) -> Result<u64, ExecError> {
     use crate::core::Model as _; // brings `Translation::SCHEMA` into scope
-    use crate::core::{DeleteQuery, Filter, Op, SqlValue, WhereExpr};
-    crate::sql::delete_pool(
+    sql::delete_pool(
         &DeleteQuery {
             model: Translation::SCHEMA,
             where_clause: WhereExpr::and_predicates(vec![Filter {
@@ -439,24 +441,23 @@ pub async fn delete_key(pool: &Pool, key: &str) -> Result<u64, ExecError> {
 /// # Errors
 /// As the ORM delete path ([`ExecError`]).
 pub async fn delete_override(pool: &Pool, locale: &str, key: &str) -> Result<u64, ExecError> {
-    let locale = crate::i18n::Locale::new(locale);
+    let locale = Locale::new(locale);
     let ids = spelling_ids(pool, locale.as_str(), key, false).await?;
     delete_ids(pool, &ids).await
 }
 
 /// Translators the admin translations editor refreshes after each save.
-static LIVE_TRANSLATORS: std::sync::Mutex<Vec<std::sync::Weak<Translator>>> =
-    std::sync::Mutex::new(Vec::new());
+static LIVE_TRANSLATORS: Mutex<Vec<Weak<Translator>>> = Mutex::new(Vec::new());
 
 /// Let the admin translations editor refresh `translator` after each save.
 /// Only this process is refreshed: other replicas still need their own
 /// [`refresh_overrides`] (on a timer or a signal).
-pub fn register_live_translator(translator: &std::sync::Arc<Translator>) {
+pub fn register_live_translator(translator: &Arc<Translator>) {
     let mut live = LIVE_TRANSLATORS
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(PoisonError::into_inner);
     live.retain(|w| w.strong_count() > 0);
-    live.push(std::sync::Arc::downgrade(translator));
+    live.push(Arc::downgrade(translator));
 }
 
 /// [`refresh_overrides`] for every [`register_live_translator`] one.
@@ -464,16 +465,25 @@ pub fn register_live_translator(translator: &std::sync::Arc<Translator>) {
 /// # Errors
 /// The first failed reload.
 pub async fn refresh_live_translators(pool: &Pool) -> Result<(), ExecError> {
-    let live: Vec<std::sync::Arc<Translator>> = LIVE_TRANSLATORS
+    let live: Vec<Arc<Translator>> = LIVE_TRANSLATORS
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .filter_map(std::sync::Weak::upgrade)
+        .filter_map(Weak::upgrade)
         .collect();
     for t in live {
         refresh_overrides(&t, pool).await?;
     }
     Ok(())
+}
+
+/// [`refresh_live_translators`] after a save. The rows are stored, so a failed
+/// reload is only logged: it delays them until the next one.
+#[cfg(feature = "admin")]
+pub(crate) async fn reload_after_save(pool: &Pool) {
+    if let Err(e) = refresh_live_translators(pool).await {
+        tracing::warn!(target: "rustango::i18n", error = %e, "translations saved, reload failed");
+    }
 }
 
 /// Reload `translator`'s override layer from the DB so subsequent

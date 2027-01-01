@@ -6,12 +6,15 @@
     any(feature = "admin", feature = "tenancy")
 ))]
 
+use axum::body;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
+use rustango::testkit::matrix;
 use rustango::{tri_dialect_test, Model};
+use serde_json::Value;
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -21,7 +24,7 @@ pub struct Note {
     pub id: Auto<i64>,
     #[rustango(max_length = 64)]
     pub title: String,
-    pub meta: serde_json::Value,
+    pub meta: Value,
     #[rustango(default = "0")]
     pub salary: i64,
     #[rustango(auto_now_add)]
@@ -38,8 +41,8 @@ pub struct Tag {
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Note>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Tag>(pool).await;
+    matrix::fresh_table::<Note>(pool).await;
+    matrix::fresh_table::<Tag>(pool).await;
 }
 
 /// `/tags`: a natural pk, forms accepted.
@@ -67,9 +70,7 @@ async fn tag_send(
         .await
         .unwrap();
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -99,9 +100,7 @@ async fn send(
         .await
         .unwrap();
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -229,7 +228,7 @@ async fn on_bulk(pool: &Pool) {
     let body = r#"[{"title":"a","meta":{},"x":1},{"title":"b","meta":{}},{"title":"c","meta":{},"nope":1}]"#;
     let (s, b) = send(pool, true, Method::POST, "/notes", body).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
-    let v: serde_json::Value = serde_json::from_str(&b).expect("json");
+    let v: Value = serde_json::from_str(&b).expect("json");
     let text = v.to_string();
     assert!(text.contains("0.x") && text.contains("2.nope"), "{b}");
     assert!(!text.contains("1."), "the good entry is not named: {b}");

@@ -7,14 +7,25 @@
     any(feature = "postgres", feature = "mysql", feature = "sqlite")
 ))]
 
+#[cfg(feature = "tenancy")]
+use rustango::core::tenant::BackendKind;
 use rustango::prelude::*;
+#[cfg(all(feature = "postgres", feature = "tenancy"))]
+use rustango::sql::PgPool;
+#[cfg(feature = "sqlite")]
+use rustango::sql::SqlitePoolOptions;
+#[cfg(feature = "tenancy")]
+use rustango::tenancy::TenantPools;
+#[cfg(feature = "tenancy")]
+use rustango::testkit;
+use std::fmt;
 use std::time::Duration;
 
 use rustango::core::joins::aliased;
-use rustango::core::{Join, Op, WhereExpr};
+use rustango::core::{Join, ModelEntry, Op, WhereExpr};
 use rustango::query::QuerySet;
 use rustango::sql::{
-    atomic, raw_execute_pool, raw_query_pool, DialectKind, ExecError, ForeignKey, Pool,
+    atomic, raw_execute_pool, raw_query_pool, sqlx, DialectKind, ExecError, ForeignKey, Pool,
     TableTarget, TempConn, TempTableError,
 };
 use rustango::{tri_dialect_test, Model};
@@ -105,14 +116,14 @@ async fn open(pool: &Pool) -> TempConn {
     TempConn::open(pool.acquire().await.unwrap()).await.unwrap()
 }
 
-fn temp_error<T: std::fmt::Debug>(r: Result<T, ExecError>) -> TempTableError {
+fn temp_error<T: fmt::Debug>(r: Result<T, ExecError>) -> TempTableError {
     match r {
         Err(ExecError::TempTable(e)) => e,
         other => panic!("expected a temp-table refusal, got {other:?}"),
     }
 }
 
-fn on_wrong_connection<T: std::fmt::Debug>(r: Result<T, ExecError>) {
+fn on_wrong_connection<T: fmt::Debug>(r: Result<T, ExecError>) {
     let e = temp_error(r);
     assert!(
         matches!(
@@ -147,7 +158,7 @@ async fn one_conn(pool: &Pool) -> Pool {
         ),
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(p) => Pool::Sqlite(
-            rustango::sql::SqlitePoolOptions::new()
+            SqlitePoolOptions::new()
                 .max_connections(1)
                 .connect_with((*p.connect_options()).clone())
                 .await
@@ -175,7 +186,7 @@ async fn temp_table_left(pool: &Pool) -> bool {
 
 /// PG 42P01, MySQL 42S02, SQLite "no such table".
 fn no_such_table(e: &ExecError) -> bool {
-    let ExecError::Driver(rustango::sql::sqlx::Error::Database(db)) = e else {
+    let ExecError::Driver(sqlx::Error::Database(db)) = e else {
         return false;
     };
     matches!(db.code().as_deref(), Some("42P01" | "42S02"))
@@ -720,17 +731,15 @@ fn lookups_refuse_to_follow_a_temp_foreign_key() {
 #[test]
 fn temp_models_are_not_registered() {
     assert!(TmpRow::SCHEMA.temporary && !TmpRow::SCHEMA.owns_table());
-    let listed: Vec<&str> = rustango::core::inventory::iter::<rustango::core::ModelEntry>
+    let listed: Vec<&str> = rustango::core::inventory::iter::<ModelEntry>
         .into_iter()
         .filter(|e| e.schema.temporary || e.schema.table.starts_with("tmp_"))
         .map(|e| e.schema.table)
         .collect();
     assert!(listed.is_empty(), "registered: {listed:?}");
-    assert!(
-        rustango::core::inventory::iter::<rustango::core::ModelEntry>
-            .into_iter()
-            .any(|e| e.schema.table == Item::SCHEMA.table)
-    );
+    assert!(rustango::core::inventory::iter::<ModelEntry>
+        .into_iter()
+        .any(|e| e.schema.table == Item::SCHEMA.table));
 }
 
 /// A one-connection in-memory SQLite pool keeps its database (and its real
@@ -739,7 +748,7 @@ fn temp_models_are_not_registered() {
 #[tokio::test]
 async fn sqlite_memory_pool_survives_an_unfinished_temp_conn() {
     let pool = Pool::Sqlite(
-        rustango::sql::SqlitePoolOptions::new()
+        SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -758,11 +767,11 @@ async fn sqlite_memory_pool_survives_an_unfinished_temp_conn() {
 /// the connection `finish` gives back is clean, so the table can be made again.
 #[cfg(feature = "tenancy")]
 async fn database_tenant_round_trip<DB: rustango::tenancy::TenantDb>(
-    pools: rustango::tenancy::TenantPools<DB>,
-    kind: rustango::core::tenant::BackendKind,
+    pools: TenantPools<DB>,
+    kind: BackendKind,
     url: &str,
 ) {
-    let org = rustango::testkit::org_with(|o| {
+    let org = testkit::org_with(|o| {
         o.slug = "ttri".to_owned();
         o.backend_kind = kind;
         o.storage_mode = rustango::core::tenant::StorageMode::Database;
@@ -788,10 +797,9 @@ async fn sqlite_database_tenant_holds_temp_tables() {
     // Provisioned: a tenant pool never creates its file.
     std::fs::File::create(dir.path().join("t.db")).unwrap();
     let url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
-    let pools = rustango::tenancy::TenantPools::new(
-        rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
-    );
-    database_tenant_round_trip(pools, rustango::core::tenant::BackendKind::Sqlite, &url).await;
+    let pools =
+        TenantPools::new(rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap());
+    database_tenant_round_trip(pools, BackendKind::Sqlite, &url).await;
 }
 
 #[cfg(all(feature = "tenancy", feature = "mysql"))]
@@ -802,10 +810,8 @@ async fn mysql_database_tenant_holds_temp_tables() {
         return;
     };
     let db = scratch_db::ScratchDb::create(&admin, "rgo_ttri_db").await;
-    let pools = rustango::tenancy::TenantPools::new(
-        rustango::sql::MySqlPool::connect_lazy(db.url()).unwrap(),
-    );
-    database_tenant_round_trip(pools, rustango::core::tenant::BackendKind::MySql, db.url()).await;
+    let pools = TenantPools::new(rustango::sql::MySqlPool::connect_lazy(db.url()).unwrap());
+    database_tenant_round_trip(pools, BackendKind::MySql, db.url()).await;
 }
 
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
@@ -816,14 +822,8 @@ async fn pg_database_tenant_holds_temp_tables() {
         return;
     };
     let db = scratch_db::ScratchDb::create(&admin, "rgo_ttri_db").await;
-    let pools =
-        rustango::tenancy::TenantPools::new(rustango::sql::PgPool::connect_lazy(db.url()).unwrap());
-    database_tenant_round_trip(
-        pools,
-        rustango::core::tenant::BackendKind::Postgres,
-        db.url(),
-    )
-    .await;
+    let pools = TenantPools::new(PgPool::connect_lazy(db.url()).unwrap());
+    database_tenant_round_trip(pools, BackendKind::Postgres, db.url()).await;
 }
 
 /// Schema mode: with per-tenant logins, the tenant role may not create
@@ -834,9 +834,7 @@ async fn pg_database_tenant_holds_temp_tables() {
 async fn pg_schema_tenants_with_and_without_roles() {
     use rustango::core::tenant::Org;
     use rustango::core::Column as _;
-    use rustango::sql::sqlx;
-    use rustango::sql::PgPool;
-    use rustango::tenancy::{TenantPools, TenantPoolsConfig};
+    use rustango::tenancy::TenantPoolsConfig;
     use rustango::testkit::matrix::Backend;
 
     let Some(admin) = Backend::Postgres.admin_url("pg_schema_tenants_with_and_without_roles")
@@ -862,7 +860,7 @@ async fn pg_schema_tenants_with_and_without_roles() {
                 &pools,
                 &url,
                 &path,
-                rustango::testkit::routed_args(&args),
+                testkit::routed_args(&args),
                 &mut buf,
             )
             .await

@@ -5,14 +5,24 @@
     feature = "template_views"
 ))]
 
+use axum::Router;
+use chrono::{DateTime, NaiveDate, Utc};
+use rustango::core::{Filter, Op, SqlValue, WhereExpr};
 use rustango::prelude::*;
+use rustango::templates::extensions;
+#[cfg(feature = "sqlite")]
+use rustango::templates::views::BulkActionFn;
+use rustango::testkit::matrix;
+#[cfg(feature = "sqlite")]
+use rustango::testkit::matrix::Backend;
+use serde_json::json;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use rustango::sql::{Auto, ForeignKey, Pool};
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
-use rustango::{tri_dialect_test, Model};
+use rustango::{sql, tri_dialect_test, Model};
 use tera::Tera;
 use tower::ServiceExt as _;
 
@@ -21,8 +31,8 @@ use tower::ServiceExt as _;
 pub struct Event {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    pub day: chrono::NaiveDate,
-    pub at: chrono::DateTime<chrono::Utc>,
+    pub day: NaiveDate,
+    pub at: DateTime<Utc>,
     /// A public id, not a credential, despite its name.
     #[rustango(secret = false)]
     pub token: uuid::Uuid,
@@ -87,7 +97,7 @@ async fn slot_unique_index(pool: &Pool) {
     let sql = render_changes_split_with_dialect(&[change], &snap, pool.dialect())
         .expect("render the slot index");
     for stmt in sql.immediate {
-        rustango::sql::raw_execute_pool(&stmt, Vec::new(), pool)
+        sql::raw_execute_pool(&stmt, Vec::new(), pool)
             .await
             .expect("create the slot index");
     }
@@ -112,9 +122,9 @@ pub struct Memo {
     #[rustango(max_length = 32)]
     pub title: String,
     #[rustango(auto_now_add)]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     #[rustango(auto_now)]
-    pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Auto<DateTime<Utc>>,
 }
 
 /// The form views write only their allow-list.
@@ -145,6 +155,18 @@ pub struct Badge {
     pub rank: i64,
 }
 
+/// Columns named apart from their fields.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tv_note", app = "tv1915")]
+pub struct Note {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(column = "writer_id")]
+    pub writer: i64,
+    #[rustango(column = "body_text", max_length = 32)]
+    pub body: String,
+}
+
 const STORY_FIELDS: &[&str] = &["title", "note", "featured"];
 const EVENT_FIELDS: &[&str] = &["day", "at", "token", "meta", "done", "author_id", "note"];
 
@@ -161,27 +183,32 @@ const UUID_A: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const FORM: &str = "application/x-www-form-urlencoded";
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Pin::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Event>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Tag>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Pin>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Label>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Slot>(pool).await;
+    matrix::drop_table(pool, Pin::SCHEMA.table).await;
+    matrix::fresh_table::<Event>(pool).await;
+    matrix::fresh_table::<Tag>(pool).await;
+    matrix::fresh_table::<Pin>(pool).await;
+    matrix::fresh_table::<Label>(pool).await;
+    matrix::fresh_table::<Slot>(pool).await;
     slot_unique_index(pool).await;
-    rustango::testkit::matrix::fresh_table::<Doc>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Memo>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Story>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Badge>(pool).await;
+    matrix::fresh_table::<Doc>(pool).await;
+    matrix::fresh_table::<Memo>(pool).await;
+    matrix::fresh_table::<Story>(pool).await;
+    matrix::fresh_table::<Badge>(pool).await;
+    matrix::fresh_table::<Note>(pool).await;
 }
 
-fn app(pool: &Pool) -> axum::Router {
-    let mut t = rustango::templates::extensions::html_tera();
+fn app(pool: &Pool) -> Router {
+    let mut t = extensions::html_tera();
     t.add_raw_templates(vec![
         ("form.html", "form {{ form.errors | json_encode() | safe }}"),
         ("list.html", "rows={{ object_list | length }}"),
         (
             "links.html",
             "{% for e in object_list %}{{ url(name='tvnamed-event', id=e.id) }};{% endfor %}",
+        ),
+        (
+            "notes.html",
+            "{% for r in object_list %}{{ r.body }};{% endfor %}",
         ),
         ("detail.html", "event"),
         (
@@ -267,6 +294,13 @@ fn app(pool: &Pool) -> axum::Router {
                 .router("/tags", t.clone(), pool.clone()),
         )
         .merge(
+            DeleteView::for_model(Tag::SCHEMA)
+                .allow_anonymous()
+                .template("detail.html")
+                .success_url("/tags")
+                .router("/tags", t.clone(), pool.clone()),
+        )
+        .merge(
             CreateView::for_model(Doc::SCHEMA, &["name"])
                 .allow_anonymous()
                 .template("form.html")
@@ -336,11 +370,27 @@ fn app(pool: &Pool) -> axum::Router {
                 .with_fk_display(true)
                 .router("/pins", t.clone(), pool.clone()),
         )
+        .merge(
+            UpdateView::for_model(Event::SCHEMA, &["at"])
+                .allow_anonymous()
+                .template("form.html")
+                .success_url("/events")
+                .router("/ats", t.clone(), pool.clone()),
+        )
+        .merge(
+            ListView::for_model(Note::SCHEMA)
+                .allow_anonymous()
+                .template("notes.html")
+                .filter_fields(&["writer_id"])
+                .search_fields(&["body_text"])
+                .ordering_fields(&["body_text"])
+                .router("/colnotes", t.clone(), pool.clone()),
+        )
         .merge(named_app(pool, t))
 }
 
 /// Views that redirect and link by route name.
-fn named_app(pool: &Pool, t: Arc<Tera>) -> axum::Router {
+fn named_app(pool: &Pool, t: Arc<Tera>) -> Router {
     CreateView::for_model(Event::SCHEMA, EVENT_FIELDS)
         .allow_anonymous()
         .template("form.html")
@@ -469,7 +519,7 @@ async fn success_url_by_name_stays_on_the_site(pool: &Pool) {
 /// An unregistered name, or a param an update cannot fill, refuses to mount.
 async fn a_bad_success_url_name_refuses_to_mount(pool: &Pool) {
     use std::panic::{catch_unwind, AssertUnwindSafe};
-    let t = Arc::new(rustango::templates::extensions::html_tera());
+    let t = Arc::new(extensions::html_tera());
     let create = |spec: &'static str| {
         let (t, pool) = (t.clone(), pool.clone());
         catch_unwind(AssertUnwindSafe(move || {
@@ -553,7 +603,7 @@ async fn create_and_update_bind_typed_values(pool: &Pool) {
     assert_eq!(e.day.to_string(), "2026-09-29");
     assert_eq!(e.at.to_rfc3339(), "2026-09-29T10:30:00+00:00");
     assert_eq!(e.token.to_string(), UUID_A);
-    assert_eq!(e.meta, serde_json::json!({"k": 1}));
+    assert_eq!(e.meta, json!({"k": 1}));
     assert!(e.done);
 
     let pk = *e.id.get().expect("pk");
@@ -808,7 +858,8 @@ async fn create_view_writes_natural_and_v7_pks(pool: &Pool) {
 
 /// UpdateView restamps `auto_now` and leaves `auto_now_add`.
 async fn update_view_restamps_auto_now(pool: &Pool) {
-    use rustango::core::{Assignment, Filter, Op, SqlValue, UpdateQuery, WhereExpr};
+    use rustango::core::Assignment;
+    use rustango::core::UpdateQuery;
     let mut memo = Memo {
         id: Auto::Unset,
         title: "a".into(),
@@ -817,9 +868,9 @@ async fn update_view_restamps_auto_now(pool: &Pool) {
     };
     memo.insert(pool).await.expect("seed");
     let id = *memo.id.get().expect("pk");
-    let old = chrono::DateTime::parse_from_rfc3339("2000-01-01T00:00:00Z")
+    let old = DateTime::parse_from_rfc3339("2000-01-01T00:00:00Z")
         .unwrap()
-        .with_timezone(&chrono::Utc);
+        .with_timezone(&Utc);
     let age = UpdateQuery::new(
         Memo::SCHEMA,
         vec![
@@ -828,9 +879,7 @@ async fn update_view_restamps_auto_now(pool: &Pool) {
         ],
         WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
     );
-    rustango::sql::update_pool(&age, pool)
-        .await
-        .expect("age the row");
+    sql::update_pool(&age, pool).await.expect("age the row");
 
     let (status, body) = send(pool, Method::POST, &format!("/memos/{id}/edit"), "title=b").await;
     assert!(status.is_redirection(), "{status} {body}");
@@ -850,19 +899,15 @@ pub struct TextKey {
     #[rustango(max_length = 32)]
     pub name: String,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 /// Detail, update, delete and a bulk action find a TEXT-stored UUID key on SQLite.
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_text_uuid_key_is_found_by_every_view() {
-    use rustango::core::SqlValue;
-    let pool = rustango::testkit::matrix::Backend::Sqlite
-        .pool()
-        .await
-        .expect("sqlite");
-    rustango::testkit::matrix::fresh_table::<TextKey>(&pool).await;
+    let pool = Backend::Sqlite.pool().await.expect("sqlite");
+    matrix::fresh_table::<TextKey>(&pool).await;
     let names = || async {
         TextKey::objects()
             .values_list_flat("name")
@@ -875,7 +920,7 @@ async fn sqlite_text_uuid_key_is_found_by_every_view() {
     t.add_raw_templates(vec![("t.html", "ok"), ("form.html", "form")])
         .unwrap();
     let t = Arc::new(t);
-    let rename: rustango::templates::views::BulkActionFn = Arc::new(|pool, pks| {
+    let rename: BulkActionFn = Arc::new(|pool, pks| {
         let pks = pks.to_vec();
         Box::pin(async move {
             TextKey::objects()
@@ -969,11 +1014,8 @@ async fn sqlite_text_uuid_key_is_found_by_every_view() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_text_uuid_key_matches_any_spelling() {
-    let pool = rustango::testkit::matrix::Backend::Sqlite
-        .pool()
-        .await
-        .expect("sqlite");
-    rustango::testkit::matrix::fresh_table::<TextKey>(&pool).await;
+    let pool = Backend::Sqlite.pool().await.expect("sqlite");
+    matrix::fresh_table::<TextKey>(&pool).await;
     let mut t = Tera::default();
     t.add_raw_templates(vec![("t.html", "ok"), ("form.html", "form")])
         .unwrap();
@@ -1010,7 +1052,7 @@ async fn sqlite_text_uuid_key_matches_any_spelling() {
 }
 
 #[cfg(feature = "sqlite")]
-async fn post_form(app: &axum::Router, uri: &str, body: &str) -> StatusCode {
+async fn post_form(app: &Router, uri: &str, body: &str) -> StatusCode {
     let req = Request::builder()
         .method(Method::POST)
         .uri(uri)
@@ -1022,8 +1064,7 @@ async fn post_form(app: &axum::Router, uri: &str, body: &str) -> StatusCode {
 }
 
 #[cfg(feature = "sqlite")]
-fn mine_only() -> rustango::core::WhereExpr {
-    use rustango::core::{Filter, Op, SqlValue, WhereExpr};
+fn mine_only() -> WhereExpr {
     WhereExpr::Predicate(Filter::new("mine", Op::Eq, SqlValue::Bool(true)))
 }
 
@@ -1047,17 +1088,13 @@ pub struct SharedKey {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_bulk_action_skips_a_hidden_row_sharing_the_uuid() {
-    use rustango::core::SqlValue;
-    let pool = rustango::testkit::matrix::Backend::Sqlite
-        .pool()
-        .await
-        .expect("sqlite");
+    let pool = Backend::Sqlite.pool().await.expect("sqlite");
     let mut t = Tera::default();
     t.add_raw_templates(vec![("t.html", "ok"), ("form.html", "form")])
         .unwrap();
     let t = Arc::new(t);
     // Unscoped on purpose: only the key narrowing protects the hidden row.
-    let rename: rustango::templates::views::BulkActionFn = Arc::new(|pool, pks| {
+    let rename: BulkActionFn = Arc::new(|pool, pks| {
         let pks = pks.to_vec();
         Box::pin(async move {
             SharedKey::objects()
@@ -1096,7 +1133,7 @@ async fn sqlite_bulk_action_skips_a_hidden_row_sharing_the_uuid() {
 
     // The hidden row holds the TEXT form, then the BLOB form.
     for text_is_hidden in [true, false] {
-        rustango::testkit::matrix::fresh_table::<SharedKey>(&pool).await;
+        matrix::fresh_table::<SharedKey>(&pool).await;
         let status = post_form(&app, "/sk/new", "name=text&mine=true").await;
         assert!(status.is_redirection(), "create: {status}");
         let key = SharedKey::objects()
@@ -1228,9 +1265,214 @@ async fn create_view_unsent_field_takes_the_column_default(pool: &Pool) {
     assert_eq!((b.tier.as_str(), b.rank), ("gold", 1));
 }
 
+/// A value sent back as the form showed it stays as stored: microseconds, an
+/// empty text beside NULL, line breaks.
+async fn update_view_keeps_what_its_inputs_cannot_show(pool: &Pool) {
+    let at = DateTime::from_timestamp_micros(1_700_000_000_123_456).unwrap();
+    let mut e = Event {
+        id: Auto::Unset,
+        day: NaiveDate::from_ymd_opt(2026, 9, 29).unwrap(),
+        at,
+        token: UUID_A.parse().unwrap(),
+        meta: json!({"k": 1}),
+        done: false,
+        author_id: 7,
+        note: Some(String::new()),
+    };
+    e.insert(pool).await.expect("event");
+    let id = *e.id.get().expect("pk");
+    // `datetime-local` shows whole seconds.
+    let shown = "at=2023-11-14T22%3A13%3A20";
+    let body = format!(
+        "day=2026-09-29&{shown}&token={UUID_A}&meta=%7B%22k%22%3A1%7D&done=false&author_id=8&note="
+    );
+    let edit = format!("/events/{id}/edit");
+    let (status, page) = send(pool, Method::POST, &edit, &body).await;
+    assert!(status.is_redirection(), "{status} {page}");
+    let now = events(pool).await.remove(0);
+    assert_eq!(now.author_id, 8);
+    assert_eq!(now.at, at, "microseconds lost");
+    assert_eq!(now.note.as_deref(), Some(""), "empty text became NULL");
+
+    // With nothing changed at all the save is a success, not an empty update.
+    let (status, page) = send(pool, Method::POST, &format!("/ats/{id}/edit"), shown).await;
+    assert!(status.is_redirection(), "{status} {page}");
+    assert_eq!(events(pool).await[0].at, at);
+
+    // An edited value is still written.
+    let edited = "at=2023-11-14T22%3A13%3A21";
+    let (status, page) = send(pool, Method::POST, &format!("/ats/{id}/edit"), edited).await;
+    assert!(status.is_redirection(), "{status} {page}");
+    assert_eq!(
+        events(pool).await[0].at.timestamp_micros(),
+        1_700_000_001_000_000
+    );
+}
+
+/// A browser posts CRLF: untouched text stays as stored, edited text gets LF.
+async fn update_view_keeps_line_breaks(pool: &Pool) {
+    let mut s = Story {
+        id: Auto::Unset,
+        title: "a\nb".into(),
+        note: Some("x\r\ny".into()),
+        featured: true,
+        owner_id: None,
+    };
+    s.insert(pool).await.expect("seed story");
+    let edit = format!("/stories/{}/edit", s.id.get().expect("pk"));
+    let body = "title=a%0D%0Ab&note=x%0D%0Ay&featured=on";
+    let (status, page) = send(pool, Method::POST, &edit, body).await;
+    assert!(status.is_redirection(), "{status} {page}");
+    let now = story(pool).await;
+    assert_eq!(
+        (now.title.as_str(), now.note.as_deref()),
+        ("a\nb", Some("x\r\ny"))
+    );
+    let body = "title=a%0D%0Ac&note=z%0D%0Ay&featured=on";
+    let (status, page) = send(pool, Method::POST, &edit, body).await;
+    assert!(status.is_redirection(), "{status} {page}");
+    let now = story(pool).await;
+    assert_eq!(
+        (now.title.as_str(), now.note.as_deref()),
+        ("a\nc", Some("z\ny"))
+    );
+}
+
+/// An empty object shows as an empty input: a save keeps it, and is no error.
+async fn update_view_keeps_an_empty_json_object(pool: &Pool) {
+    let (status, page) = send(
+        pool,
+        Method::POST,
+        "/events/new",
+        &form("2026-09-29", 7, true).replace("%7B%22k%22%3A1%7D", ""),
+    )
+    .await;
+    assert!(status.is_redirection(), "create: {status} {page}");
+    let e = events(pool).await.remove(0);
+    assert_eq!(e.meta, json!({}));
+    let edit = format!("/events/{}/edit", e.id.get().expect("pk"));
+    let (status, page) = send(pool, Method::POST, &edit, "author_id=8&done=true&meta=").await;
+    assert!(status.is_redirection(), "update: {status} {page}");
+    let e = events(pool).await.remove(0);
+    assert_eq!((e.author_id, e.meta), (8, json!({})));
+}
+
+/// A new row's text is stored with LF, and a line break counts once.
+async fn create_view_saves_line_breaks_as_lf(pool: &Pool) {
+    let long = "x".repeat(30);
+    let body = format!("title={long}%0D%0Ab&note=a%0D%0Ab");
+    let (status, page) = send(pool, Method::POST, "/stories/new", &body).await;
+    assert!(status.is_redirection(), "{status} {page}");
+    let now = story(pool).await;
+    assert_eq!(now.title, format!("{long}\nb"));
+    assert_eq!(now.note.as_deref(), Some("a\nb"));
+}
+
+/// The list's fields may be named by their SQL column.
+async fn list_view_takes_column_names(pool: &Pool) {
+    for (writer, body) in [(1, "pear"), (2, "apple"), (1, "plum")] {
+        let mut note = Note {
+            id: Auto::Unset,
+            writer,
+            body: body.into(),
+        };
+        note.insert(pool).await.expect("note");
+    }
+    for (query, rows) in [
+        ("writer_id=1", "pear;plum;"),
+        ("search=PP", "apple;"),
+        ("ordering=body_text", "apple;pear;plum;"),
+        ("ordering=-body_text", "plum;pear;apple;"),
+        ("ordering=%20-body_text", "plum;pear;apple;"),
+    ] {
+        let page = send(pool, Method::GET, &format!("/colnotes?{query}"), "").await;
+        assert_eq!(page, (StatusCode::OK, rows.to_owned()), "{query}");
+    }
+}
+
+/// A page past the end shows the last page, not an empty one.
+async fn a_page_past_the_end_shows_the_last_page(pool: &Pool) {
+    for body in ["a", "b", "c"] {
+        let mut note = Note {
+            id: Auto::Unset,
+            writer: 1,
+            body: body.into(),
+        };
+        note.insert(pool).await.expect("note");
+    }
+    let mut t = extensions::html_tera();
+    t.add_raw_template(
+        "n.html",
+        "{{ page }}/{{ total_pages }} {% for r in object_list %}{{ r.body }};{% endfor %}",
+    )
+    .unwrap();
+    let list = |pool: &Pool| {
+        ListView::for_model(Note::SCHEMA)
+            .allow_anonymous()
+            .template("n.html")
+            .page_size(2)
+            .router("/n", Arc::new(t.clone()), pool.clone())
+    };
+    let get = async |uri: &str| {
+        let req = Request::get(uri).body(Body::empty()).unwrap();
+        let res = list(pool).oneshot(req).await.unwrap();
+        let body = axum::body::to_bytes(res.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&body).into_owned()
+    };
+    assert_eq!(get("/n?page=2&ordering=id").await, get("/n?page=99").await);
+    assert!(get("/n?page=99").await.starts_with("2/2 "), "page 99");
+    matrix::fresh_table::<Note>(pool).await;
+    assert_eq!(get("/n?page=99").await, "1/1 ");
+}
+
+/// A refused delete answers in the app's error format, as other refusals do.
+async fn a_delete_of_a_referenced_row_is_an_api_error(pool: &Pool) {
+    let tag = Tag {
+        code: "t".into(),
+        name: "T".into(),
+    };
+    tag.insert(pool).await.expect("tag");
+    let mut pin = Pin {
+        id: Auto::Unset,
+        tag: ForeignKey::new("t".to_owned()),
+    };
+    pin.insert(pool).await.expect("pin");
+    let (status, body) = send(pool, Method::POST, "/tags/t/delete", "").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let json: serde_json::Value = serde_json::from_str(&body).expect("a JSON error");
+    assert!(json["error"].is_string(), "{json}");
+}
+
+/// These views do not check host claims, so they refuse the tables that hold them.
+#[cfg(feature = "tenancy")]
+#[test]
+fn org_tables_get_no_form_views() {
+    use rustango::core::tenant::Org;
+    let refused = |mount: fn()| std::panic::catch_unwind(mount).is_err();
+    assert!(refused(|| drop(CreateView::for_model(
+        Org::SCHEMA,
+        &["slug"]
+    ))));
+    assert!(refused(|| drop(UpdateView::for_model(
+        Org::SCHEMA,
+        &["slug"]
+    ))));
+    assert!(refused(|| drop(DeleteView::for_model(Org::SCHEMA))));
+    assert!(!refused(|| drop(ListView::for_model(Org::SCHEMA))));
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        list_view_takes_column_names,
+        a_page_past_the_end_shows_the_last_page,
+        a_delete_of_a_referenced_row_is_an_api_error,
+        update_view_keeps_what_its_inputs_cannot_show,
+        update_view_keeps_line_breaks,
+        update_view_keeps_an_empty_json_object,
+        create_view_saves_line_breaks_as_lf,
         create_view_unsent_field_takes_the_column_default,
         form_views_ignore_unlisted_columns,
         update_view_keeps_an_unsent_field,

@@ -83,15 +83,20 @@
 //! - Creating or listing buckets, or changing their settings.
 //! - Server-side encryption with your own keys (SSE-C).
 
+use chrono::{DateTime, Utc};
+use std::fmt;
 use std::fmt::Write as _;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 
 use super::transport::{
     body_error, canonical_header_value, meta_headers, quoted_etag, send_error, status_error,
-    stream_body, with_version, xml_blocks, xml_text, Http, Parts, Split, MAX_PRESIGN_SECS,
+    stream_body, with_bytes, with_version, xml_blocks, xml_text, Http, Parts, Split,
+    MAX_PRESIGN_SECS,
 };
 #[cfg(test)]
 use super::transport::{upload_timeout, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT};
@@ -216,8 +221,8 @@ impl S3Credentials {
     }
 }
 
-impl std::fmt::Debug for S3Credentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for S3Credentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("S3Credentials")
             .field("access_key_id", &self.access_key_id)
             .field("secret_access_key", &"<redacted>")
@@ -260,10 +265,10 @@ pub struct S3Storage {
     http: Http,
     /// The SigV4 key for one date stamp and secret, so a page of
     /// presigns derives it once and rotated keys derive anew.
-    signing_key: std::sync::Mutex<Option<SigningKey>>,
+    signing_key: Mutex<Option<SigningKey>>,
     multipart: Split,
     #[cfg(test)]
-    derivations: std::sync::atomic::AtomicUsize,
+    derivations: AtomicUsize,
 }
 
 /// The endpoint without its `http(s)://` scheme.
@@ -293,10 +298,10 @@ impl S3Storage {
             cfg,
             creds: Arc::new(creds),
             http: Http::defaults(),
-            signing_key: std::sync::Mutex::new(None),
+            signing_key: Mutex::new(None),
             multipart: MULTIPART,
             #[cfg(test)]
-            derivations: std::sync::atomic::AtomicUsize::new(0),
+            derivations: AtomicUsize::new(0),
         }
     }
 
@@ -306,10 +311,10 @@ impl S3Storage {
             cfg: self.cfg.clone(),
             creds: self.creds.clone(),
             http: self.http.clone(),
-            signing_key: std::sync::Mutex::new(None),
+            signing_key: Mutex::new(None),
             multipart: self.multipart,
             #[cfg(test)]
-            derivations: std::sync::atomic::AtomicUsize::new(0),
+            derivations: AtomicUsize::new(0),
         }
     }
 
@@ -510,19 +515,15 @@ impl S3Storage {
             key_id = creds.access_key_id,
         );
 
-        let mut req = self.http.request(
-            reqwest::Method::from_bytes(method.as_bytes())
-                .map_err(|e| StorageError::Io(format!("method: {e}")))?,
-            &url,
-            sent,
-        );
+        let method = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|e| StorageError::Io(format!("method: {e}")))?;
+        let mut req = self.http.request(method.clone(), &url, sent);
         for (name, value) in headers {
             req = req.header(name, value);
         }
         req = req.header("authorization", auth);
         match body {
-            Body::Bytes([]) => {}
-            Body::Bytes(b) => req = req.body(b.to_vec()),
+            Body::Bytes(b) => req = with_bytes(req, &method, b),
             Body::Unsigned(body, len) => req = req.body(stream_body(body, len)),
             Body::Chunked(body, len) => {
                 let signer = ChunkSigner {
@@ -1033,7 +1034,7 @@ impl Storage for S3Storage {
         Some(self.full_url(key))
     }
 
-    async fn presigned_get_url(&self, key: &str, ttl: std::time::Duration) -> Option<String> {
+    async fn presigned_get_url(&self, key: &str, ttl: Duration) -> Option<String> {
         self.build_presigned_url("GET", key, ttl.as_secs(), &PutConditions::default())
             .await
             .ok()
@@ -1042,7 +1043,7 @@ impl Storage for S3Storage {
     async fn presigned_put_url(
         &self,
         key: &str,
-        ttl: std::time::Duration,
+        ttl: Duration,
         put: &PutConditions,
     ) -> Option<String> {
         self.build_presigned_url("PUT", key, ttl.as_secs(), put)
@@ -1050,7 +1051,7 @@ impl Storage for S3Storage {
             .ok()
     }
 
-    async fn presigned_delete_url(&self, key: &str, ttl: std::time::Duration) -> Option<String> {
+    async fn presigned_delete_url(&self, key: &str, ttl: Duration) -> Option<String> {
         self.build_presigned_url("DELETE", key, ttl.as_secs(), &PutConditions::default())
             .await
             .ok()
@@ -1126,7 +1127,7 @@ impl Storage for S3Storage {
             let mut meta = ObjectMeta::new(size, None);
             meta.etag = xml_text(item, "ETag").map(|e| quoted_etag(&e));
             meta.last_modified = xml_text(item, "LastModified")
-                .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
+                .and_then(|t| DateTime::parse_from_rfc3339(&t).ok())
                 .map(Into::into);
             objects.push(ListedObject::new(key, meta));
         }
@@ -1148,8 +1149,7 @@ impl Storage for S3Storage {
 
 /// Format unix seconds as `YYYYMMDDTHHMMSSZ`, which SigV4 wants.
 fn format_amz_date(unix_secs: u64) -> String {
-    let dt = chrono::DateTime::<chrono::Utc>::from_timestamp(unix_secs as i64, 0)
-        .unwrap_or_else(chrono::Utc::now);
+    let dt = DateTime::<Utc>::from_timestamp(unix_secs as i64, 0).unwrap_or_else(Utc::now);
     dt.format("%Y%m%dT%H%M%SZ").to_string()
 }
 
@@ -1277,6 +1277,11 @@ mod tests {
         header, paced_body, serve, serve_counted, serve_many, Reply, Served,
     };
     use super::*;
+    use std::sync::atomic;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
+    use tokio::time::Instant;
 
     fn cfg() -> S3Config {
         S3Config::new("examplebucket", "us-east-1")
@@ -1420,7 +1425,7 @@ mod tests {
     async fn presigned_delete_url_signs_the_host() {
         let s = store(cfg());
         let url = s
-            .presigned_delete_url("avatars/alice.png", std::time::Duration::from_secs(60))
+            .presigned_delete_url("avatars/alice.png", Duration::from_secs(60))
             .await
             .expect("S3 signs a DELETE");
         assert!(
@@ -1428,7 +1433,7 @@ mod tests {
         );
         assert!(url.contains("X-Amz-SignedHeaders=host&"), "{url}");
         let get = s
-            .presigned_get_url("avatars/alice.png", std::time::Duration::from_secs(60))
+            .presigned_get_url("avatars/alice.png", Duration::from_secs(60))
             .await
             .unwrap();
         let sig = |u: &str| u.rsplit_once("X-Amz-Signature=").unwrap().1.to_owned();
@@ -1448,7 +1453,7 @@ mod tests {
     async fn presigned_get_url_carries_required_query_params() {
         let s = store(cfg());
         let url = s
-            .presigned_get_url("avatars/alice.png", std::time::Duration::from_secs(60))
+            .presigned_get_url("avatars/alice.png", Duration::from_secs(60))
             .await
             .unwrap();
         assert!(
@@ -1472,7 +1477,7 @@ mod tests {
         let url = s
             .presigned_put_url(
                 "uploads/x.png",
-                std::time::Duration::from_secs(300),
+                Duration::from_secs(300),
                 &PutConditions::new().content_type("image/png"),
             )
             .await
@@ -1492,7 +1497,7 @@ mod tests {
         let url = s
             .presigned_put_url(
                 "u/x.png",
-                std::time::Duration::from_secs(300),
+                Duration::from_secs(300),
                 &PutConditions::new()
                     .content_type("image/png")
                     .content_length(10),
@@ -1511,7 +1516,7 @@ mod tests {
         let s = store(cfg());
         let put = PutConditions::new().content_length(3).create_only();
         let url = s
-            .presigned_put_url("u/x", std::time::Duration::from_secs(60), &put)
+            .presigned_put_url("u/x", Duration::from_secs(60), &put)
             .await
             .unwrap();
         assert!(
@@ -1526,7 +1531,7 @@ mod tests {
         let url = s
             .presigned_put_url(
                 "uploads/x.bin",
-                std::time::Duration::from_secs(300),
+                Duration::from_secs(300),
                 &PutConditions::new(),
             )
             .await
@@ -1541,11 +1546,11 @@ mod tests {
         let s = store(cfg());
         for i in 0..50 {
             let key = format!("k/{i}");
-            s.presigned_get_url(&key, std::time::Duration::from_secs(60))
+            s.presigned_get_url(&key, Duration::from_secs(60))
                 .await
                 .unwrap();
         }
-        let n = s.derivations.load(std::sync::atomic::Ordering::Relaxed);
+        let n = s.derivations.load(atomic::Ordering::Relaxed);
         assert!(n <= 2, "derived {n} times for one page");
     }
 
@@ -1555,7 +1560,7 @@ mod tests {
         let url = s
             .presigned_get_url(
                 "k",
-                std::time::Duration::from_secs(60 * 60 * 24 * 30), // 30 days
+                Duration::from_secs(60 * 60 * 24 * 30), // 30 days
             )
             .await
             .unwrap();
@@ -1570,7 +1575,7 @@ mod tests {
         c.endpoint = Some("https://minio.example.com".into());
         let s = store(c);
         let url = s
-            .presigned_get_url("uploads/x.png", std::time::Duration::from_secs(60))
+            .presigned_get_url("uploads/x.png", Duration::from_secs(60))
             .await
             .unwrap();
         assert!(url.starts_with("https://minio.example.com/examplebucket/uploads/x.png?"));
@@ -1582,15 +1587,11 @@ mod tests {
         use crate::storage::LocalStorage;
         let local = LocalStorage::new(std::path::PathBuf::from("/tmp"));
         assert!(local
-            .presigned_get_url("x", std::time::Duration::from_secs(60))
+            .presigned_get_url("x", Duration::from_secs(60))
             .await
             .is_none());
         assert!(local
-            .presigned_put_url(
-                "x",
-                std::time::Duration::from_secs(60),
-                &PutConditions::new()
-            )
+            .presigned_put_url("x", Duration::from_secs(60), &PutConditions::new())
             .await
             .is_none());
     }
@@ -1676,12 +1677,12 @@ mod tests {
     // -------- request shape against a local mock --------
 
     /// Answer one request with `status`; yields the raw request head.
-    async fn mock(status: u16) -> (String, tokio::task::JoinHandle<String>) {
+    async fn mock(status: u16) -> (String, JoinHandle<String>) {
         mock_with(status, String::new()).await
     }
 
     /// [`mock`] with extra response header lines, each ending in `\r\n`.
-    async fn mock_with(status: u16, extra: String) -> (String, tokio::task::JoinHandle<String>) {
+    async fn mock_with(status: u16, extra: String) -> (String, JoinHandle<String>) {
         let (endpoint, task) = serve(status, extra, Vec::new()).await;
         (
             endpoint,
@@ -1765,6 +1766,20 @@ mod tests {
         verify_sigv4(&head);
     }
 
+    /// Without the header an endpoint may refuse an empty file.
+    #[tokio::test]
+    async fn an_empty_file_says_it_is_empty() {
+        let (ep, req) = mock(200).await;
+        mock_storage(ep).save("empty.txt", b"").await.unwrap();
+        let head = req.await.unwrap();
+        assert_eq!(
+            header(&head, "content-length").as_deref(),
+            Some("0"),
+            "{head}"
+        );
+        verify_sigv4(&head);
+    }
+
     /// Temporary keys send their session token, and sign it.
     #[tokio::test]
     async fn session_token_is_sent_and_signed() {
@@ -1796,7 +1811,7 @@ mod tests {
     async fn presigned_url_carries_the_session_token() {
         let s = S3Storage::new(cfg(), creds().with_session_token(TOKEN));
         let url = s
-            .presigned_get_url("a.png", std::time::Duration::from_secs(60))
+            .presigned_get_url("a.png", Duration::from_secs(60))
             .await
             .unwrap();
         let (_, query) = url.split_once('?').unwrap();
@@ -1814,22 +1829,22 @@ mod tests {
         #[async_trait]
         impl S3CredentialProvider for Rotating {
             async fn credentials(&self) -> Result<S3Credentials, StorageError> {
-                let n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let n = self.0.fetch_add(1, atomic::Ordering::SeqCst);
                 Ok(S3Credentials::new(format!("KEY{n}"), format!("secret{n}")))
             }
         }
         let s = S3Storage::new(cfg(), Rotating(0.into()));
         let a = s
-            .presigned_get_url("a", std::time::Duration::from_secs(60))
+            .presigned_get_url("a", Duration::from_secs(60))
             .await
             .unwrap();
         let b = s
-            .presigned_get_url("a", std::time::Duration::from_secs(60))
+            .presigned_get_url("a", Duration::from_secs(60))
             .await
             .unwrap();
         assert!(a.contains("X-Amz-Credential=KEY0%2F"), "{a}");
         assert!(b.contains("X-Amz-Credential=KEY1%2F"), "{b}");
-        assert_eq!(s.derivations.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(s.derivations.load(atomic::Ordering::Relaxed), 2);
     }
 
     #[test]
@@ -1869,23 +1884,23 @@ mod tests {
     /// A redirect is an answer, not a hop to the host it names.
     #[tokio::test]
     async fn redirects_are_not_followed() {
-        let elsewhere = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let elsewhere = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let target = format!("http://{}/stolen", elsewhere.local_addr().unwrap());
         let (ep, _req) = mock_with(307, format!("location: {target}\r\n")).await;
         let storage = mock_storage(ep);
-        let call = tokio::time::timeout(std::time::Duration::from_secs(2), storage.exists("a.png"));
+        let call = tokio::time::timeout(Duration::from_secs(2), storage.exists("a.png"));
         // A followed redirect hangs on `elsewhere`, which never answers.
         assert!(matches!(call.await, Ok(Err(_))));
-        let hop = tokio::time::timeout(std::time::Duration::from_millis(300), elsewhere.accept());
+        let hop = tokio::time::timeout(Duration::from_millis(300), elsewhere.accept());
         assert!(hop.await.is_err(), "the redirect was followed");
     }
 
     /// An endpoint that connects but never answers hits the read timeout.
     #[tokio::test]
     async fn stalled_endpoint_times_out() {
-        let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stalled = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let storage = mock_storage(format!("http://{}", stalled.local_addr().unwrap()));
-        let start = tokio::time::Instant::now();
+        let start = Instant::now();
         let call = tokio::spawn(async move { storage.exists("a.png").await });
         // Connect on the real clock: a paused one jumps to the connect
         // timeout while the loopback handshake is still in flight.
@@ -1904,16 +1919,16 @@ mod tests {
 
     /// 1 MiB gets 1 s + 4 s to upload under a 1 s read timeout.
     const UPLOAD_LEN: usize = 1 << 20;
-    const SHORT_READ: std::time::Duration = std::time::Duration::from_secs(1);
+    const SHORT_READ: Duration = Duration::from_secs(1);
 
-    fn short_timeout_storage(listener: &tokio::net::TcpListener) -> S3Storage {
+    fn short_timeout_storage(listener: &TcpListener) -> S3Storage {
         let mut s = mock_storage(format!("http://{}", listener.local_addr().unwrap()));
         s.http = Http::with_read_timeout(SHORT_READ);
         s
     }
 
     /// Read a request over `ms` milliseconds for the whole body, then answer 200.
-    async fn slow_reader(listener: tokio::net::TcpListener, ms: u64) {
+    async fn slow_reader(listener: TcpListener, ms: u64) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let (mut sock, _) = listener.accept().await.unwrap();
         let mut buf = vec![0u8; 16 * 1024];
@@ -1930,7 +1945,7 @@ mod tests {
             assert!(n > 0, "upload cut short");
             seen += n;
             let pause = ms * n as u64 / UPLOAD_LEN as u64;
-            tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+            tokio::time::sleep(Duration::from_millis(pause)).await;
         }
         sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
             .await
@@ -1940,7 +1955,7 @@ mod tests {
     /// An upload slower than the read timeout but inside its size budget succeeds.
     #[tokio::test]
     async fn slow_upload_outlives_the_read_timeout() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let storage = short_timeout_storage(&listener);
         let server = tokio::spawn(slow_reader(listener, 2500));
         let start = std::time::Instant::now();
@@ -1955,7 +1970,7 @@ mod tests {
     /// An upload the endpoint never answers fails at its size budget.
     #[tokio::test]
     async fn stalled_upload_times_out() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let storage = short_timeout_storage(&listener);
         let held = tokio::spawn(async move { listener.accept().await.unwrap().0 });
         let data = vec![0u8; UPLOAD_LEN];
@@ -2233,7 +2248,7 @@ mod tests {
                 };
                 // Later, so the head and the first chunk are on the wire.
                 let tail = futures_util::stream::once(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                     tail
                 });
                 let body = ByteStream::new(futures_util::StreamExt::chain(
@@ -2250,7 +2265,7 @@ mod tests {
                     "bytes declared"
                 };
                 assert!(err.to_string().contains(want), "signed {signed}: {err}");
-                let got = tokio::time::timeout(std::time::Duration::from_secs(5), req);
+                let got = tokio::time::timeout(Duration::from_secs(5), req);
                 let got = got.await.expect("no request was sent").unwrap();
                 assert!(
                     !got.head.is_empty() && got.body_len < got.declared,
@@ -2282,7 +2297,6 @@ mod tests {
     /// stays flat however large the object.
     #[tokio::test]
     async fn save_stream_never_buffers_the_object() {
-        use std::sync::atomic::{AtomicU64, Ordering};
         // Chunk signing hashes in an unoptimized build, so less data there.
         for (signed, mib) in [(false, 256usize), (true, 32)] {
             let received = Arc::new(AtomicU64::new(0));
@@ -2440,7 +2454,7 @@ mod tests {
         s
     }
 
-    fn served(log: &std::sync::Mutex<Vec<Served>>) -> Vec<Served> {
+    fn served(log: &Mutex<Vec<Served>>) -> Vec<Served> {
         std::mem::take(&mut *log.lock().unwrap())
     }
 
@@ -2662,15 +2676,12 @@ mod tests {
         ));
         let none = PutConditions::new();
         let upload = s.put_multipart("k", 250_000, body, &none, true);
-        let cut = tokio::time::timeout(std::time::Duration::from_millis(500), upload);
+        let cut = tokio::time::timeout(Duration::from_millis(500), upload);
         assert!(cut.await.is_err(), "the upload finished");
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(5);
         while !aborted(&log.lock().unwrap()) {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "no abort after a drop"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            assert!(Instant::now() < deadline, "no abort after a drop");
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(!completed(&log.lock().unwrap()));
     }
@@ -2678,7 +2689,6 @@ mod tests {
     /// Parts stream as they arrive: memory stays well under one part.
     #[tokio::test]
     async fn multipart_never_buffers_a_part() {
-        use std::sync::atomic::{AtomicU64, Ordering};
         let received = Arc::new(AtomicU64::new(0));
         let ahead = Arc::new(AtomicU64::new(0));
         let (ep, log) =

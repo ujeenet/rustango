@@ -1,11 +1,15 @@
 //! Testing data steps (5.7): a database at the state just before a step,
 //! then up, down and the checks a step must pass.
 
+use super::run::{Options, RunAs};
+use super::{format, run};
+use crate::sql;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::AtomicU64;
 
 use super::format::Op;
-use super::replay::{apply, apply_file, Ctx};
+use super::replay::{apply, apply_file, Created, Ctx};
 use super::state::{State, Target};
 use super::step::{run_step, HistRow, Scope, StepCtx, StepFn};
 use crate::sql::Pool;
@@ -48,7 +52,7 @@ impl Drop for Scratch {
             };
             rt.block_on(async {
                 if let Ok(admin) = Pool::connect(&admin_url).await {
-                    let _ = crate::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
+                    let _ = sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
                     admin.close().await;
                 }
             });
@@ -67,7 +71,7 @@ pub async fn at_url(url: &str, dir: &Path, app: &str, step_id: &str) -> Result<S
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let slug = format!("rgo-step-{}-{nanos}-{n}", std::process::id());
     let (pool, scratch) = if url.starts_with("sqlite:") {
@@ -93,7 +97,7 @@ pub async fn at_url(url: &str, dir: &Path, app: &str, step_id: &str) -> Result<S
             .force_drop_database_sql(&name)
             .or_else(|| d.drop_database_sql(&name))
             .ok_or("this backend has no databases")?;
-        crate::sql::raw_execute_pool(&create, Vec::new(), &admin)
+        sql::raw_execute_pool(&create, Vec::new(), &admin)
             .await
             .map_err(|e| format!("{create}: {e}"))?;
         admin.close().await;
@@ -126,24 +130,47 @@ pub async fn at_url(url: &str, dir: &Path, app: &str, step_id: &str) -> Result<S
 /// No such op, no registered step, a load error, or the driver.
 pub async fn at(pool: &Pool, dir: &Path, app: &str, step_id: &str) -> Result<StepTest, String> {
     let project = super::load::load_project(dir).map_err(|e| e.to_string())?;
-    let ctx = Ctx {
-        target: Target::Tenant,
-        registry: None,
+    // The chain that holds the op, and the one that runs before it there.
+    let holder = project
+        .files
+        .iter()
+        .find(|f| {
+            f.file.app == app
+                && f.file
+                    .operations
+                    .iter()
+                    .any(|e| matches!(&e.op, Op::DataRust { id, .. } if id == step_id))
+        })
+        .ok_or_else(|| format!("no data_rust op `{app}:{step_id}`"))?;
+    let opts = Options {
+        run_as: match holder.file.target {
+            Target::Registry => RunAs::Registry,
+            _ => RunAs::Single,
+        },
+        database: holder.file.database.clone(),
+        ..Options::default()
     };
-    let order = project
-        .order
-        .get(&Target::Tenant)
-        .cloned()
-        .unwrap_or_default();
+    let mut before: Vec<State> = Vec::new();
     let mut state = State::default();
     let mut found = None;
-    'files: for i in order {
-        let f = &project.files[i];
-        if f.file.app == app {
+    'files: for &chain in opts.chains() {
+        let ctx = Ctx {
+            target: chain,
+            registry: None,
+        };
+        // Each chain replays on a state of its own.
+        before.push(std::mem::take(&mut state));
+        for i in super::load::chain(&project, chain, opts.database.as_deref()) {
+            let f = &project.files[i];
+            if f.file.app != app {
+                apply_file(&mut state, &f.file, &f.at, &ctx).map_err(|e| e.to_string())?;
+                continue;
+            }
             // A squash checkpoint brings its state whole; its kept ops run after it.
-            if f.file.kind == super::format::Kind::Checkpoint {
+            if f.file.kind == format::Kind::Checkpoint {
                 apply_file(&mut state, &f.file, &f.at, &ctx).map_err(|e| e.to_string())?;
             }
+            let mut created = Created::default();
             for (n, env) in f.file.operations.iter().enumerate() {
                 if let Op::DataRust { id, tables, .. } = &env.op {
                     if id == step_id {
@@ -151,39 +178,22 @@ pub async fn at(pool: &Pool, dir: &Path, app: &str, step_id: &str) -> Result<Ste
                         break 'files;
                     }
                 }
-                if f.file.kind == super::format::Kind::Checkpoint {
+                if f.file.kind == format::Kind::Checkpoint {
                     continue;
                 }
                 let at = format!("{}#/operations/{n}", f.at);
-                apply(&mut state, &env.op, &at, &ctx, &[]).map_err(|e| e.to_string())?;
+                apply(&mut state, &env.op, &at, &ctx, &mut created).map_err(|e| e.to_string())?;
             }
-            continue;
         }
-        apply_file(&mut state, &f.file, &f.at, &ctx).map_err(|e| e.to_string())?;
     }
     let footprint = found.ok_or_else(|| format!("no data_rust op `{app}:{step_id}`"))?;
     let step = super::step::registered(app, step_id)
         .into_iter()
         .next()
         .ok_or_else(|| format!("no `#[data_step(app = \"{app}\", id = \"{step_id}\")]`"))?;
-    let b = super::run::backend_of(pool);
-    let mut externs = State::default();
-    externs.externs.clone_from(&state.externs);
-    let tables = super::run::fk_order(&state, &externs, "testing").map_err(|e| e.to_string())?;
-    for u in super::render::render_install(
-        &externs,
-        &tables,
-        "testing",
-        b,
-        super::render::Place::Logical,
-    )
-    .map_err(|e| e.to_string())?
-    {
-        for s in &u.sql {
-            crate::sql::raw_execute_pool(s, Vec::new(), pool)
-                .await
-                .map_err(|e| format!("{s}: {e}"))?;
-        }
+    let b = run::backend_of(pool);
+    for st in before.iter().chain([&state]) {
+        install(pool, st, b).await?;
     }
     let scope = Scope {
         app: app.to_owned(),
@@ -201,6 +211,24 @@ pub async fn at(pool: &Pool, dir: &Path, app: &str, step_id: &str) -> Result<Ste
         down: step.down,
         scratch: None,
     })
+}
+
+/// Make `state`'s tables on `pool`.
+async fn install(pool: &Pool, state: &State, b: super::state::Backend) -> Result<(), String> {
+    let mut externs = State::default();
+    externs.externs.clone_from(&state.externs);
+    let tables = run::fk_order(state, &externs, "testing").map_err(|e| e.to_string())?;
+    let place = super::render::Place::Logical;
+    for u in super::render::render_install(&externs, &tables, "testing", b, place)
+        .map_err(|e| e.to_string())?
+    {
+        for s in &u.sql {
+            sql::raw_execute_pool(s, Vec::new(), pool)
+                .await
+                .map_err(|e| format!("{s}: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 impl StepTest {
@@ -321,7 +349,7 @@ pub async fn session(
     app: &str,
     tables: &[crate::migrate::snapshot::TableSnapshot],
 ) -> Result<StepCtx<'static>, String> {
-    let b = super::run::backend_of(pool);
+    let b = run::backend_of(pool);
     let snap = crate::migrate::snapshot::SchemaSnapshot::default();
     let mut scope = Scope {
         app: app.to_owned(),
@@ -333,7 +361,7 @@ pub async fn session(
         scope.footprint.write.push(t.name.clone());
         scope.tables.insert(t.name.clone(), ts);
     }
-    let tx = crate::sql::transaction_pool(pool)
+    let tx = sql::transaction_pool(pool)
         .await
         .map_err(|e| e.to_string())?;
     Ok(StepCtx::new(tx, scope))

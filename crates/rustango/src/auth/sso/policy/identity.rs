@@ -320,6 +320,7 @@ impl Identity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn profile(raw: Value) -> NormalizedUser {
         NormalizedUser {
@@ -340,7 +341,7 @@ mod tests {
     #[test]
     fn id_token_only_claims_never_come_from_userinfo() {
         let id = test_identity(
-            profile(serde_json::json!({"tid": "forged", "iss": "x", "groups": ["g"]})),
+            profile(json!({"tid": "forged", "iss": "x", "groups": ["g"]})),
             None,
             true,
         );
@@ -348,8 +349,8 @@ mod tests {
         assert_eq!(id.claim("iss"), None);
         assert!(id.claim("groups").is_some());
         let id = test_identity(
-            profile(serde_json::json!({"tid": "forged"})),
-            Some(obj(serde_json::json!({"sub": "u1", "tid": "real"}))),
+            profile(json!({"tid": "forged"})),
+            Some(obj(json!({"sub": "u1", "tid": "real"}))),
             true,
         );
         assert_eq!(id.claim_str("tid"), Some("real"));
@@ -359,7 +360,7 @@ mod tests {
     #[test]
     fn the_nonce_must_be_this_sign_ins() {
         let token = |nonce: Option<&str>| {
-            let mut t = obj(serde_json::json!({"sub": "u1", "tid": "t"}));
+            let mut t = obj(json!({"sub": "u1", "tid": "t"}));
             if let Some(n) = nonce {
                 t.insert("nonce".into(), n.into());
             }
@@ -367,7 +368,7 @@ mod tests {
         };
         let run = |nonce, sent| {
             let checked = check_nonce(token(nonce), sent);
-            Identity::assemble(profile(serde_json::json!({})), checked, true)
+            Identity::assemble(profile(json!({})), checked, true)
         };
         let ok = run(Some("n1"), Some("n1"));
         assert_eq!(ok.id_token, IdToken::Verified);
@@ -388,8 +389,8 @@ mod tests {
     #[test]
     fn a_token_for_another_subject_is_dropped() {
         let id = test_identity(
-            profile(serde_json::json!({})),
-            Some(obj(serde_json::json!({"sub": "u2", "tid": "t"}))),
+            profile(json!({})),
+            Some(obj(json!({"sub": "u2", "tid": "t"}))),
             true,
         );
         assert!(matches!(id.id_token, IdToken::Invalid(_)));
@@ -399,26 +400,26 @@ mod tests {
     #[test]
     fn microsoft_email_is_verified_by_edov_or_a_pinned_tid() {
         let token = |edov: bool| {
-            Some(obj(serde_json::json!({
+            Some(obj(json!({
                 "sub": "u1", "tid": "t1", "email": "ann@client.org", "xms_edov": edov,
             })))
         };
-        let id = test_identity(profile(serde_json::json!({})), token(true), true);
+        let id = test_identity(profile(json!({})), token(true), true);
         assert!(id.verified_email(false).is_some());
-        let id = test_identity(profile(serde_json::json!({})), token(false), true);
+        let id = test_identity(profile(json!({})), token(false), true);
         assert!(id.verified_email(false).is_none());
         assert!(id.verified_email(true).is_some());
         // Not Microsoft: a pin vouches for nothing, and `xms_edov` means nothing.
-        let id = test_identity(profile(serde_json::json!({})), token(true), false);
+        let id = test_identity(profile(json!({})), token(true), false);
         assert!(id.verified_email(true).is_none());
         // No token: a pinned tid cannot be read.
-        let id = test_identity(profile(serde_json::json!({})), None, true);
+        let id = test_identity(profile(json!({})), None, true);
         assert!(id.verified_email(true).is_none());
     }
 
     #[test]
     fn role_claims_come_only_from_a_verified_token_when_the_provider_has_jwks() {
-        let raw = serde_json::json!({"groups": ["forged"]});
+        let raw = json!({"groups": ["forged"]});
         let plain = test_identity(profile(raw.clone()), None, false);
         assert!(
             plain.role_claim("groups").is_some(),
@@ -428,59 +429,49 @@ mod tests {
         assert_eq!(signed.role_claim("groups"), None);
         let signed = test_identity(
             profile(raw),
-            Some(obj(serde_json::json!({"sub": "u1", "groups": ["real"]}))),
+            Some(obj(json!({"sub": "u1", "groups": ["real"]}))),
             false,
         )
         .with_jwks();
-        assert_eq!(
-            signed.role_claim("groups"),
-            Some(&serde_json::json!(["real"]))
-        );
+        assert_eq!(signed.role_claim("groups"), Some(&json!(["real"])));
     }
 
     #[test]
     fn required_claims_take_a_string_or_a_list() {
         let rc =
-            RequiredClaims::parse(&serde_json::json!({"roles": ["App.User"], "hd": "client.org"}))
-                .unwrap();
+            RequiredClaims::parse(&json!({"roles": ["App.User"], "hd": "client.org"})).unwrap();
         let with = |raw: Value| test_identity(profile(raw), None, false);
         assert!(rc
             .check(&with(
-                serde_json::json!({"roles": ["x", "App.User"], "hd": "client.org"})
+                json!({"roles": ["x", "App.User"], "hd": "client.org"})
             ))
             .is_ok());
         assert!(rc
-            .check(&with(
-                serde_json::json!({"roles": "App.User", "hd": "client.org"})
-            ))
+            .check(&with(json!({"roles": "App.User", "hd": "client.org"})))
             .is_ok());
         assert_eq!(
-            rc.check(&with(serde_json::json!({"hd": "client.org"}))),
+            rc.check(&with(json!({"hd": "client.org"}))),
             Err(Refusal::Claim {
                 name: "roles".into()
             }),
             "a missing claim refuses"
         );
         assert!(rc
-            .check(&with(
-                serde_json::json!({"roles": ["App.Admin"], "hd": "client.org"})
-            ))
+            .check(&with(json!({"roles": ["App.Admin"], "hd": "client.org"})))
             .is_err());
         // The issuer pin reads only a verified token's `iss`.
-        let iss = RequiredClaims::parse(&serde_json::json!({"iss": ["https://idp"]})).unwrap();
-        assert!(iss
-            .check(&with(serde_json::json!({"iss": "https://idp"})))
-            .is_err());
+        let iss = RequiredClaims::parse(&json!({"iss": ["https://idp"]})).unwrap();
+        assert!(iss.check(&with(json!({"iss": "https://idp"}))).is_err());
         for bad in [
-            serde_json::json!([]),
-            serde_json::json!({"a": []}),
-            serde_json::json!({"a": [1]}),
-            serde_json::json!({"a": {"b": 1}}),
+            json!([]),
+            json!({"a": []}),
+            json!({"a": [1]}),
+            json!({"a": {"b": 1}}),
         ] {
             assert!(RequiredClaims::parse(&bad).is_err(), "{bad}");
         }
         assert_eq!(
-            RequiredClaims::parse(&serde_json::json!({})).unwrap(),
+            RequiredClaims::parse(&json!({})).unwrap(),
             RequiredClaims::default()
         );
     }

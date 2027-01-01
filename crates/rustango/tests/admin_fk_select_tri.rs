@@ -8,13 +8,17 @@
 ))]
 
 use axum::body::Body;
+use axum::http::request::Parts;
 use axum::http::{header, Request, StatusCode};
+use chrono::Utc;
 use http_body_util::BodyExt;
+use rustango::admin::Builder;
 use rustango::core::{Filter, Op, SqlValue};
 use rustango::prelude::*;
 use rustango::sql::{Auto, Pool};
 use rustango::testkit::assertions::QueryCounter;
 use rustango::{tri_dialect_test, Model};
+use serde_json::Value;
 use tower::ServiceExt as _;
 
 /// The queryset hook shows owner 1's live teams only.
@@ -28,10 +32,10 @@ pub struct Team {
     pub name: String,
     pub owner_id: i64,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<chrono::DateTime<Utc>>,
 }
 
-fn owner_one(_: &axum::http::request::Parts) -> Vec<Filter> {
+fn owner_one(_: &Parts) -> Vec<Filter> {
     vec![Filter::new("owner_id", Op::Eq, SqlValue::I64(1))]
 }
 rustango::register_queryset_scope!("fks_team", owner_one);
@@ -47,7 +51,7 @@ pub struct Label {
     pub name: String,
 }
 
-fn not_hush(_: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
+fn not_hush(_: &Parts, row: Option<&Value>) -> bool {
     row.and_then(|r| r["name"].as_str())
         .is_none_or(|n| !n.starts_with("hush"))
 }
@@ -183,13 +187,35 @@ rustango::register_admin_inline!(
     extra = 0,
 );
 
+/// Named by a number, not text.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "fks_gate", display = "number")]
+#[allow(dead_code)]
+pub struct Gate {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub number: i32,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "fks_flight", admin(list_display = "id, gate_id"))]
+#[allow(dead_code)]
+pub struct Flight {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "fks_gate", on = "id")]
+    pub gate_id: i64,
+}
+
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
-    for t in ["fks_own", "fks_step", "fks_task", "fks_loan"] {
+    for t in ["fks_flight", "fks_own", "fks_step", "fks_task", "fks_loan"] {
         drop_table(pool, t).await;
     }
     fresh_table::<Team>(pool).await;
     fresh_table::<Label>(pool).await;
+    fresh_table::<Gate>(pool).await;
+    fresh_table::<Flight>(pool).await;
     fresh_table::<Key>(pool).await;
     fresh_table::<Place>(pool).await;
     fresh_table::<Task>(pool).await;
@@ -199,18 +225,18 @@ async fn setup(pool: &Pool) {
     fresh_table::<Loan>(pool).await;
 }
 
-fn admin(pool: &Pool) -> rustango::admin::Builder {
-    rustango::admin::Builder::new(pool.clone()).admin_prefix("")
+fn admin(pool: &Pool) -> Builder {
+    Builder::new(pool.clone()).admin_prefix("")
 }
 
-async fn send(admin: rustango::admin::Builder, req: Request<Body>) -> (StatusCode, String) {
+async fn send(admin: Builder, req: Request<Body>) -> (StatusCode, String) {
     let res = admin.build().oneshot(req).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-async fn page_as(admin: rustango::admin::Builder, uri: &str) -> String {
+async fn page_as(admin: Builder, uri: &str) -> String {
     let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
     let (status, body) = send(admin, req).await;
     assert_eq!(status, StatusCode::OK, "{uri}: {body}");
@@ -283,7 +309,7 @@ async fn team(pool: &Pool, name: &str, owner_id: i64, deleted: bool) -> i64 {
         id: Auto::default(),
         name: name.into(),
         owner_id,
-        deleted_at: deleted.then(chrono::Utc::now),
+        deleted_at: deleted.then(Utc::now),
     };
     t.insert(pool).await.expect("insert team");
     *t.id.get().expect("pk")
@@ -770,9 +796,31 @@ async fn the_tenant_admin_has_the_select(pool: &Pool) {
 #[cfg(not(feature = "tenancy"))]
 async fn the_tenant_admin_has_the_select(_: &Pool) {}
 
+/// A numeric `display` field names its row in the list and in the suggestions.
+async fn a_number_names_a_row(pool: &Pool) {
+    let mut gate = Gate {
+        id: Auto::default(),
+        number: 4711,
+    };
+    gate.insert(pool).await.expect("gate");
+    let mut flight = Flight {
+        id: Auto::default(),
+        gate_id: *gate.id.get().unwrap(),
+    };
+    flight.insert(pool).await.expect("flight");
+    let list = page(pool, "/fks_flight").await;
+    assert!(list.contains("4711"), "{list}");
+    let detail = page(pool, &format!("/fks_flight/{}", flight.id.get().unwrap())).await;
+    assert!(detail.contains("4711"), "{detail}");
+    let found = page(pool, "/fks_gate/__autocomplete").await;
+    let found: Value = serde_json::from_str(&found).unwrap();
+    assert_eq!(found["results"][0]["text"], "4711", "{found}");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        a_number_names_a_row,
         the_select_lists_only_rows_in_reach,
         blank_choices_follow_the_column,
         a_value_outside_the_list_stays_selected,

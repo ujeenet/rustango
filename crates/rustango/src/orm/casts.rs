@@ -29,6 +29,7 @@
 //! [`CastValue`]: crate::orm::casts::CastValue
 //! [`EncryptedString`]: crate::orm::casts::EncryptedString
 
+use crate::core::{FieldCast, SqlValue};
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -68,7 +69,7 @@ pub trait CastValue {
     /// What the model schema records for a field of this cast. Leave it:
     /// only the framework's own sealed form may say `Sealed`.
     #[doc(hidden)]
-    const KIND: crate::core::FieldCast = crate::core::FieldCast::Other;
+    const KIND: FieldCast = FieldCast::Other;
 }
 
 /// A model field stored through the [`CastValue`] impl `C`. See the
@@ -81,7 +82,7 @@ pub struct Cast<C: CastValue> {
 impl<C: CastValue> Cast<C> {
     /// The schema's record of this cast; the derive reads it.
     #[doc(hidden)]
-    pub const FIELD_CAST: crate::core::FieldCast = C::KIND;
+    pub const FIELD_CAST: FieldCast = C::KIND;
 
     /// Wrap a value.
     pub fn new(value: C::Value) -> Self {
@@ -169,9 +170,9 @@ where
 
 // ---- `Cast<C>` → `SqlValue` (INSERT / UPDATE bind, as TEXT) ----
 
-impl<C: CastValue> From<Cast<C>> for crate::core::SqlValue {
+impl<C: CastValue> From<Cast<C>> for SqlValue {
     fn from(c: Cast<C>) -> Self {
-        crate::core::SqlValue::String(C::to_db(&c.value))
+        SqlValue::String(C::to_db(&c.value))
     }
 }
 

@@ -6,7 +6,10 @@
 
 #![cfg(all(feature = "postgres", feature = "testkit"))]
 
+use rustango::core::Model;
 use rustango::sql::{raw_execute_pool, raw_query_pool, Pool};
+use rustango::testkit;
+use std::env;
 
 #[derive(rustango::Model)]
 #[rustango(table = "erq_parent")]
@@ -37,7 +40,7 @@ async fn rollbacks(admin: &Pool, db: &str) -> i64 {
 
 #[tokio::test]
 async fn bootstrap_rerun_fails_no_statement() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Ok(url) = env::var("DATABASE_URL") else {
         eprintln!("skipping: DATABASE_URL unset");
         return;
     };
@@ -58,15 +61,12 @@ async fn bootstrap_rerun_fails_no_statement() {
         .await
         .expect("connect fresh");
     let pool = Pool::from(pg);
-    let models = [
-        <Parent as rustango::core::Model>::SCHEMA,
-        <Child as rustango::core::Model>::SCHEMA,
-    ];
+    let models = [<Parent as Model>::SCHEMA, <Child as Model>::SCHEMA];
     for _ in 0..2 {
-        rustango::testkit::migrate_framework(&pool)
+        testkit::migrate_framework(&pool)
             .await
             .expect("framework tables");
-        rustango::testkit::create_tables(&pool, &models)
+        testkit::create_tables(&pool, &models)
             .await
             .expect("model tables");
     }
@@ -94,7 +94,7 @@ async fn bootstrap_rerun_fails_no_statement() {
 /// The `DO` block catches only duplicates: an FK over orphan rows still fails.
 #[tokio::test]
 async fn a_real_add_constraint_failure_still_surfaces() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Ok(url) = env::var("DATABASE_URL") else {
         eprintln!("skipping: DATABASE_URL unset");
         return;
     };
@@ -104,11 +104,8 @@ async fn a_real_add_constraint_failure_still_surfaces() {
     let pool = Pool::connect(&url).await.expect("connect");
     let drop = "DROP TABLE IF EXISTS erq_child, erq_parent";
     raw_execute_pool(drop, Vec::new(), &pool).await.unwrap();
-    let models = [
-        <Parent as rustango::core::Model>::SCHEMA,
-        <Child as rustango::core::Model>::SCHEMA,
-    ];
-    rustango::testkit::create_tables(&pool, &models)
+    let models = [<Parent as Model>::SCHEMA, <Child as Model>::SCHEMA];
+    testkit::create_tables(&pool, &models)
         .await
         .expect("model tables");
     let unfk = r#"ALTER TABLE "erq_child" DROP CONSTRAINT "erq_child_parent_id_fkey""#;
@@ -120,7 +117,7 @@ async fn a_real_add_constraint_failure_still_surfaces() {
     .insert(&pool)
     .await
     .expect("orphan row");
-    let err = rustango::testkit::create_tables(&pool, &models).await;
+    let err = testkit::create_tables(&pool, &models).await;
     raw_execute_pool(drop, Vec::new(), &pool).await.unwrap();
     let err = format!(
         "{:?}",

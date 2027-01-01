@@ -10,18 +10,22 @@
 
 #![cfg(all(feature = "mysql", feature = "tenancy"))]
 
+use rustango::tenancy::server_admin::ServerAdmin;
+use serde_json::Value;
 use std::path::Path;
 use std::time::Duration;
+use std::{env, process};
+use tokio::sync::Mutex;
 
 use rustango::core::tenant::Org;
 use rustango::core::{Column as _, Model as _};
 use rustango::migrate::SchemaSnapshot;
-use rustango::sql::sqlx;
 use rustango::sql::MySqlPool;
+use rustango::sql::{sqlx, DatabaseName, Login};
 use rustango::sql::{Auto, ForeignKey, LoginPassword, Pool};
 use rustango::tenancy::provision::{self, ProvisionRequest};
 use rustango::tenancy::{db_server, DbServerSpec, TenantPools, TlsMode};
-use rustango::Model;
+use rustango::{sql, testkit, Model};
 
 #[path = "support/scratch_db.rs"]
 mod scratch_db;
@@ -57,7 +61,7 @@ const KEY: &str = "schema-alias-siblings-key-0123456789abcdef";
 const T: Duration = Duration::from_secs(10);
 
 /// The rule is process-wide and set once: one test at a time installs it.
-static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SERIAL: Mutex<()> = Mutex::const_new(());
 
 struct Env {
     admin_url: String,
@@ -70,7 +74,7 @@ struct Env {
 
 /// `sbl<pid><tag>`: a slug, a database name and a tenant the rule matches.
 fn name(tag: &str) -> String {
-    format!("sbl{}{tag}", std::process::id())
+    format!("sbl{}{tag}", process::id())
 }
 
 fn sibling(db: &str) -> String {
@@ -79,12 +83,12 @@ fn sibling(db: &str) -> String {
 
 /// The rule's shared sibling: `_` keeps it off the pattern.
 fn shared() -> String {
-    format!("sbl_ref{}", std::process::id())
+    format!("sbl_ref{}", process::id())
 }
 
 async fn env(test: &str) -> Option<Env> {
     // Server tenants log in as logins derived from this secret.
-    std::env::set_var(
+    env::set_var(
         "RUSTANGO_TENANT_ROLE_SECRET",
         "c2VydmVyLXRlbmFudC10cmktbG9naW4tc2VjcmV0LTAx",
     );
@@ -98,7 +102,7 @@ async fn env(test: &str) -> Option<Env> {
         [("warehouse", "{t}_dw"), ("reference", shared.as_str())],
     )
     .expect("rule");
-    rustango::testkit::reset_schema_aliases();
+    testkit::reset_schema_aliases();
     rustango::tenancy::install_schema_aliases(rule).expect("install");
     let env = Env {
         root: Pool::connect(&admin_url).await.unwrap(),
@@ -120,7 +124,7 @@ impl Env {
     }
 
     async fn exec(&self, sql: &str) {
-        rustango::sql::raw_execute_pool(sql, Vec::new(), &self.root)
+        sql::raw_execute_pool(sql, Vec::new(), &self.root)
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
@@ -164,7 +168,7 @@ impl Env {
 
     async fn run(&self, args: &[&str]) -> Result<String, String> {
         let mut buf: Vec<u8> = Vec::new();
-        let args = rustango::testkit::routed_args(args);
+        let args = testkit::routed_args(args);
         rustango::tenancy::manage::run_with_writer(
             &self.pools,
             &self.registry_url,
@@ -186,7 +190,7 @@ impl Env {
     }
 
     async fn claims(&self, slug: &str) -> Vec<String> {
-        let mut out: Vec<(String,)> = rustango::sql::raw_query_pool(
+        let mut out: Vec<(String,)> = sql::raw_query_pool(
             "SELECT physical FROM rustango_tenant_siblings WHERE org_slug = ?",
             vec![slug.to_owned().into()],
             &self.pools.registry_pool(),
@@ -198,7 +202,7 @@ impl Env {
     }
 
     async fn column_type(&self, db: &str, table: &str, column: &str) -> String {
-        let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+        let rows: Vec<(String,)> = sql::raw_query_pool(
             "SELECT CAST(DATA_TYPE AS CHAR) FROM information_schema.COLUMNS \
              WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?",
             vec![
@@ -214,7 +218,7 @@ impl Env {
     }
 
     async fn count(&self, db: &str, table: &str) -> i64 {
-        let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(
+        let rows: Vec<(i64,)> = sql::raw_query_pool(
             &format!("SELECT COUNT(*) FROM `{db}`.`{table}`"),
             Vec::new(),
             &self.root,
@@ -258,7 +262,7 @@ impl Env {
             &self.pools,
             &self.registry_url,
             self.dir(),
-            &rustango::testkit::routed(ProvisionRequest::on_server(slug, "main")),
+            &testkit::routed(ProvisionRequest::on_server(slug, "main")),
             None,
         )
         .await
@@ -268,7 +272,7 @@ impl Env {
 
     /// Whether database `db` exists on the server.
     async fn database_exists(&self, db: &str) -> bool {
-        let n: Vec<(i64,)> = rustango::sql::raw_query_pool(
+        let n: Vec<(i64,)> = sql::raw_query_pool(
             "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?",
             vec![db.to_owned().into()],
             &self.root,
@@ -280,7 +284,7 @@ impl Env {
 
     /// The hosts of the accounts named `user`.
     async fn account_hosts(&self, user: &str) -> Vec<String> {
-        let mut out: Vec<(String,)> = rustango::sql::raw_query_pool(
+        let mut out: Vec<(String,)> = sql::raw_query_pool(
             "SELECT CAST(Host AS CHAR) FROM mysql.user WHERE User = ?",
             vec![user.to_owned().into()],
             &self.root,
@@ -293,7 +297,7 @@ impl Env {
 
     /// `SHOW GRANTS` for `user`@`host`.
     async fn grants(&self, user: &str, host: &str) -> Vec<String> {
-        let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+        let rows: Vec<(String,)> = sql::raw_query_pool(
             &format!("SHOW GRANTS FOR '{user}'@'{host}'"),
             Vec::new(),
             &self.root,
@@ -322,7 +326,7 @@ impl Env {
     }
 }
 
-fn snapshot() -> serde_json::Value {
+fn snapshot() -> Value {
     serde_json::to_value(SchemaSnapshot::from_models(&[
         Owner::SCHEMA,
         Fact::SCHEMA,
@@ -331,7 +335,7 @@ fn snapshot() -> serde_json::Value {
     .unwrap()
 }
 
-fn make(dir: &Path, snap: &serde_json::Value, name: &str) {
+fn make(dir: &Path, snap: &Value, name: &str) {
     let s: SchemaSnapshot = serde_json::from_value(snap.clone()).unwrap();
     rustango::migrate::make_migrations_from(dir, &s, Some(name))
         .unwrap()
@@ -339,7 +343,7 @@ fn make(dir: &Path, snap: &serde_json::Value, name: &str) {
 }
 
 /// Each listed `table.column` as a 32-bit integer.
-fn narrow(snap: &mut serde_json::Value, columns: &[(&str, &str)]) {
+fn narrow(snap: &mut Value, columns: &[(&str, &str)]) {
     for (table, column) in columns {
         let t = snap["tables"]
             .as_array_mut()
@@ -366,13 +370,11 @@ async fn a_server_tenant_login_uses_its_sibling_only() {
     let Some(env) = env("a_server_tenant_login_uses_its_sibling_only").await else {
         return;
     };
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let slug = name("a");
     let (dw, variant) = (sibling(&slug), format!("{slug}xdw"));
-    let admin = rustango::tenancy::server_admin::ServerAdmin::connect(&env.admin_url, T)
-        .await
-        .unwrap();
-    let db = rustango::sql::DatabaseName::new(slug.clone()).unwrap();
+    let admin = ServerAdmin::connect(&env.admin_url, T).await.unwrap();
+    let db = DatabaseName::new(slug.clone()).unwrap();
     let login = tenant_login(&env, &db);
     let _ = admin.drop_tenant_database(&db, &login).await;
     env.drop_databases(&[dw.clone(), variant.clone()]).await;
@@ -393,11 +395,11 @@ async fn a_server_tenant_login_uses_its_sibling_only() {
         format!("UPDATE `{dw}`.`probe` SET n = 2"),
         format!("DELETE FROM `{dw}`.`probe` WHERE n = 3"),
     ] {
-        rustango::sql::raw_execute_pool(&sql, Vec::new(), &tenant)
+        sql::raw_execute_pool(&sql, Vec::new(), &tenant)
             .await
             .unwrap_or_else(|e| panic!("as the tenant login, {sql}: {e}"));
     }
-    let n: Vec<(i32,)> = rustango::sql::raw_query_pool(
+    let n: Vec<(i32,)> = sql::raw_query_pool(
         &format!("SELECT n FROM `{dw}`.`probe`"),
         Vec::new(),
         &tenant,
@@ -409,7 +411,7 @@ async fn a_server_tenant_login_uses_its_sibling_only() {
     env.exec(&format!("CREATE DATABASE `{variant}`")).await;
     env.exec(&format!("CREATE TABLE `{variant}`.`t` (id INT)"))
         .await;
-    let read: Result<Vec<(i64,)>, _> = rustango::sql::raw_query_pool(
+    let read: Result<Vec<(i64,)>, _> = sql::raw_query_pool(
         &format!("SELECT COUNT(*) FROM `{variant}`.`t`"),
         Vec::new(),
         &tenant,
@@ -435,7 +437,7 @@ async fn a_login_without_sibling_rights_is_refused_at_create() {
     };
     let db = name("b");
     let dw = sibling(&db);
-    let user = format!("sblb{}", std::process::id());
+    let user = format!("sblb{}", process::id());
     env.drop_databases(&[db.clone(), dw.clone()]).await;
     env.exec(&format!("DROP USER IF EXISTS `{user}`@`%`")).await;
     let escaped = dw.replace('_', "\\_");
@@ -516,7 +518,7 @@ async fn an_id_referenced_across_databases_widens_both_ways() {
         assert_eq!(env.column_type(d, t, c).await, "bigint", "{d}.{t}.{c}");
     }
     // Both FKs are back, once each, and enforced.
-    let fks: Vec<(String, String)> = rustango::sql::raw_query_pool(
+    let fks: Vec<(String, String)> = sql::raw_query_pool(
         "SELECT CAST(TABLE_SCHEMA AS CHAR), CAST(TABLE_NAME AS CHAR) \
          FROM information_schema.KEY_COLUMN_USAGE \
          WHERE TABLE_SCHEMA IN (?, ?) AND TABLE_NAME IN ('sbl_facts', 'sbl_notes') \
@@ -532,7 +534,7 @@ async fn an_id_referenced_across_databases_widens_both_ways() {
     ];
     want.sort();
     assert_eq!(fks, want);
-    let dangling = rustango::sql::raw_execute_pool(
+    let dangling = sql::raw_execute_pool(
         &format!("INSERT INTO `{dw}`.`sbl_facts` (id, owner) VALUES (1, 999)"),
         Vec::new(),
         &env.root,
@@ -564,9 +566,7 @@ async fn truncate_cascade_empties_the_siblings_child_rows() {
         env.exec(&sql).await;
     }
     let pool = env.pools.scoped_pool(&org).await.unwrap();
-    rustango::sql::truncate_cascade(Owner::SCHEMA, &pool)
-        .await
-        .unwrap();
+    sql::truncate_cascade(Owner::SCHEMA, &pool).await.unwrap();
     assert_eq!(env.count(&db, "sbl_owners").await, 0);
     assert_eq!(
         env.count(&dw, "sbl_facts").await,
@@ -582,7 +582,7 @@ async fn truncate_cascade_empties_the_siblings_child_rows() {
 /// The server admin and login of a server tenant named `slug`, with any
 /// database and login of an earlier run dropped.
 /// The derived login a `--server` tenant on `db` logs in as.
-fn tenant_login(env: &Env, db: &rustango::sql::DatabaseName) -> rustango::sql::Login {
+fn tenant_login(env: &Env, db: &DatabaseName) -> Login {
     use rustango::tenancy::logins::{LoginDeriver, LoginGeneration, LoginScope, TenantUrl};
     let url = TenantUrl::new(env.admin_url.clone()).unwrap();
     let id = rustango::sql::server::DbIdent::new(db.as_str(), rustango::sql::DialectKind::Mysql)
@@ -595,18 +595,9 @@ fn tenant_login(env: &Env, db: &rustango::sql::DatabaseName) -> rustango::sql::L
         .clone()
 }
 
-async fn fresh_server_tenant(
-    env: &Env,
-    slug: &str,
-) -> (
-    rustango::tenancy::server_admin::ServerAdmin,
-    rustango::sql::DatabaseName,
-    rustango::sql::Login,
-) {
-    let admin = rustango::tenancy::server_admin::ServerAdmin::connect(&env.admin_url, T)
-        .await
-        .unwrap();
-    let db = rustango::sql::DatabaseName::new(slug.to_owned()).unwrap();
+async fn fresh_server_tenant(env: &Env, slug: &str) -> (ServerAdmin, DatabaseName, Login) {
+    let admin = ServerAdmin::connect(&env.admin_url, T).await.unwrap();
+    let db = DatabaseName::new(slug.to_owned()).unwrap();
     let login = tenant_login(env, &db);
     let _ = admin.drop_tenant_database(&db, &login).await;
     env.drop_databases(&[sibling(slug)]).await;
@@ -622,11 +613,11 @@ async fn a_purge_leaves_no_grant_on_its_dropped_siblings() {
     let Some(env) = env("a_purge_leaves_no_grant_on_its_dropped_siblings").await else {
         return;
     };
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let slug = name("pq");
     let dw = sibling(&slug);
     let (admin, db, login) = fresh_server_tenant(&env, &slug).await;
-    let other = format!("sbl{}o", std::process::id());
+    let other = format!("sbl{}o", process::id());
     env.exec(&format!("DROP USER IF EXISTS '{other}'@'%'"))
         .await;
     env.exec(&format!("CREATE USER '{other}'@'%' IDENTIFIED BY 'pw'"))
@@ -668,7 +659,7 @@ async fn a_sibling_that_exists_already_is_refused_at_server_create() {
     let Some(env) = env("a_sibling_that_exists_already_is_refused_at_server_create").await else {
         return;
     };
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let slug = name("e");
     let dw = sibling(&slug);
     let (admin, db, login) = fresh_server_tenant(&env, &slug).await;
@@ -708,7 +699,7 @@ async fn another_hosts_account_of_the_login_gets_no_sibling_grant() {
     let Some(env) = env("another_hosts_account_of_the_login_gets_no_sibling_grant").await else {
         return;
     };
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let slug = name("f");
     let dw = sibling(&slug);
     let (admin, db, login) = fresh_server_tenant(&env, &slug).await;
@@ -748,7 +739,7 @@ async fn a_tenant_login_reads_the_shared_sibling_only() {
     let Some(env) = env("a_tenant_login_reads_the_shared_sibling_only").await else {
         return;
     };
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let slug = name("h");
     let (dw, shared) = (sibling(&slug), shared());
     let (admin, db, login) = fresh_server_tenant(&env, &slug).await;
@@ -766,7 +757,7 @@ async fn a_tenant_login_reads_the_shared_sibling_only() {
     let org = env.org(&slug).await.expect("org");
     let url = env.pools.resolved_database_url(&org).await.unwrap();
     let tenant = Pool::connect(&url).await.unwrap();
-    let n: Vec<(i64,)> = rustango::sql::raw_query_pool(
+    let n: Vec<(i64,)> = sql::raw_query_pool(
         &format!("SELECT COUNT(*) FROM `{shared}`.`codes`"),
         Vec::new(),
         &tenant,
@@ -774,7 +765,7 @@ async fn a_tenant_login_reads_the_shared_sibling_only() {
     .await
     .expect("the tenant login reads the shared sibling");
     assert_eq!(n, [(1,)]);
-    let write = rustango::sql::raw_execute_pool(
+    let write = sql::raw_execute_pool(
         &format!("INSERT INTO `{shared}`.`codes` VALUES (2)"),
         Vec::new(),
         &tenant,
@@ -798,15 +789,15 @@ async fn a_failure_after_the_siblings_are_made_drops_them_again() {
     let Some(env) = env("a_failure_after_the_siblings_are_made_drops_them_again").await else {
         return;
     };
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let slug = name("g");
     let dw = sibling(&slug);
     let (admin, db, login) = fresh_server_tenant(&env, &slug).await;
     env.add_server().await;
 
-    std::env::set_var("RUSTANGO_PROVISION_FAIL_AT", "grant");
+    env::set_var("RUSTANGO_PROVISION_FAIL_AT", "grant");
     let err = env.on_server(&slug).await.unwrap_err();
-    std::env::remove_var("RUSTANGO_PROVISION_FAIL_AT");
+    env::remove_var("RUSTANGO_PROVISION_FAIL_AT");
     assert!(err.contains(&format!("with siblings `{dw}`")), "{err}");
     assert!(!env.database_exists(&dw).await, "the made sibling stays");
     assert!(!env.database_exists(&slug).await);

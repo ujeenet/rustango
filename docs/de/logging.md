@@ -183,6 +183,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::errors` | Ein Fehlerseiten-Template, das nicht renderte, oder ein Template-Verzeichnis, das nicht lud |
 | `rustango::http` | Eine fehlgeschlagene Erneuerung des Access Tokens einer aufgerufenen API |
 | `rustango::http::errors` | Ein Framework-Fehler, im Fehlerformat der App gerendert (`debug`) |
+| `rustango::auth` | Ein Audit-Eintrag zu einer Kontoaktion, etwa einer Passwortänderung, der nicht geschrieben wurde |
 | `rustango::auth_flows` | Vom Cache abgewiesene Einmal-Auth-Links |
 | `rustango::aead` | Ein leerer vorheriger Geheimschlüssel oder ein Dev-Schlüssel, der sich nicht speichern lässt |
 | `rustango::hmac_auth` | Einrichtung der HMAC-Request-Authentifizierung |
@@ -223,9 +224,11 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::sso::landing` | SSO-Landing-Regeln: eine übersprungene Regel (nur ID und Tenant) oder eine unlesbare Regeltabelle |
 | `rustango::stamped_cache` | `StampedCache`: Der gemeinsame Cache fiel aus, oder eine Invalidierung ging verloren |
 | `rustango::static_files` | Statische Datei-Mounts |
+| `rustango::storage` | Disks aus den Einstellungen: ein S3-Disk ohne Schlüssel |
 | `rustango::template_views` | Template-basierte Views |
 | `rustango::tenancy` | Mandantenfähigkeit, allgemein |
 | `rustango::tenancy::admin` | Mandanten-Admin |
+| `rustango::tenancy::audit` | Mandanten-Änderungen, die nicht ins Audit-Log geschrieben werden konnten |
 | `rustango::tenancy::decommission` | Mandanten-Stilllegung und -Bereinigung |
 | `rustango::tenancy::first_admin` | Der erste Admin eines neuen Mandanten und sein Link |
 | `rustango::tenancy::login` | Anmeldefeld der Mandantenbenutzer und E-Mail-Prüfungen |

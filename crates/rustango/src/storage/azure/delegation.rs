@@ -4,6 +4,7 @@
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
+use std::fmt;
 
 use crate::storage::transport::xml_text;
 use crate::storage::StorageError;
@@ -12,6 +13,9 @@ use crate::storage::StorageError;
 const REFRESH_MARGIN: i64 = 300;
 /// A user delegation key may live at most 7 days; stay inside it.
 const KEY_LIFETIME: i64 = 7 * 86_400 - 3_600;
+/// The longest link a cached key must cover. A 7-day link outlives every key,
+/// so without this each one fetched a new key; now it is one an hour.
+const LONGEST_ASK: i64 = KEY_LIFETIME - 3_600;
 const TS: &str = "%Y-%m-%dT%H:%M:%SZ";
 
 /// A user delegation key: what a SAS is signed with and names.
@@ -27,8 +31,8 @@ pub(super) struct DelegationKey {
     pub expires: DateTime<Utc>,
 }
 
-impl std::fmt::Debug for DelegationKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for DelegationKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DelegationKey")
             .field("oid", &self.oid)
             .field("expiry", &self.expiry)
@@ -38,9 +42,12 @@ impl std::fmt::Debug for DelegationKey {
 }
 
 impl DelegationKey {
-    /// Whether it is good until `until` and not about to expire.
+    /// Whether it is good until `until`, or as long as [`LONGEST_ASK`], and
+    /// not about to expire.
     pub(super) fn covers(&self, until: DateTime<Utc>) -> bool {
-        self.expires >= until && self.expires - Duration::seconds(REFRESH_MARGIN) > Utc::now()
+        let now = Utc::now();
+        self.expires >= until.min(now + Duration::seconds(LONGEST_ASK))
+            && self.expires - Duration::seconds(REFRESH_MARGIN) > now
     }
 }
 

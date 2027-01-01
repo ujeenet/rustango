@@ -16,9 +16,9 @@ use axum::body::Body;
 use axum::http::header::{AUTHORIZATION, HOST};
 use axum::http::request::Parts;
 use axum::http::{Request, StatusCode};
-use axum::Router;
+use axum::{Extension, Router};
 use rustango::api::viewset::{OwnedBy, ViewSet};
-use rustango::auth::{ActingSubject, Principal, SubjectResolver, UserId};
+use rustango::auth::{permissions, ActingSubject, Principal, SubjectResolver, User, UserId};
 use rustango::core::tenant::{Org, TenantSlug};
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto, Pool};
@@ -28,7 +28,7 @@ use rustango::tenancy::{
     session::SessionSecret, ChainResolver, OrgResolver, RouterAuthExt as _, TenancyError,
     TenantPools,
 };
-use rustango::Model;
+use rustango::{testkit, Model};
 use serde_json::Value;
 use tower::ServiceExt as _;
 
@@ -50,7 +50,7 @@ impl OrgResolver for HostResolver {
             _ => return Ok(None),
         };
         let slug = host.split('.').next().unwrap_or_default().to_owned();
-        Ok(Some(rustango::testkit::org_with(|o| {
+        Ok(Some(testkit::org_with(|o| {
             o.id = Auto::Set(id);
             o.slug = slug.clone();
             o.display_name = slug;
@@ -78,7 +78,7 @@ async fn tenants(ns: &str) -> (Arc<TenantContext<sqlx::Sqlite>>, Pool, Pool) {
         let pool = Pool::connect(&template.replace("{slug}", slug))
             .await
             .expect("tenant db");
-        rustango::testkit::migrate_framework(&pool)
+        testkit::migrate_framework(&pool)
             .await
             .expect("framework tables");
         let Pool::Sqlite(sq) = &pool else {
@@ -114,7 +114,7 @@ async fn tenants(ns: &str) -> (Arc<TenantContext<sqlx::Sqlite>>, Pool, Pool) {
 }
 
 async fn grant(pool: &Pool, uid: i64, codename: &str) {
-    rustango::auth::permissions::set_user_perm(
+    permissions::set_user_perm(
         rustango::auth::permissions::Grantor::System,
         UserId::new(uid),
         codename,
@@ -155,13 +155,13 @@ async fn get_as(app: &Router, host: &str, uri: &str, user: &str) -> StatusCode {
 #[tokio::test]
 async fn a_grant_in_one_tenant_does_not_open_the_other() {
     let (ctx, alpha_db, _beta_db) = tenants("vsgrant").await;
-    let view = rustango::auth::permissions::codename_for::<rustango::auth::User>("view");
+    let view = permissions::codename_for::<User>("view");
     grant(&alpha_db, 1, &view).await;
-    let app = ViewSet::for_model(rustango::auth::User::SCHEMA, &["id", "username"])
-        .permissions_for_model::<rustango::auth::User>()
+    let app = ViewSet::for_model(User::SCHEMA, &["id", "username"])
+        .permissions_for_model::<User>()
         .tenant_router("/users")
         .require_auth(backends())
-        .layer(axum::Extension(ctx));
+        .layer(Extension(ctx));
     assert_eq!(
         get_as(&app, "alpha.localhost", "/users", "ann").await,
         StatusCode::OK
@@ -224,7 +224,7 @@ fn memos(v: &Value) -> Vec<String> {
 async fn an_acting_subject_counts_only_on_its_principals_tenant() {
     let (ctx, alpha_db, beta_db) = tenants("subject").await;
     for (pool, memo) in [(&alpha_db, "alpha-7"), (&beta_db, "beta-7")] {
-        rustango::testkit::create_tables_for::<Invoice>(pool)
+        testkit::create_tables_for::<Invoice>(pool)
             .await
             .expect("invoice table");
         let mut row = Invoice {
@@ -239,7 +239,7 @@ async fn an_acting_subject_counts_only_on_its_principals_tenant() {
         .filter_backend(OwnedBy::subject("customer", "customer_id"))
         .tenant_router("/invoices")
         .resolve_subject(Customer7)
-        .layer(axum::Extension(ctx));
+        .layer(Extension(ctx));
     let user = || Principal::user(UserId::new(1));
 
     let (s, v) = invoices(&app, "beta.localhost", user().tenant(beta())).await;
@@ -270,7 +270,7 @@ async fn media_perms_read_the_routed_tenants_grants() {
     let manager = MediaManager::new(alpha_db.clone(), registry);
     let app = media_router_with(manager, MediaPerms::new(alpha_db.clone()))
         .require_auth(backends())
-        .layer(axum::Extension(ctx));
+        .layer(Extension(ctx));
     let refused = |s: StatusCode| s == StatusCode::FORBIDDEN || s == StatusCode::UNAUTHORIZED;
     assert!(!refused(
         get_as(&app, "alpha.localhost", "/media/1", "ann").await

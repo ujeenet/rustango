@@ -6,6 +6,7 @@
     any(feature = "postgres", feature = "mysql", feature = "sqlite")
 ))]
 
+use axum::Router;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,8 +29,8 @@ async fn fresh(pool: &Pool, table: &str) -> DatabaseCache {
     cache
 }
 
-fn app(store: SessionStore) -> axum::Router {
-    axum::Router::new()
+fn app(store: SessionStore) -> Router {
+    Router::new()
         .route(
             "/me",
             get(|s: CurrentSession| async move {
@@ -40,7 +41,7 @@ fn app(store: SessionStore) -> axum::Router {
 }
 
 /// The user the request saw and the statements it ran.
-async fn me(app: &axum::Router, sid: &str) -> (String, usize) {
+async fn me(app: &Router, sid: &str) -> (String, usize) {
     QueryCounter::scope(async {
         let req = Request::get("/me")
             .header("cookie", format!("rustango_sid={sid}"))

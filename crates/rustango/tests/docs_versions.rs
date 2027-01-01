@@ -35,6 +35,7 @@
 //! which is what keeps them out.
 
 use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The version this build ships as — the string `manage version` prints.
@@ -51,7 +52,7 @@ fn repo_root() -> PathBuf {
 /// Pages the docs site publishes, per `docs/index.toml` — the same set
 /// `docs_links` checks.
 fn published_pages(root: &Path) -> HashSet<String> {
-    let toml = std::fs::read_to_string(root.join("docs/index.toml")).expect("read docs/index.toml");
+    let toml = fs::read_to_string(root.join("docs/index.toml")).expect("read docs/index.toml");
     let mut out = HashSet::new();
     let mut rest = toml.as_str();
     while let Some(i) = rest.find('"') {
@@ -248,7 +249,7 @@ fn published_docs_show_the_version_that_is_shipping() {
     pages.sort();
 
     for rel in &pages {
-        let Ok(text) = std::fs::read_to_string(root.join(rel)) else {
+        let Ok(text) = fs::read_to_string(root.join(rel)) else {
             continue;
         };
         checked += 1;
@@ -285,7 +286,7 @@ fn published_docs_show_the_version_that_is_shipping() {
 #[test]
 fn the_docs_manifest_publishes_under_the_shipping_version() {
     let root = repo_root();
-    let toml = std::fs::read_to_string(root.join("docs/index.toml")).expect("read docs/index.toml");
+    let toml = fs::read_to_string(root.join("docs/index.toml")).expect("read docs/index.toml");
 
     let declared = toml
         .lines()
@@ -554,7 +555,7 @@ fn every_install_pin_names_the_shipping_series() {
     let mut problems = Vec::new();
     let mut checked = 0usize;
     for rel in &pages {
-        let Ok(text) = std::fs::read_to_string(root.join(rel)) else {
+        let Ok(text) = fs::read_to_string(root.join(rel)) else {
             continue;
         };
         for (lineno, found) in install_pins(&text) {

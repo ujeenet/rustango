@@ -18,8 +18,11 @@
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 
 use rustango::core::tenant::Org;
+use rustango::migrate::sqlite_datetime;
 use rustango::sql::sqlx::{self, Row};
+use rustango::sql::Pool;
 use rustango::tenancy::TenantPools;
+use std::fs::File;
 
 fn pools(template: &str) -> TenantPools<sqlx::Sqlite> {
     TenantPools::new(
@@ -103,7 +106,7 @@ async fn migrate_normalises_every_tenant_database_on_disk() {
     let pools = pools(&template);
     // Provisioned: a tenant pool never creates its file.
     for slug in ["acme", "beta"] {
-        std::fs::File::create(dir.path().join(format!("{slug}.db"))).expect("tenant file");
+        File::create(dir.path().join(format!("{slug}.db"))).expect("tenant file");
     }
 
     let acme = sqlite_org("acme");
@@ -128,8 +131,8 @@ async fn migrate_normalises_every_tenant_database_on_disk() {
     // database.
     for org in [&acme, &beta] {
         let pool = pools.scoped_pool(org).await.expect("acquire");
-        let p: rustango::sql::Pool = pool.as_sqlite().unwrap().clone().into();
-        let fixed = rustango::migrate::sqlite_datetime::normalise_sqlite_datetimes(&p)
+        let p: Pool = pool.as_sqlite().unwrap().clone().into();
+        let fixed = sqlite_datetime::normalise_sqlite_datetimes(&p)
             .await
             .expect("sweep");
         assert!(
@@ -178,7 +181,7 @@ async fn the_two_tenants_are_separate_files() {
     let pools = pools(&template);
     // Provisioned: a tenant pool never creates its file.
     for slug in ["acme", "beta"] {
-        std::fs::File::create(dir.path().join(format!("{slug}.db"))).expect("tenant file");
+        File::create(dir.path().join(format!("{slug}.db"))).expect("tenant file");
     }
 
     let acme = sqlite_org("acme");
@@ -188,8 +191,8 @@ async fn the_two_tenants_are_separate_files() {
 
     // Sweep only one.
     let pool = pools.scoped_pool(&acme).await.expect("acquire");
-    let p: rustango::sql::Pool = pool.as_sqlite().unwrap().clone().into();
-    rustango::migrate::sqlite_datetime::normalise_sqlite_datetimes(&p)
+    let p: Pool = pool.as_sqlite().unwrap().clone().into();
+    sqlite_datetime::normalise_sqlite_datetimes(&p)
         .await
         .expect("sweep");
 

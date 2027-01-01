@@ -10,16 +10,17 @@
 
 #![cfg(all(feature = "postgres", feature = "admin"))]
 
+use rustango::http::url_codec;
 use std::collections::HashMap;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
 use rustango::admin::inlines::InlineKind;
 use rustango::orm::contenttypes;
-use rustango::register_admin_inline_generic;
-use rustango::sql::sqlx;
 use rustango::sql::Auto;
+use rustango::sql::{sqlx, PgPool, Pool};
 use rustango::Model;
+use rustango::{admin, register_admin_inline_generic};
 use tower::ServiceExt;
 
 use tokio::sync::Mutex;
@@ -30,10 +31,10 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
@@ -79,8 +80,8 @@ register_admin_inline_generic!(
     extra = 2,
 );
 
-async fn fresh(pool: &rustango::sql::PgPool) {
-    let p = rustango::sql::Pool::from(pool.clone());
+async fn fresh(pool: &PgPool) {
+    let p = Pool::from(pool.clone());
     contenttypes::ensure_seeded(&p).await.unwrap();
     for t in ["gige_tag", "gige_post"] {
         rustango::testkit::sql::query(&format!(r#"DROP TABLE IF EXISTS "{t}" CASCADE"#))
@@ -116,9 +117,9 @@ fn urlencode(form: &HashMap<&str, &str>) -> String {
         if i > 0 {
             out.push('&');
         }
-        out.push_str(&rustango::http::url_codec::url_encode(k));
+        out.push_str(&url_codec::url_encode(k));
         out.push('=');
-        out.push_str(&rustango::http::url_codec::url_encode(v));
+        out.push_str(&url_codec::url_encode(v));
     }
     out
 }
@@ -131,7 +132,7 @@ async fn edit_page_round_trips_generic_inline_update_delete_insert() {
         return;
     };
     fresh(&pool).await;
-    let p = rustango::sql::Pool::from(pool.clone());
+    let p = Pool::from(pool.clone());
 
     // Seed one Post + two attached tags.
     let mut post = Post {
@@ -168,7 +169,7 @@ async fn edit_page_round_trips_generic_inline_update_delete_insert() {
     let drop_id = *tag_drop.id.get().unwrap();
 
     // GET edit form — assert the generic-inline FormSet renders.
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let req = Request::builder()
         .uri(format!("/gige_post/{post_pk}/edit"))
         .body(Body::empty())
@@ -295,7 +296,7 @@ async fn generic_inline_update_cannot_reparent_via_form_payload() {
         return;
     };
     fresh(&pool).await;
-    let p = rustango::sql::Pool::from(pool.clone());
+    let p = Pool::from(pool.clone());
 
     let mut post_a = Post {
         id: Auto::Unset,
@@ -337,7 +338,7 @@ async fn generic_inline_update_cannot_reparent_via_form_payload() {
     // Malicious — try to flip object_pk to Post B's pk.
     form.insert("gige_tag-0-object_pk", post_b_pk_s.as_str());
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let payload = urlencode(&form);
     let req = Request::builder()
         .method(Method::POST)
@@ -377,7 +378,7 @@ async fn generic_inline_cannot_touch_another_parents_row() {
         return;
     };
     fresh(&pool).await;
-    let p = rustango::sql::Pool::from(pool.clone());
+    let p = Pool::from(pool.clone());
 
     let mut post_a = Post {
         id: Auto::Unset,
@@ -420,10 +421,7 @@ async fn generic_inline_cannot_touch_another_parents_row() {
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(urlencode(&form)))
             .unwrap();
-        let res = rustango::admin::router(pool.clone())
-            .oneshot(req)
-            .await
-            .unwrap();
+        let res = admin::router(pool.clone()).oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::NOT_FOUND, "delete={delete}");
     }
 
@@ -490,7 +488,7 @@ async fn generic_inline_past_the_cap_saves_and_links_the_rest() {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
-    let p = rustango::sql::Pool::from(pool.clone());
+    let p = Pool::from(pool.clone());
     contenttypes::ensure_seeded(&p).await.unwrap();
     for sql in [
         r#"DROP TABLE IF EXISTS "gigc_note", "gigc_post" CASCADE"#,

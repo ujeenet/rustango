@@ -23,7 +23,7 @@ use rustango::orm::signals::auth::{
 /// Cargo's default parallel harness runs these tests on shared global
 /// signal state. Take a suite-wide mutex at entry so two tests don't
 /// race on `clear_all` between each other's setup and assert.
-fn suite_lock() -> &'static tokio::sync::Mutex<()> {
+fn suite_lock() -> &'static Mutex<()> {
     use std::sync::OnceLock;
     static M: OnceLock<Mutex<()>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(()))

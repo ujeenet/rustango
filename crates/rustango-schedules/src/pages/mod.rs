@@ -15,7 +15,7 @@ use chrono::Utc;
 use rustango::admin::{AdminCrumb, AdminHtml, AdminPage, AdminViewCtx};
 use rustango::core::{Column as _, Model as _};
 use rustango::jobs::DatabaseJobQueue;
-use rustango::sql::Pool;
+use rustango::sql::{Pool, RetryError as _};
 use serde_json::{json, Value};
 
 use crate::{Error, Home, ScheduleRow, Schedules};
@@ -311,10 +311,15 @@ fn explain(e: &Error, quote: bool) -> (StatusCode, String) {
         Error::Taken(_) | Error::AlreadyStarted | Error::Seeded | Error::NotSeeded => {
             StatusCode::CONFLICT
         }
+        e if e.__is_try_later() => StatusCode::SERVICE_UNAVAILABLE,
         Error::Store(_) | Error::Setup(_) | Error::NoDatabase => StatusCode::INTERNAL_SERVER_ERROR,
         _ => StatusCode::UNPROCESSABLE_ENTITY,
     };
     let text = match e {
+        Error::Store(e) if status == StatusCode::SERVICE_UNAVAILABLE => {
+            tracing::error!(target: "rustango::schedules", error = %e, "schedule page");
+            "The database is busy or away. Try again in a moment.".to_owned()
+        }
         Error::Store(e) => {
             tracing::error!(target: "rustango::schedules", error = %e, "schedule page");
             "The database refused this; nothing was changed. The log has the reason. On a new \
@@ -535,6 +540,7 @@ async fn delete(mut page: Page) -> Answer {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
+    use rustango::sql::{sqlx, ExecError};
 
     /// An admin gets the schedules of its own database, or none.
     #[tokio::test]
@@ -556,5 +562,17 @@ mod tests {
             assert_eq!(home.pool().scope_key(), lazy(name).scope_key());
         }
         assert!(slot.on(&lazy("three")).is_none());
+    }
+
+    /// Busy or away is a 503: the same page works a moment later.
+    #[test]
+    fn a_database_that_is_away_is_a_503() {
+        let status = |e| explain(&Error::Store(ExecError::Driver(e)), false).0;
+        let away = status(sqlx::Error::PoolClosed);
+        assert_eq!(away, StatusCode::SERVICE_UNAVAILABLE);
+        let busy = status(sqlx::Error::PoolTimedOut);
+        assert_eq!(busy, StatusCode::SERVICE_UNAVAILABLE);
+        let other = status(sqlx::Error::RowNotFound);
+        assert_eq!(other, StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

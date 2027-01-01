@@ -4,12 +4,19 @@
 use super::domain::PolicyError;
 use super::models::{SsoSharedOverride, SsoTenantPolicy};
 use super::{
-    Lifecycle, PasswordLogin, RoleNames, SignInColumns, SignInPolicy, SignupApproval, SignupMode,
+    Lifecycle, LoginPages, PasswordLogin, RoleNames, SignInColumns, SignInPolicy, SignupApproval,
+    SignupMode,
 };
+#[cfg(feature = "admin")]
+use crate::admin::derived_fields::{AdminDerivedField, DeriveContext, DeriveFuture};
 use crate::auth::sso::link::ProviderKey;
+use crate::auth::sso::provider;
 use crate::core::Model as _;
+use crate::core::SqlValue;
+use crate::migrate;
 use crate::query::QuerySet;
 use crate::sql::{FetcherPool as _, Pool};
+use serde_json::json;
 
 /// Sign-ups per hour when the tenant sets no limit.
 pub const DEFAULT_SIGNUPS_PER_HOUR: u32 = 100;
@@ -20,15 +27,13 @@ pub(crate) const SETTINGS_ROW: &str = "default";
 /// Admin hook: the settings row is named exactly [`SETTINGS_ROW`]; any other
 /// spelling would be ignored on some backends.
 #[cfg(feature = "admin")]
-pub(crate) fn admin_settings_name<'a>(
-    ctx: crate::admin::derived_fields::DeriveContext<'a>,
-) -> crate::admin::derived_fields::DeriveFuture<'a> {
-    let crate::admin::derived_fields::DeriveContext { values, .. } = ctx;
+pub(crate) fn admin_settings_name<'a>(ctx: DeriveContext<'a>) -> DeriveFuture<'a> {
+    let DeriveContext { values, .. } = ctx;
     let mut out = Ok(());
     for (col, v) in values.iter_mut() {
         if *col == "name" {
             match v {
-                crate::core::SqlValue::String(s) if s.trim().eq_ignore_ascii_case(SETTINGS_ROW) => {
+                SqlValue::String(s) if s.trim().eq_ignore_ascii_case(SETTINGS_ROW) => {
                     *s = SETTINGS_ROW.to_owned();
                 }
                 _ => out = Err(format!("name: must be `{SETTINGS_ROW}`")),
@@ -40,7 +45,7 @@ pub(crate) fn admin_settings_name<'a>(
 
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField::new(
+    AdminDerivedField::new(
         "rustango_sso_tenant_policy",
         admin_settings_name,
     )
@@ -67,7 +72,7 @@ pub struct SharedOverride {
     /// Email linking never links a role holder here.
     pub email_link_staff_off: bool,
     /// The sign-in pages the shared provider is offered on here.
-    pub pages: super::LoginPages,
+    pub pages: LoginPages,
 }
 
 impl SharedOverride {
@@ -77,7 +82,7 @@ impl SharedOverride {
     /// The first value that does not parse, naming its column.
     pub fn parse(row: &SsoSharedOverride) -> Result<Self, PolicyError> {
         let claims = match &row.required_claims {
-            serde_json::Value::Null => serde_json::json!({}),
+            serde_json::Value::Null => json!({}),
             v => v.clone(),
         };
         let sign_in = SignInPolicy::parse(&SignInColumns {
@@ -112,7 +117,7 @@ impl SharedOverride {
             // Only `false` counts: an override never turns linking on.
             email_link_off: row.allow_email_link == Some(false),
             email_link_staff_off: row.allow_email_link_staff == Some(false),
-            pages: super::LoginPages::parse_opt(row.pages.as_deref()).map_err(named("pages"))?,
+            pages: LoginPages::parse_opt(row.pages.as_deref()).map_err(named("pages"))?,
         })
     }
 
@@ -162,7 +167,7 @@ impl SharedOverride {
         {
             Ok(rows) => rows,
             Err(e) => {
-                return match crate::migrate::try_table_exists_here(pool, table).await {
+                return match migrate::try_table_exists_here(pool, table).await {
                     Ok(false) => Ok(None),
                     _ => Err(e),
                 }
@@ -232,15 +237,14 @@ async fn fetch_overrides(
         .fetch(pool)
         .await
         .map_err(|e| PolicyError(format!("{table}: {e}")))?;
-    let opt_int =
-        |r: &std::collections::HashMap<String, crate::core::SqlValue>, c: &str| match r.get(c) {
-            None | Some(crate::core::SqlValue::Null) => None,
-            v => Some(int(v)),
-        };
+    let opt_int = |r: &std::collections::HashMap<String, SqlValue>, c: &str| match r.get(c) {
+        None | Some(SqlValue::Null) => None,
+        v => Some(int(v)),
+    };
     let mut out = Vec::with_capacity(rows.len());
     for r in &rows {
         let claims = match r.get("required_claims") {
-            None | Some(crate::core::SqlValue::Null) => serde_json::json!({}),
+            None | Some(SqlValue::Null) => json!({}),
             // A claim rule that does not read refuses: never dropped.
             _ => json_of(r, "required_claims")?,
         };
@@ -273,22 +277,16 @@ async fn with_later_columns(
     mut row: SsoSharedOverride,
 ) -> Result<SsoSharedOverride, PolicyError> {
     let id = row.id.require()?;
-    if let Some(r) =
-        crate::auth::sso::provider::read_columns::<SsoSharedOverride>(pool, id, LATER_COLUMNS)
-            .await?
-    {
-        row.pages = crate::auth::sso::provider::text(r.get("pages"));
+    if let Some(r) = provider::read_columns::<SsoSharedOverride>(pool, id, LATER_COLUMNS).await? {
+        row.pages = provider::text(r.get("pages"));
     }
     Ok(row)
 }
 
 /// Admin hook: an override whose slug changes binds again on its next use.
 #[cfg(feature = "admin")]
-pub(crate) fn admin_rebind<'a>(
-    ctx: crate::admin::derived_fields::DeriveContext<'a>,
-) -> crate::admin::derived_fields::DeriveFuture<'a> {
-    let crate::admin::derived_fields::DeriveContext { values, before, .. } = ctx;
-    use crate::core::SqlValue;
+pub(crate) fn admin_rebind<'a>(ctx: DeriveContext<'a>) -> DeriveFuture<'a> {
+    let DeriveContext { values, before, .. } = ctx;
     let was = before.and_then(|b| b.get("shared_slug")?.as_str().map(str::to_owned));
     let slug = values.iter_mut().find(|(c, _)| *c == "shared_slug");
     let changed = match slug {
@@ -308,7 +306,7 @@ pub(crate) fn admin_rebind<'a>(
 
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField::new(
+    AdminDerivedField::new(
         "rustango_sso_shared_overrides",
         admin_rebind,
     )
@@ -384,7 +382,7 @@ impl TenantSettings {
                 .iter()
                 .find(|r| r.name == SETTINGS_ROW)
                 .map_or_else(|| Ok(Self::default()), Self::parse),
-            Err(e) => match crate::migrate::try_table_exists_here(pool, table).await {
+            Err(e) => match migrate::try_table_exists_here(pool, table).await {
                 Ok(false) => Ok(Self::default()),
                 _ => Err(PolicyError(format!("{table}: {e}"))),
             },
@@ -436,6 +434,8 @@ impl TenantSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "admin")]
+    use crate::admin::derived_fields::DeriveContext;
 
     fn settings(password_login: PasswordLogin, sso_only: bool) -> TenantSettings {
         TenantSettings {
@@ -473,20 +473,14 @@ mod tests {
     async fn the_admin_names_the_settings_row_default() {
         use crate::core::SqlValue as V;
         let mut ok = vec![("name", V::String(" Default ".into()))];
-        admin_settings_name(crate::admin::derived_fields::DeriveContext::new(
-            &mut ok, None,
-        ))
-        .await
-        .unwrap();
+        admin_settings_name(DeriveContext::new(&mut ok, None))
+            .await
+            .unwrap();
         assert_eq!(ok[0].1, V::String("default".into()));
         let mut bad = vec![("name", V::String("main".into()))];
-        assert!(
-            admin_settings_name(crate::admin::derived_fields::DeriveContext::new(
-                &mut bad, None
-            ))
+        assert!(admin_settings_name(DeriveContext::new(&mut bad, None))
             .await
-            .is_err()
-        );
+            .is_err());
     }
 
     #[test]

@@ -19,26 +19,29 @@ use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::{raw_execute_pool, raw_query_pool, Pool};
 use rustango::tenancy::{NoTenant, SchemaAliasRule, TenantDb, TenantPools};
+use rustango::testkit;
+use std::process;
+use tokio::sync::Mutex;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 #[path = "support/scratch_db.rs"]
 mod scratch_db;
 
 /// The rule is process-wide: one test at a time installs it.
-static RULE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static RULE_LOCK: Mutex<()> = Mutex::const_new(());
 
 /// Removes the rule when the test ends, even on a panic.
 struct Installed(#[allow(dead_code)] tokio::sync::MutexGuard<'static, ()>);
 
 impl Drop for Installed {
     fn drop(&mut self) {
-        rustango::testkit::reset_schema_aliases();
+        testkit::reset_schema_aliases();
     }
 }
 
 /// `pur<pid><t>`: a slug, and the own name the rule matches.
 fn own(t: char) -> String {
-    format!("pur{}{t}", std::process::id())
+    format!("pur{}{t}", process::id())
 }
 
 fn dw(t: char) -> String {
@@ -47,7 +50,7 @@ fn dw(t: char) -> String {
 
 /// The shared sibling every tenant reads.
 fn shared() -> String {
-    format!("pur{}ref", std::process::id())
+    format!("pur{}ref", process::id())
 }
 
 /// Per tenant `warehouse` = `<own>_dw`; `lookup` is the shared name.
@@ -68,7 +71,7 @@ fn put_rule(pattern: &str, shared: &str) {
         ],
     )
     .expect("rule");
-    rustango::testkit::reset_schema_aliases();
+    testkit::reset_schema_aliases();
     rustango::tenancy::install_schema_aliases(rule).expect("install");
 }
 
@@ -76,7 +79,7 @@ fn put_rule(pattern: &str, shared: &str) {
 fn put_wide_rule() {
     put_rule(
         r"^(?P<t>pur[0-9]+[a-z_]*)$",
-        &format!("pur_{}ref", std::process::id()),
+        &format!("pur_{}ref", process::id()),
     );
 }
 
@@ -91,7 +94,7 @@ async fn manage<DB: TenantDb>(
         pools,
         url,
         migrations.path(),
-        rustango::testkit::routed_args(args),
+        testkit::routed_args(args),
         &mut buf,
     )
     .await
@@ -205,7 +208,7 @@ async fn pg_registry(
     Pool,
     TenantPools<rustango::sql::sqlx::Postgres>,
 ) {
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(admin, "rustango_pur").await;
     let raw = rustango::sql::PgPool::connect(db.url()).await.unwrap();
     let cfg = rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(roles);
@@ -653,7 +656,7 @@ async fn my_registry(
     Pool,
     TenantPools<rustango::sql::sqlx::MySql>,
 ) {
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(admin, "rustango_pur").await;
     let raw = rustango::sql::MySqlPool::connect(db.url()).await.unwrap();
     let pools = TenantPools::new(raw.clone());

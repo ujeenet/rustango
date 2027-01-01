@@ -83,8 +83,8 @@ resolvers in order, and the first match wins:
 2. **Extra hosts.** A hostname bound to the tenant in
    `rustango_org_hosts`. It never beats another tenant's own host.
 3. **Path prefix, on the apex only.** `app.com/acme/...` matches the tenant
-   whose `path_prefix` is `/acme`. On any other host the path picks no
-   tenant.
+   whose `path_prefix` is `/acme`, in the same letter case. On any other
+   host the path picks no tenant.
 4. **Header (opt-in).** `Builder::header_resolver` adds an `X-Org` style
    header after the others. Pair it with `HeaderResolver::allow_only`: the
    client chooses the header value. On the prod tier the server refuses to
@@ -352,7 +352,8 @@ can change its tables; all three refuse a tenant in maintenance. The DDL pool is
 a small new one on each call, so take it for a table change and then
 `close().await` it: requests keep their own pool. A database
 tenant with no `database_url` opens `TenantPools::url_template`'s URL, `{slug}`
-replaced by its slug. `TenantPools::<DB>::with_registry(pool)` takes a registry on
+replaced by its slug. A template without `{slug}` is refused, since every tenant
+would open one database. `TenantPools::<DB>::with_registry(pool)` takes a registry on
 another backend than the tenants, such as SQLite tenants listed in Postgres.
 A tenant pool opens a SQLite file and never creates one, even with `mode=rwc`
 in the URL or template: provisioning and the tenant's migrations create it. A

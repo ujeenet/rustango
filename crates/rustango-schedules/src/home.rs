@@ -1,5 +1,7 @@
 //! The database a set of schedules lives in, with the queue its jobs go to.
 
+#[cfg(feature = "tenancy")]
+use rustango::jobs::{TenantQueue, TenantReady};
 use std::sync::Arc;
 
 use rustango::jobs::{DatabaseJobQueue, Dispatch, Enqueued, Job, JobCtx, JobError, JobSink};
@@ -23,9 +25,9 @@ enum Queue {
     Database(Arc<DatabaseJobQueue>),
     Run(JobCtx),
     #[cfg(feature = "tenancy")]
-    Tenant(Arc<rustango::jobs::TenantQueue>),
+    Tenant(Arc<TenantQueue>),
     #[cfg(feature = "tenancy")]
-    Ready(rustango::jobs::TenantReady),
+    Ready(TenantReady),
 }
 
 impl Home {
@@ -47,7 +49,7 @@ impl Home {
 
     /// The tenant a ready hook runs for.
     #[cfg(feature = "tenancy")]
-    pub(crate) fn of_ready(ready: &rustango::jobs::TenantReady) -> Self {
+    pub(crate) fn of_ready(ready: &TenantReady) -> Self {
         Self {
             pool: ready.pool().clone(),
             tenant_id: Some(ready.tenant().slug().org_id),
@@ -72,7 +74,7 @@ impl Home {
     /// Where `queue` puts its jobs, kept after the app gave `queue` away or
     /// wrapped it in a type of its own. It takes every job, as a server that
     /// only serves does, and the workers find one at their next poll.
-    pub(crate) async fn beside(queue: &DatabaseJobQueue) -> Result<Self, crate::Error> {
+    pub(crate) async fn beside(queue: &DatabaseJobQueue) -> Result<Self, Error> {
         let mut own =
             DatabaseJobQueue::with_workers(queue.pool().clone(), 0).allow_unregistered_dispatch();
         if let Some(name) = crate::clock::queue_name(queue).await? {
@@ -93,8 +95,8 @@ impl From<Arc<DatabaseJobQueue>> for Home {
 }
 
 #[cfg(feature = "tenancy")]
-impl From<rustango::jobs::TenantQueue> for Home {
-    fn from(queue: rustango::jobs::TenantQueue) -> Self {
+impl From<TenantQueue> for Home {
+    fn from(queue: TenantQueue) -> Self {
         Self {
             pool: queue.pool().clone(),
             tenant_id: queue.tenant().map(|t| t.org_id),

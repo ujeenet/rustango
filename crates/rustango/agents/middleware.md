@@ -45,6 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - Also: `.request_timeout(..)`, `.body_limit(..)`, `.maintenance(..)`, `.idempotency(..)`, `.compression(..)`, `.etag(..)`, `.allowed_hosts(..)`, `.ip_filter(..)`, `.csp_nonce(..)`.
 - Limits by user, key or tenant: `RateLimitLayer::per_user(..)`, `KeyBy::custom(..)`. Several servers: `CacheRateLimitLayer`.
+- Compression: `[server] compression_level = 4` (1–9), or `CompressionLayer::new()` in code. Level 1 uses less CPU but sends bigger answers. Send `Cache-Control: no-transform` on pages that mix a secret, such as a CSRF token, with a visitor's text.
 - Files: `StaticFiles::new("static")` with `static_router`; `AssetManifest` adds hashed names; `embed_static!` puts them in the binary.
 - `Cli::with_csrf()`, `Cli::with_static("/static", "static")`.
 - Your own: `axum::middleware::from_fn(..)`.

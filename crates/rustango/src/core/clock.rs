@@ -5,10 +5,17 @@
 //! "expired"; signers pick their fallback explicitly with
 //! [`unix_now_or`](crate::core::clock::unix_now_or).
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Earliest believable time, 2024-01-01: anything earlier is an unset clock.
 pub const CLOCK_FLOOR: u64 = 1_704_067_200;
+
+/// `d` in whole seconds, rounded up: a limit or a wait never gets shorter.
+pub(crate) fn ceil_secs(d: Duration) -> u64 {
+    d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0))
+}
 
 /// The system clock reads before [`CLOCK_FLOOR`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -22,7 +29,7 @@ pub struct ClockError;
 /// [`ClockError`] when the clock reads before [`CLOCK_FLOOR`].
 pub fn unix_now() -> Result<u64, ClockError> {
     #[cfg(test)]
-    if BROKEN.with(std::cell::Cell::get) {
+    if BROKEN.with(Cell::get) {
         return Err(ClockError);
     }
     checked(SystemTime::now().duration_since(UNIX_EPOCH))
@@ -50,6 +57,13 @@ pub fn unix_now_for_expiry() -> i64 {
     unix_now_i64().unwrap_or(i64::MAX)
 }
 
+/// Whether unix second `at` is at most `max_age` from now, either way: a
+/// signed message's replay window. Nothing is on a broken clock.
+#[cfg(any(feature = "webhook", feature = "hmac-auth"))]
+pub(crate) fn within_age(at: i64, max_age: Duration) -> bool {
+    unix_now_i64().is_ok_and(|now| now.abs_diff(at) <= max_age.as_secs())
+}
+
 fn checked<E>(elapsed: Result<Duration, E>) -> Result<u64, ClockError> {
     elapsed
         .ok()
@@ -60,7 +74,7 @@ fn checked<E>(elapsed: Result<Duration, E>) -> Result<u64, ClockError> {
 
 #[cfg(test)]
 thread_local! {
-    static BROKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BROKEN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Run `f` with this thread's clock broken.
@@ -90,6 +104,18 @@ mod tests {
             Ok(CLOCK_FLOOR)
         );
         assert!(unix_now().is_ok());
+    }
+
+    #[cfg(any(feature = "webhook", feature = "hmac-auth"))]
+    #[test]
+    fn a_replay_window_is_closed_on_both_sides() {
+        let minute = Duration::from_secs(60);
+        let now = unix_now_i64().unwrap();
+        assert!(within_age(now - 30, minute) && within_age(now + 30, minute));
+        for at in [now - 90, now + 90, i64::MIN, i64::MAX] {
+            assert!(!within_age(at, minute), "{at}");
+        }
+        assert!(!with_broken_clock(|| within_age(now, Duration::MAX)));
     }
 
     #[test]

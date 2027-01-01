@@ -22,7 +22,8 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use rustango::prelude::*;
-use rustango::sql::{Auto, Pool};
+use rustango::sql::{Auto, ExecError, Pool, SqlError};
+use rustango::testkit::matrix;
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -176,10 +177,7 @@ async fn empty_update_cols_is_refused(pool: &Pool) {
         .await
         .expect_err("empty update_cols");
     assert!(
-        matches!(
-            err,
-            rustango::sql::ExecError::Sql(rustango::sql::SqlError::EmptyUpdateSet)
-        ),
+        matches!(err, ExecError::Sql(SqlError::EmptyUpdateSet)),
         "{err:?}"
     );
     assert_eq!(count(pool).await, 0);
@@ -209,7 +207,7 @@ async fn doc_title(pool: &Pool, slug: &str) -> String {
 /// A caller-set `default_uuid_v7` pk can clash, so a slug upsert must
 /// not update the row that owns that pk.
 async fn caller_set_uuid_pk_never_updates_another_row(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Doc>(pool).await;
+    matrix::fresh_table::<Doc>(pool).await;
     let doc = |id: Auto<uuid::Uuid>, slug: &str, title: &str| Doc {
         id,
         slug: slug.into(),
@@ -270,7 +268,7 @@ async fn tallies(pool: &Pool) -> Vec<(i64, String, i64)> {
 
 /// Two stored rows; returns their ids.
 async fn seed_tallies(pool: &Pool) -> Vec<i64> {
-    rustango::testkit::matrix::fresh_table::<Tally>(pool).await;
+    matrix::fresh_table::<Tally>(pool).await;
     let mut ids = Vec::new();
     for (label, n) in [("a", 1), ("b", 2)] {
         let mut t = tally(Auto::Unset, label, n);
@@ -310,7 +308,6 @@ async fn set_ids_insert_or_ignore_skips_existing(pool: &Pool) {
 }
 
 async fn mixed_set_and_unset_ids_are_refused(pool: &Pool) {
-    use rustango::sql::{ExecError, SqlError};
     let ids = seed_tallies(pool).await;
     let rows = [
         tally(Auto::Set(ids[0]), "a2", 10),

@@ -6,10 +6,10 @@
 //!
 //! Scope: insert + fetch + filter-by-slug round-trip.
 
-use rustango::core::tenant::{Org, StorageMode};
+use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::core::Column as _;
-use rustango::migrate;
-use rustango::sql::Auto;
+use rustango::sql::{Auto, PgPool};
+use rustango::{migrate, testkit};
 
 use tokio::sync::Mutex;
 
@@ -24,10 +24,10 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .expect("connect to DATABASE_URL"),
     )
@@ -43,12 +43,12 @@ async fn org_round_trip_insert_and_fetch() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
 
-    let mut acme = rustango::testkit::org_with(|o| {
+    let mut acme = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = "acme".into();
         o.display_name = "ACME Corp".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("acme".into());
         o.host_pattern = Some("acme.app.test".into());
@@ -79,12 +79,12 @@ async fn org_filter_by_slug_returns_single_match() {
     migrate::apply_all(&pool.clone().into()).await.unwrap();
 
     for slug in ["acme", "globex", "initech"] {
-        let mut org = rustango::testkit::org_with(|o| {
+        let mut org = testkit::org_with(|o| {
             o.id = Auto::default();
             o.slug = slug.into();
             o.display_name = slug.to_uppercase();
             o.storage_mode = StorageMode::Database;
-            o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+            o.backend_kind = BackendKind::Postgres;
             o.database_url = Some(format!("env://TENANT_{}_DB_URL", slug.to_uppercase()));
             o.schema_name = None;
             o.host_pattern = Some(format!("{slug}.app.test"));
@@ -130,12 +130,12 @@ async fn org_inactive_orgs_are_persistable_and_queryable() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
 
-    let mut frozen = rustango::testkit::org_with(|o| {
+    let mut frozen = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = "frozen".into();
         o.display_name = "Frozen Tenant".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("frozen".into());
         o.host_pattern = Some("frozen.app.test".into());

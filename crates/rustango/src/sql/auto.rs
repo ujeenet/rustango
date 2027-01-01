@@ -13,6 +13,12 @@
 //! `From<T>` for ergonomics: `let mut u = User { id: Auto::default(), … };`
 //! or `let mut u = User { id: 42_i64.into(), … };`.
 
+#[cfg(feature = "mysql")]
+use super::FlatScalar;
+use crate::core::SqlValue;
+use serde_json::Value;
+use std::fmt;
+
 /// A row's key was read before the row was saved (or, for a unique
 /// column a foreign key points at, while that column is NULL).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,8 +43,8 @@ impl UnsavedRow {
     }
 }
 
-impl std::fmt::Display for UnsavedRow {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for UnsavedRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if !self.column.is_empty() {
             write!(
                 f,
@@ -114,12 +120,12 @@ where
         // server-assigned PKs (i32/i64/Uuid/DateTime) which are all
         // owned types.
         use serde::de::Error as _;
-        let value = serde_json::Value::deserialize(de)?;
+        let value = Value::deserialize(de)?;
         match value {
-            serde_json::Value::Null => Ok(Self::Unset),
-            serde_json::Value::String(ref s) if s == "Unset" => Ok(Self::Unset),
-            serde_json::Value::Object(ref map) if map.len() == 1 && map.contains_key("Set") => {
-                let inner = map.get("Set").cloned().unwrap_or(serde_json::Value::Null);
+            Value::Null => Ok(Self::Unset),
+            Value::String(ref s) if s == "Unset" => Ok(Self::Unset),
+            Value::Object(ref map) if map.len() == 1 && map.contains_key("Set") => {
+                let inner = map.get("Set").cloned().unwrap_or(Value::Null);
                 let v: T = serde_json::from_value(inner).map_err(D::Error::custom)?;
                 Ok(Self::Set(v))
             }
@@ -206,9 +212,9 @@ impl<T> Auto<T> {
 /// **also** drops `Unset` columns from the column list so Postgres'
 /// DEFAULT (sequence) fires; the `Null` here is the safe fallback for
 /// any context that didn't get that special-case treatment.
-impl<T> From<Auto<T>> for crate::core::SqlValue
+impl<T> From<Auto<T>> for SqlValue
 where
-    T: Into<crate::core::SqlValue>,
+    T: Into<SqlValue>,
 {
     fn from(a: Auto<T>) -> Self {
         match a {
@@ -262,7 +268,7 @@ where
 // Decoded through `FlatScalar`, which owns the MySQL cell rules
 // (a `Uuid` is `CHAR(36)` text there).
 #[cfg(feature = "mysql")]
-impl<'r, T: super::FlatScalar> sqlx::Decode<'r, sqlx::MySql> for Auto<T> {
+impl<'r, T: FlatScalar> sqlx::Decode<'r, sqlx::MySql> for Auto<T> {
     fn decode(
         value: <sqlx::MySql as sqlx::Database>::ValueRef<'r>,
     ) -> Result<Self, sqlx::error::BoxDynError> {
@@ -273,7 +279,7 @@ impl<'r, T: super::FlatScalar> sqlx::Decode<'r, sqlx::MySql> for Auto<T> {
 }
 
 #[cfg(feature = "mysql")]
-impl<T: super::FlatScalar> sqlx::Type<sqlx::MySql> for Auto<T> {
+impl<T: FlatScalar> sqlx::Type<sqlx::MySql> for Auto<T> {
     fn type_info() -> sqlx::mysql::MySqlTypeInfo {
         <T::Cell as sqlx::Type<sqlx::MySql>>::type_info()
     }
@@ -429,6 +435,7 @@ mod tests {
 #[cfg(test)]
 mod require_tests {
     use super::*;
+    use crate::sql::ExecError;
 
     #[test]
     fn require_reads_a_set_key_and_refuses_an_unset_one() {
@@ -441,10 +448,10 @@ mod require_tests {
 
     #[test]
     fn the_error_converts_into_exec_error_keeping_its_table() {
-        let e: crate::sql::ExecError = UnsavedRow::primary_key("t").into();
+        let e: ExecError = UnsavedRow::primary_key("t").into();
         assert!(matches!(
             e,
-            crate::sql::ExecError::UnsavedRow {
+            ExecError::UnsavedRow {
                 table: "t",
                 column: ""
             }

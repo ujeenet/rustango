@@ -9,6 +9,7 @@ use base64::Engine as _;
 use ring::rand::SystemRandom;
 use ring::signature::{self as s, KeyPair as _};
 use serde_json::json;
+use std::fmt;
 
 use super::{check_claims, Claims, JwtError, Validation};
 use crate::auth::jwks::{self, Algorithm, JwsError, Key};
@@ -76,8 +77,8 @@ pub struct PrivateKey {
     kid: Option<String>,
 }
 
-impl std::fmt::Debug for PrivateKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for PrivateKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PrivateKey")
             .field("alg", &self.algorithm())
             .field("kid", &self.kid)
@@ -345,7 +346,7 @@ mod remote {
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await
-            .map_err(|e| e.without_url().to_string())?;
+            .map_err(crate::http::reqwest::chain_without_url)?;
         if !resp.status().is_success() {
             return Err(format!("JWKS answered HTTP {}", resp.status().as_u16()));
         }
@@ -667,8 +668,11 @@ mod tests {
     mod remote {
         use super::*;
         use crate::http::outbound::{Allowlist, TargetPolicy};
+        use serde_json::Value;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
 
-        fn jwk(key: &PrivateKey, kid: &str) -> serde_json::Value {
+        fn jwk(key: &PrivateKey, kid: &str) -> Value {
             match &key.pair {
                 Pair::Rsa(pair) => {
                     let c: s::RsaPublicKeyComponents<Vec<u8>> = pair.public().into();
@@ -685,12 +689,8 @@ mod tests {
         }
 
         /// A key set server: `first` once, then `later`. Counts requests.
-        async fn server(
-            first: serde_json::Value,
-            later: serde_json::Value,
-        ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-            use std::sync::atomic::{AtomicUsize, Ordering};
-            let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        async fn server(first: Value, later: Value) -> (String, Arc<AtomicUsize>) {
+            let hits = Arc::new(AtomicUsize::new(0));
             let h = hits.clone();
             let app = axum::Router::new().route(
                 "/jwks",
@@ -714,10 +714,20 @@ mod tests {
             Jwks::new(url).with_egress(loopback())
         }
 
+        /// A failed fetch says why.
+        #[tokio::test]
+        async fn a_failed_fetch_names_its_cause() {
+            let token = encode_with_key(&claims(), &fresh_ec().kid("k")).unwrap();
+            let check = Validation::new().audience("api");
+            let jwks = local("http://127.0.0.1:1/jwks");
+            let err = jwks.decode_at(&token, NOW, &check).await.unwrap_err();
+            let err = err.to_string();
+            assert!(err.contains("refused"), "{err}");
+        }
+
         /// The set is fetched once; a new `kid` refetches only after the gap.
         #[tokio::test]
         async fn jwks_follows_a_key_rotation() {
-            use std::sync::atomic::Ordering;
             let (old, new) = (fresh_ec().kid("old"), rsa().kid("new"));
             let (url, hits) = server(
                 json!({"keys": [jwk(&old, "old")]}),
@@ -792,7 +802,6 @@ mod tests {
         /// provider signs tokens for every app it serves.
         #[tokio::test]
         async fn jwks_refuses_a_validation_without_an_audience() {
-            use std::sync::atomic::Ordering;
             let key = rsa().kid("k");
             let doc = json!({"keys": [jwk(&key, "k")]});
             let (url, hits) = server(doc.clone(), doc).await;

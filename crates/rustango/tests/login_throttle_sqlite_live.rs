@@ -10,7 +10,15 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::Router;
+#[cfg(feature = "totp")]
+use rustango::admin::totp_store;
+#[cfg(feature = "totp")]
+use rustango::auth::totp;
+#[cfg(feature = "totp")]
+use rustango::auth::totp::TotpSecret;
 use std::net::SocketAddr;
+use tokio::sync::Mutex;
 
 use axum::body::{to_bytes, Body};
 use axum::extract::ConnectInfo;
@@ -23,14 +31,14 @@ use tower::ServiceExt as _;
 
 const CSRF: &str = "cccccccccccccccccccccccccccccccc";
 
-static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SUITE: Mutex<()> = Mutex::const_new(());
 
 /// Small per-IP limit so the test stays fast; same for every test here.
 fn limits() {
     let _ = configure_shared(LoginThrottle::new(LoginLimits::default().with_ip_limit(3)));
 }
 
-async fn app_with(users: &[(&str, bool)]) -> (axum::Router, Pool) {
+async fn app_with(users: &[(&str, bool)]) -> (Router, Pool) {
     limits();
     let p = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
@@ -43,9 +51,7 @@ async fn app_with(users: &[(&str, bool)]) -> (axum::Router, Pool) {
         .unwrap();
     // The 2FA check fails closed without its table.
     #[cfg(feature = "totp")]
-    rustango::admin::totp_store::ensure_table(&pool)
-        .await
-        .unwrap();
+    totp_store::ensure_table(&pool).await.unwrap();
     for (name, active) in users {
         // Superusers: the default access rule signs in no one else.
         let mut u =
@@ -60,7 +66,7 @@ async fn app_with(users: &[(&str, bool)]) -> (axum::Router, Pool) {
     (app, pool)
 }
 
-async fn app() -> axum::Router {
+async fn app() -> Router {
     app_with(&[("thr_alice", true), ("thr_bob", true)]).await.0
 }
 
@@ -73,11 +79,11 @@ struct Answer {
     body: Vec<u8>,
 }
 
-async fn login(app: &axum::Router, ip: &str, user: &str, pass: &str) -> Answer {
+async fn login(app: &Router, ip: &str, user: &str, pass: &str) -> Answer {
     login_code(app, ip, user, pass, "").await
 }
 
-async fn login_code(app: &axum::Router, ip: &str, user: &str, pass: &str, code: &str) -> Answer {
+async fn login_code(app: &Router, ip: &str, user: &str, pass: &str, code: &str) -> Answer {
     let mut req = Request::builder()
         .method("POST")
         .uri("/login")
@@ -189,7 +195,13 @@ async fn unknown_username_locks_like_a_real_one() {
     let unknown = login(&app, "10.62.3.2", "thr_ghost", &secrets::password("wrong")).await;
     assert_eq!(known.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(unknown.status, known.status);
-    assert_eq!(unknown.retry_after, known.retry_after);
+    // It counts down, and the two locks started a moment apart.
+    let secs = |a: &Answer| a.retry_after.as_deref().unwrap().parse::<u64>().unwrap();
+    let (u, k) = (secs(&unknown), secs(&known));
+    assert!(
+        u.abs_diff(k) <= 10 && u.min(k) > 800,
+        "Retry-After {u} and {k}"
+    );
     assert_eq!(
         unknown.body, known.body,
         "the lock must not reveal which name exists"
@@ -309,7 +321,6 @@ async fn an_inactive_account_counts_as_a_failure() {
 #[cfg(feature = "totp")]
 #[tokio::test]
 async fn a_wrong_totp_code_counts_as_a_failure() {
-    use rustango::admin::totp_store;
     use rustango::sql::FetcherPool as _;
     let _g = SUITE.lock().await;
     let (app, pool) = app_with(&[("thr_fred", true)]).await;
@@ -323,7 +334,7 @@ async fn a_wrong_totp_code_counts_as_a_failure() {
         .unwrap()
         .id;
     let id = *id.get().unwrap();
-    let secret = rustango::auth::totp::TotpSecret::generate();
+    let secret = TotpSecret::generate();
     totp_store::start_enrollment(&pool, id, &secret)
         .await
         .unwrap();
@@ -369,7 +380,6 @@ async fn a_wrong_totp_code_counts_as_a_failure() {
 #[cfg(feature = "totp")]
 #[tokio::test]
 async fn the_totp_prompt_spends_no_limit_tokens() {
-    use rustango::admin::totp_store;
     use rustango::sql::FetcherPool as _;
     let _g = SUITE.lock().await;
     let (app, pool) = app_with(&[("thr_gina", true)]).await;
@@ -383,7 +393,7 @@ async fn the_totp_prompt_spends_no_limit_tokens() {
         .unwrap()
         .id;
     let id = *id.get().unwrap();
-    let secret = rustango::auth::totp::TotpSecret::generate();
+    let secret = TotpSecret::generate();
     totp_store::start_enrollment(&pool, id, &secret)
         .await
         .unwrap();
@@ -408,7 +418,6 @@ async fn the_totp_prompt_spends_no_limit_tokens() {
 #[cfg(feature = "totp")]
 #[tokio::test]
 async fn a_codeless_reenroll_spends_no_limit_tokens() {
-    use rustango::admin::totp_store;
     let _g = SUITE.lock().await;
     let (app, pool) = app_with(&[]).await;
     // Only a superuser reaches the account pages.
@@ -416,12 +425,12 @@ async fn a_codeless_reenroll_spends_no_limit_tokens() {
         AdminUser::new_with_password("thr_hank", &secrets::password("right-pass"), true).unwrap();
     u.insert(&pool).await.unwrap();
     let id = *u.id.get().unwrap();
-    let secret = rustango::auth::totp::TotpSecret::generate();
+    let secret = TotpSecret::generate();
     totp_store::start_enrollment(&pool, id, &secret)
         .await
         .unwrap();
     totp_store::confirm(&pool, id).await.unwrap();
-    let code = rustango::auth::totp::generate(&secret, Default::default());
+    let code = totp::generate(&secret, Default::default());
     let a = login_code(
         &app,
         "10.70.0.1",
@@ -452,7 +461,6 @@ async fn a_codeless_reenroll_spends_no_limit_tokens() {
 #[cfg(feature = "totp")]
 #[tokio::test]
 async fn wrong_enrollment_codes_lock_the_account() {
-    use rustango::admin::totp_store;
     let _g = SUITE.lock().await;
     let (app, pool) = app_with(&[]).await;
     let mut u =
@@ -467,7 +475,7 @@ async fn wrong_enrollment_codes_lock_the_account() {
     )
     .await;
     let session = a.cookie.expect("session");
-    totp_store::start_enrollment(&pool, id, &rustango::auth::totp::TotpSecret::generate())
+    totp_store::start_enrollment(&pool, id, &TotpSecret::generate())
         .await
         .unwrap();
 
@@ -494,7 +502,7 @@ async fn wrong_enrollment_codes_lock_the_account() {
 
 /// POST `/account/totp` with `code` from `ip` on `session`.
 #[cfg(feature = "totp")]
-async fn post_totp(app: &axum::Router, session: &str, ip: &str, code: &str) -> StatusCode {
+async fn post_totp(app: &Router, session: &str, ip: &str, code: &str) -> StatusCode {
     let mut req = Request::builder()
         .method("POST")
         .uri("/account/totp")
@@ -509,10 +517,7 @@ async fn post_totp(app: &axum::Router, session: &str, ip: &str, code: &str) -> S
 
 /// A superuser with a session and a known pending enrollment secret.
 #[cfg(feature = "totp")]
-async fn enrolling(
-    name: &str,
-    ip: &str,
-) -> (axum::Router, String, rustango::auth::totp::TotpSecret) {
+async fn enrolling(name: &str, ip: &str) -> (Router, String, TotpSecret) {
     let (app, pool) = app_with(&[]).await;
     let mut u = AdminUser::new_with_password(name, &secrets::password("right-pass"), true).unwrap();
     u.insert(&pool).await.unwrap();
@@ -521,8 +526,8 @@ async fn enrolling(
         .await
         .cookie
         .expect("session");
-    let secret = rustango::auth::totp::TotpSecret::generate();
-    rustango::admin::totp_store::start_enrollment(&pool, id, &secret)
+    let secret = TotpSecret::generate();
+    totp_store::start_enrollment(&pool, id, &secret)
         .await
         .unwrap();
     (app, session, secret)
@@ -550,7 +555,7 @@ async fn a_right_enrollment_code_clears_the_count() {
         let status = post_totp(&app, &session, &format!("10.73.1.{n}"), "abcdef").await;
         assert_eq!(status, StatusCode::OK);
     }
-    let code = rustango::auth::totp::generate(&secret, Default::default());
+    let code = totp::generate(&secret, Default::default());
     assert_eq!(
         post_totp(&app, &session, "10.73.2.1", &code).await,
         StatusCode::OK

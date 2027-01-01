@@ -9,19 +9,22 @@
 //! can already do the damage — it is a pause between intent and an
 //! unrecoverable act.
 
+use crate::core::tenant::Org;
+use crate::http::{Form, Path};
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{Response, StatusCode};
 use axum::response::{IntoResponse, Redirect};
 use axum::Extension;
 use serde::Deserialize;
+use serde_json::Map;
 
 use super::super::auth;
 use super::super::decommission::Action;
 use super::super::error::TenancyError;
 use super::super::provision_store::{self as store, RunKind};
 use super::flash::{self, Flash};
-use super::{urlencoding_lite, withheld, ConsoleState};
+use super::{explained, urlencoding_lite, withheld, ConsoleState};
 
 #[derive(Deserialize)]
 pub(super) struct PurgeForm {
@@ -38,7 +41,7 @@ pub(super) struct PurgeForm {
 pub(super) async fn deactivate(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Path(slug): crate::http::Path<String>,
+    Path(slug): Path<String>,
 ) -> Response<Body> {
     let Some(pools) = state.pools.clone() else {
         return not_available();
@@ -54,14 +57,12 @@ pub(super) async fn deactivate(
             back_to_orgs(Some(&msg), None)
         }
         Err(e) => {
-            let msg = e.user_facing().unwrap_or_else(|| {
-                withheld(
-                    "operator_console::deactivate",
-                    &slug,
-                    "Could not deactivate",
-                    &e,
-                )
-            });
+            let msg = explained(
+                "operator_console::deactivate",
+                &slug,
+                "Could not deactivate",
+                &e,
+            );
             back_to_orgs(None, Some(&msg))
         }
     }
@@ -71,8 +72,8 @@ pub(super) async fn deactivate(
 pub(super) async fn purge(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Path(slug): crate::http::Path<String>,
-    crate::http::Form(form): crate::http::Form<PurgeForm>,
+    Path(slug): Path<String>,
+    Form(form): Form<PurgeForm>,
 ) -> Response<Body> {
     use std::fmt::Write as _;
 
@@ -97,15 +98,15 @@ pub(super) async fn purge(
         )
         .await;
     }
-    let action = Action::Purge {
-        purge_database: form.purge_database.is_some(),
-    };
+    let purge_database = form.purge_database.is_some();
     // Detached: a client that goes away does not stop it halfway.
     let task = {
         let (state, op, slug) = (state.clone(), op.clone(), slug.clone());
         crate::serve_core::spawn_on_main(async move {
-            let report = pools.decommission(&slug, action).await?;
+            // Before the outcome: a purge that stops half-way has destroyed something too.
+            let report = pools.purge_by(&slug, purge_database, &op.username).await;
             audit(&state, &op, &slug, "tenant_purge").await;
+            let report = report?;
             let brand =
                 super::super::branding::delete_brand_assets(&slug, &state.brand_storage).await;
             Ok((report, brand))
@@ -173,7 +174,7 @@ async fn purge_in_run(
     slug: String,
     purge_database: bool,
 ) -> Response<Body> {
-    let run = match open_run(state, op, &slug, RunKind::Purge).await {
+    let run = match open_run(state, op, &slug, RunKind::Purge, "tenant_purge").await {
         Ok(id) => id,
         Err(resp) => return resp,
     };
@@ -188,16 +189,17 @@ async fn purge_in_run(
     Redirect::to(&format!("/orgs/provision/{run}")).into_response()
 }
 
-/// Open a run of `kind` for `slug` and audit it with the run id.
-async fn open_run(
+/// Open a run of `kind` for `slug` and audit it as `verb`, with the run id.
+pub(super) async fn open_run(
     state: &ConsoleState,
     op: &auth::Operator,
     slug: &str,
     kind: RunKind,
+    verb: &str,
 ) -> Result<i64, Response<Body>> {
     use crate::core::Column as _;
-    let org = match crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.to_owned()))
+    let org = match Org::objects()
+        .where_(Org::slug.eq(slug.to_owned()))
         .first(&state.registry)
         .await
     {
@@ -208,14 +210,14 @@ async fn open_run(
     let run = match store::open_operation_run(&state.registry, kind, &org, Some(&op.username)).await
     {
         Ok(run) => run,
-        // Another purge or password change is running: say so.
+        // Another operation is running for the tenant: say so.
         Err(TenancyError::Validation(why)) => return Err(back_to_orgs(None, Some(&why))),
         Err(e) => return Err(super::registry_fault("could not open a run", &e)),
     };
     let run_id = run.id.require().map_err(super::unsaved_response)?;
-    let mut extra = serde_json::Map::new();
+    let mut extra = Map::new();
     extra.insert("run_id".into(), serde_json::json!(run_id));
-    super::emit_op_audit(&state.registry, slug, op, "tenant_purge", extra).await;
+    super::emit_op_audit(&state.registry, slug, op, verb, extra).await;
     Ok(run_id)
 }
 
@@ -243,5 +245,5 @@ fn back_to_tenant(slug: &str, error: &str) -> Response<Body> {
 }
 
 async fn audit(state: &ConsoleState, op: &auth::Operator, slug: &str, verb: &str) {
-    super::emit_op_audit(&state.registry, slug, op, verb, serde_json::Map::new()).await;
+    super::emit_op_audit(&state.registry, slug, op, verb, Map::new()).await;
 }

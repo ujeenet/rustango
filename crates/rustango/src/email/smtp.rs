@@ -26,6 +26,7 @@ use lettre::message::{
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::Tls;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
+use std::time::Duration;
 
 use super::{Email, MailError, Mailer};
 
@@ -169,7 +170,7 @@ pub struct SmtpMailerBuilder {
     credentials: Option<(String, String)>,
     tls: TlsMode,
     default_from: Option<String>,
-    timeout: Option<std::time::Duration>,
+    timeout: Option<Duration>,
 }
 
 impl SmtpMailerBuilder {
@@ -207,7 +208,7 @@ impl SmtpMailerBuilder {
     /// every production deployment — a wedged relay otherwise stalls
     /// request workers waiting on the transport for the kernel's
     /// default TCP timeout (several minutes).
-    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
+    pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self
     }
@@ -358,30 +359,9 @@ fn send_error(e: lettre::transport::smtp::Error) -> MailError {
     }
 }
 
-/// Headers the envelope and MIME body own; a custom one would replace them.
-const RESERVED_HEADERS: &[&str] = &[
-    "from",
-    "to",
-    "cc",
-    "bcc",
-    "reply-to",
-    "sender",
-    "subject",
-    "mime-version",
-    "content-type",
-    "content-transfer-encoding",
-];
-
 /// One `Email.headers` entry as a raw lettre header.
 fn custom_header(name: &str, value: &str) -> Result<HeaderValue, MailError> {
-    if RESERVED_HEADERS
-        .iter()
-        .any(|r| r.eq_ignore_ascii_case(name))
-    {
-        return Err(MailError::BadHeader(format!(
-            "`{name}` is set from the Email fields, not a custom header"
-        )));
-    }
+    super::check_custom_header(name)?;
     let name = HeaderName::new_from_ascii(name.to_owned())
         .map_err(|e| MailError::BadHeader(format!("header name `{name}`: {e}")))?;
     Ok(HeaderValue::new(name, value.to_owned()))
@@ -422,7 +402,7 @@ pub fn from_settings(
         b = b.default_from(addr);
     }
     if let Some(secs) = s.smtp_timeout_secs {
-        b = b.timeout(std::time::Duration::from_secs(secs));
+        b = b.timeout(Duration::from_secs(secs));
     }
     Ok(Some(std::sync::Arc::new(b.build()?)))
 }
@@ -430,6 +410,8 @@ pub fn from_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "config")]
+    use crate::config::MailSettings;
 
     #[test]
     fn tls_mode_from_str_handles_synonyms() {
@@ -484,7 +466,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[tokio::test]
     async fn from_settings_returns_none_without_host() {
-        let s = crate::config::MailSettings::default();
+        let s = MailSettings::default();
         let r = from_settings(&s).expect("ok");
         assert!(r.is_none(), "no smtp_host → None, caller falls back");
     }
@@ -492,7 +474,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[tokio::test]
     async fn from_settings_builds_with_host_and_creds() {
-        let mut s = crate::config::MailSettings::default();
+        let mut s = MailSettings::default();
         s.smtp_host = Some("localhost".into());
         s.smtp_port = Some(2525);
         s.smtp_tls = Some("none".into());
@@ -511,7 +493,7 @@ mod tests {
         // The `smtp_timeout_secs` TOML field has to thread through
         // from_settings. Real timeout enforcement happens at
         // send-time inside lettre.
-        let mut s = crate::config::MailSettings::default();
+        let mut s = MailSettings::default();
         s.smtp_host = Some("localhost".into());
         s.smtp_tls = Some("none".into());
         s.smtp_timeout_secs = Some(15);
@@ -525,7 +507,7 @@ mod tests {
         // field plumbed into lettre's transport-side .timeout() call.
         let b = SmtpMailer::builder("localhost")
             .tls(TlsMode::None)
-            .timeout(std::time::Duration::from_secs(30));
+            .timeout(Duration::from_secs(30));
         let mailer = b.build().expect("build");
         drop(mailer);
     }

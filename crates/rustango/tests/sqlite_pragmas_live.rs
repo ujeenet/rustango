@@ -7,11 +7,12 @@
 #![cfg(feature = "sqlite")]
 
 use rustango::sql::sqlx::Row;
-use rustango::sql::Pool;
+use rustango::sql::{sqlx, Pool};
+use rustango::testkit::sql;
 
 async fn pragma_i64(pool: &Pool, pragma: &str) -> i64 {
     let sqlite = pool.as_sqlite().expect("Pool::Sqlite");
-    let row = rustango::testkit::sql::query(&format!("PRAGMA {pragma}"))
+    let row = sql::query(&format!("PRAGMA {pragma}"))
         .fetch_one(sqlite)
         .await
         .unwrap_or_else(|e| panic!("PRAGMA {pragma} failed: {e}"));
@@ -21,7 +22,7 @@ async fn pragma_i64(pool: &Pool, pragma: &str) -> i64 {
 
 async fn pragma_str(pool: &Pool, pragma: &str) -> String {
     let sqlite = pool.as_sqlite().expect("Pool::Sqlite");
-    let row = rustango::testkit::sql::query(&format!("PRAGMA {pragma}"))
+    let row = sql::query(&format!("PRAGMA {pragma}"))
         .fetch_one(sqlite)
         .await
         .unwrap_or_else(|e| panic!("PRAGMA {pragma} failed: {e}"));
@@ -61,17 +62,17 @@ async fn foreign_key_violation_is_rejected() {
     // `PRAGMA foreign_keys = ON` this would silently succeed.
     let pool = Pool::connect("sqlite::memory:").await.expect("connect");
     let sqlite = pool.as_sqlite().unwrap();
-    rustango::sql::sqlx::query("CREATE TABLE parent(id INTEGER PRIMARY KEY)")
+    sqlx::query("CREATE TABLE parent(id INTEGER PRIMARY KEY)")
         .execute(sqlite)
         .await
         .unwrap();
-    rustango::sql::sqlx::query(
+    sqlx::query(
         "CREATE TABLE child(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id))",
     )
     .execute(sqlite)
     .await
     .unwrap();
-    let result = rustango::sql::sqlx::query("INSERT INTO child(parent_id) VALUES (999)")
+    let result = sqlx::query("INSERT INTO child(parent_id) VALUES (999)")
         .execute(sqlite)
         .await;
     assert!(

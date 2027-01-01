@@ -12,7 +12,7 @@
 use std::sync::OnceLock;
 
 use rustango::core::Op;
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::{sqlx, Auto, PgPool};
 use rustango::Model;
 use tokio::sync::Mutex;
 
@@ -20,7 +20,7 @@ use tokio::sync::Mutex;
 #[rustango(table = "rustango_save_thing")]
 pub struct Thing {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 64)]
     pub label: String,
     pub count: i32,
@@ -31,9 +31,9 @@ fn save_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn fresh_pool() -> Option<rustango::sql::PgPool> {
+async fn fresh_pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    let pool = rustango::sql::PgPool::connect(&url)
+    let pool = PgPool::connect(&url)
         .await
         .expect("connect to DATABASE_URL");
     sqlx::query("DROP TABLE IF EXISTS rustango_save_thing")

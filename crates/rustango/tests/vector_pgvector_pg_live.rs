@@ -9,8 +9,10 @@
 //! (the `Vector` PG binary `Encode`), a k-NN query ordered by L2
 //! distance, and typed decode of the stored embedding back to `Vec<f32>`.
 
+use rustango::core::SqlValue;
 use rustango::prelude::*;
-use rustango::sql::{sqlx, Auto, Pool, Vector};
+use rustango::sql::{sqlx, Auto, PgPool, Pool, Vector};
+use rustango::testkit::matrix;
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -27,14 +29,12 @@ pub struct Doc {
 
 #[tokio::test]
 async fn vector_column_round_trip_and_knn() {
-    let Some(url) = rustango::testkit::matrix::required_env("DATABASE_URL") else {
+    let Some(url) = matrix::required_env("DATABASE_URL") else {
         return;
     };
-    let pg = rustango::sql::PgPool::connect(&url)
-        .await
-        .expect("connect PG");
+    let pg = PgPool::connect(&url).await.expect("connect PG");
 
-    if !rustango::testkit::matrix::pg_extension(&pg.clone().into(), "vector").await {
+    if !matrix::pg_extension(&pg.clone().into(), "vector").await {
         return;
     }
     for ddl in [
@@ -107,17 +107,15 @@ pub struct Note {
 /// An all-NULL vector column in a bulk_update reached PG as text.
 #[tokio::test]
 async fn bulk_update_sets_a_vector_column_to_null() {
-    let Some(url) = rustango::testkit::matrix::required_env("DATABASE_URL") else {
+    let Some(url) = matrix::required_env("DATABASE_URL") else {
         return;
     };
-    let pg = rustango::sql::PgPool::connect(&url)
-        .await
-        .expect("connect PG");
-    if !rustango::testkit::matrix::pg_extension(&pg.clone().into(), "vector").await {
+    let pg = PgPool::connect(&url).await.expect("connect PG");
+    if !matrix::pg_extension(&pg.clone().into(), "vector").await {
         return;
     }
     let pool: Pool = pg.into();
-    rustango::testkit::matrix::fresh_table::<Note>(&pool).await;
+    matrix::fresh_table::<Note>(&pool).await;
     for _ in 0..2 {
         let mut n = Note {
             id: Auto::default(),
@@ -125,6 +123,11 @@ async fn bulk_update_sets_a_vector_column_to_null() {
         };
         n.save(&pool).await.unwrap();
     }
+    // `values()` read a vector as NULL.
+    let cells = Note::objects().values_list(&["embedding"]).fetch(&pool);
+    let want = SqlValue::Vector(vec![1.0, 0.0, 0.0]);
+    assert_eq!(cells.await.expect("values_list")[0], [want]);
+
     let mut rows = Note::objects().fetch(&pool).await.unwrap();
     for r in &mut rows {
         r.embedding = None;

@@ -352,7 +352,7 @@ Type constructors: `string` · `integer` / `int32` · `number` · `boolean` ·
   `axum::Router::new().merge(openapi_router(spec))` serves `/openapi.json`,
   `/docs` and `/redoc` for hand-written routes.
 - **Viewers load from a CDN** — fine for internal/dev docs; self-host the assets
-  for offline or CSP-locked deployments.
+  for offline or CSP-locked deployments. A nonce in your policy is put on their tags.
 - **`openapi_paths` covers what the ViewSet serves**: CRUD, actions, bulk delete and
   nested routes. Endpoints you wrote by hand you add with `add_path` (hand-building
   section above).

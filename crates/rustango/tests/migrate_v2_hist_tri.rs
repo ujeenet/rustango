@@ -8,19 +8,24 @@
     any(feature = "postgres", feature = "mysql", feature = "sqlite")
 ))]
 
+use chrono::DateTime;
 use rustango::core::{
     CountQuery, FieldSchema, FieldType, Model as _, ModelEntry, ModelSchema, SelectQuery, SqlValue,
 };
+#[cfg(feature = "sqlite")]
+use rustango::migrate::v2::leaked_bytes;
 use rustango::migrate::v2::testing::{end, session};
-use rustango::migrate::v2::{leaked_bytes, HistError, HistTable, StepCtx};
+use rustango::migrate::v2::{HistError, HistTable, StepCtx};
 use rustango::migrate::{detect_changes, render_changes_split_with_dialect};
 use rustango::migrate::{SchemaSnapshot, TableSnapshot};
 use rustango::orm::audit::{self, AuditLog};
+use rustango::orm::contenttypes;
 use rustango::sql::{CounterPool as _, Pool};
 use rustango::testkit::assertions::query_counter::assert_num_queries;
 use rustango::testkit::matrix::{drop_table, fresh_table};
-use rustango::{tri_dialect_test, Model};
-use serde_json::json;
+use rustango::{sql, tri_dialect_test, Model};
+use serde_json::{json, Value};
+use std::{ptr, slice};
 
 /// An audited owner with a generic M2M: every shared delete/update path
 /// would add junction cleanup or audit rows for it.
@@ -78,20 +83,21 @@ const TABLES: &[&str] = &[
     "s1_kinds",
     "s1_points",
     "s1_bad",
+    "s1_limited",
     "s1_up",
     "s1_tenant",
     "s1_child",
 ];
 
-fn snap(v: serde_json::Value) -> TableSnapshot {
+fn snap(v: Value) -> TableSnapshot {
     serde_json::from_value(v).expect("snapshot json")
 }
 
-fn f(column: &str, ty: &str) -> serde_json::Value {
+fn f(column: &str, ty: &str) -> Value {
     json!({"name": column, "column": column, "ty": ty, "nullable": false, "primary_key": false})
 }
 
-fn with(mut v: serde_json::Value, extra: serde_json::Value) -> serde_json::Value {
+fn with(mut v: Value, extra: Value) -> Value {
     for (k, x) in extra.as_object().unwrap() {
         v[k] = x.clone();
     }
@@ -119,7 +125,7 @@ async fn apply(pool: &Pool, old: &[TableSnapshot], new: &[TableSnapshot]) -> Vec
     let batch = render_changes_split_with_dialect(&changes, &new, pool.dialect()).expect("render");
     assert!(batch.rebuild.is_none(), "spike tables never rebuild");
     for sql in &batch.immediate {
-        rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
+        sql::raw_execute_pool(sql, Vec::new(), pool)
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
@@ -140,8 +146,8 @@ async fn setup(pool: &Pool) {
         .expect("taggables");
 }
 
-fn dt(s: &str) -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::parse_from_rfc3339(s).unwrap().into()
+fn dt(s: &str) -> DateTime<chrono::Utc> {
+    DateTime::parse_from_rfc3339(s).unwrap().into()
 }
 fn uuid_n(n: u8) -> uuid::Uuid {
     uuid::Uuid::from_bytes([n; 16])
@@ -203,9 +209,7 @@ fn backend(pool: &Pool) -> &'static str {
 }
 
 async fn ctx_on(pool: &Pool, snap: &TableSnapshot) -> (StepCtx<'static>, HistTable) {
-    let ctx = session(pool, "s1", std::slice::from_ref(snap))
-        .await
-        .unwrap();
+    let ctx = session(pool, "s1", slice::from_ref(snap)).await.unwrap();
     let t = ctx.table(&snap.name).unwrap();
     (ctx, t)
 }
@@ -254,7 +258,7 @@ async fn hist_writes(pool: &Pool) {
         with(f("code", "string"), json!({"max_length": 16, "unique": true})),
         f("n", "i32"),
     ]}));
-    apply(pool, &[], std::slice::from_ref(&up)).await;
+    apply(pool, &[], slice::from_ref(&up)).await;
     let (mut ctx, t) = ctx_on(pool, &up).await;
     // i16 widens into i32; i64 does not narrow.
     t.insert(&mut ctx, &[("code", "a".into()), ("n", SqlValue::I16(1))])
@@ -339,7 +343,7 @@ async fn hist_writes(pool: &Pool) {
 }
 
 async fn taggable_rows(pool: &Pool) -> i64 {
-    rustango::sql::count_rows_pool(&CountQuery::from_select(SelectQuery::new(TAGGABLES)), pool)
+    sql::count_rows_pool(&CountQuery::from_select(SelectQuery::new(TAGGABLES)), pool)
         .await
         .unwrap()
 }
@@ -355,10 +359,8 @@ async fn audit_rows(pool: &Pool) -> i64 {
 /// On an audited generic-M2M owner, a historical delete and update are one
 /// statement each, add no audit row and leave the junction alone.
 async fn hist_writes_on_an_audited_generic_m2m_owner(pool: &Pool) {
-    rustango::orm::contenttypes::ensure_seeded(pool)
-        .await
-        .unwrap();
-    rustango::orm::contenttypes::clear_cache();
+    contenttypes::ensure_seeded(pool).await.unwrap();
+    contenttypes::clear_cache();
     for id in 1..=2 {
         let mut a = S1Gaudited {
             id,
@@ -442,6 +444,48 @@ async fn hist_delete_of_an_audited_row_is_not_audited(pool: &Pool) {
     );
 }
 
+/// `limit(n)` on a write changes at most `n` rows, in the query's order.
+async fn hist_limited_writes_change_only_that_many_rows(pool: &Pool) {
+    let table = snap(json!({"name": "s1_limited", "model": "Limited", "fields": [
+        with(f("id", "i64"), json!({"primary_key": true})), f("n", "i64"),
+    ]}));
+    apply(pool, &[], slice::from_ref(&table)).await;
+    let (mut ctx, t) = ctx_on(pool, &table).await;
+    for id in 1..=5_i64 {
+        t.insert(&mut ctx, &[("id", id.into()), ("n", 0_i64.into())])
+            .await
+            .unwrap();
+    }
+    let zeros = || t.query().filter_eq("n", 0_i64);
+    let deleted = zeros()
+        .order_by("id", true)
+        .limit(2)
+        .delete(&mut ctx)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 2, "{}: delete ignored its limit", backend(pool));
+    let updated = zeros()
+        .limit(1)
+        .update(&mut ctx, &[("n", 1_i64.into())])
+        .await
+        .unwrap();
+    assert_eq!(updated, 1, "{}: update ignored its limit", backend(pool));
+    let left: Vec<(SqlValue, SqlValue)> = t
+        .query()
+        .order_by("id", false)
+        .fetch(&mut ctx)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.key("id").unwrap(), r.key("n").unwrap()))
+        .collect();
+    let want: Vec<(SqlValue, SqlValue)> = [(1_i64, 1_i64), (2, 0), (3, 0)]
+        .map(|(id, n)| (id.into(), n.into()))
+        .into();
+    assert_eq!(left, want, "{}", backend(pool));
+    end(ctx, true).await.unwrap();
+}
+
 /// A cell that does not read as its state type is an error.
 async fn hist_strict_decode_fails_on_a_bad_cell(pool: &Pool) {
     let wide = snap(json!({"name": "s1_bad", "model": "Bad", "fields": [
@@ -450,7 +494,7 @@ async fn hist_strict_decode_fails_on_a_bad_cell(pool: &Pool) {
     let narrow = snap(json!({"name": "s1_bad", "model": "Bad", "fields": [
         with(f("id", "i64"), json!({"primary_key": true})), f("n", "i16"),
     ]}));
-    apply(pool, &[], std::slice::from_ref(&wide)).await;
+    apply(pool, &[], slice::from_ref(&wide)).await;
     let (mut ctx, w) = ctx_on(pool, &wide).await;
     w.insert(&mut ctx, &[("id", 1_i64.into()), ("n", 100_000_i64.into())])
         .await
@@ -503,10 +547,9 @@ async fn hist_parent_of_an_audited_fk_child(pool: &Pool) {
     let n = assert_num_queries(1, t.query().filter_eq("id", 1_i64).delete(&mut ctx)).await;
     assert_eq!(n.unwrap(), 1);
     end(ctx, true).await.unwrap();
-    let left: Vec<(i64,)> =
-        rustango::sql::raw_query_pool("SELECT COUNT(*) FROM s1_child", Vec::new(), pool)
-            .await
-            .unwrap();
+    let left: Vec<(i64,)> = sql::raw_query_pool("SELECT COUNT(*) FROM s1_child", Vec::new(), pool)
+        .await
+        .unwrap();
     assert_eq!(left[0].0, 0, "the FK cascade removed the child");
     assert_eq!(
         child_audits(pool).await,
@@ -529,9 +572,7 @@ async fn tenant_b(pool: &Pool) -> (Pool, Option<String>) {
                 "DROP SCHEMA IF EXISTS s1_tenant_b CASCADE",
                 "CREATE SCHEMA s1_tenant_b",
             ] {
-                rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
-                    .await
-                    .unwrap();
+                sql::raw_execute_pool(sql, Vec::new(), pool).await.unwrap();
             }
             let url = Backend::Postgres.url().unwrap();
             let b = Pool::connect(&with_query(url, "options=-c%20search_path%3Ds1_tenant_b"))
@@ -549,9 +590,7 @@ async fn tenant_b(pool: &Pool) -> (Pool, Option<String>) {
             let drop = d.drop_database_sql(&dbn).unwrap();
             let create = d.create_database_sql(&dbn, None).unwrap();
             for sql in [drop.clone(), create] {
-                rustango::sql::raw_execute_pool(&sql, Vec::new(), pool)
-                    .await
-                    .unwrap();
+                sql::raw_execute_pool(&sql, Vec::new(), pool).await.unwrap();
             }
             (
                 Pool::connect(&format!("{base}/{name}")).await.unwrap(),
@@ -608,10 +647,7 @@ async fn hist_two_tenants_in_parallel_never_cross(pool: &Pool) {
     }
     let (ca, ta) = ctx_on(pool, &tenant_snap()).await;
     let (cb, tb) = ctx_on(&b, &tenant_snap()).await;
-    assert!(
-        std::ptr::eq(ta.schema(), tb.schema()),
-        "one interned schema"
-    );
+    assert!(ptr::eq(ta.schema(), tb.schema()), "one interned schema");
     end(ca, false).await.unwrap();
     end(cb, false).await.unwrap();
     let a_task = tokio::spawn(tenant_work(pool.clone(), "A", (1..=5).collect(), 100));
@@ -662,9 +698,7 @@ async fn hist_two_tenants_in_parallel_never_cross(pool: &Pool) {
     }
     b.close().await;
     if let Some(sql) = cleanup {
-        rustango::sql::raw_execute_pool(&sql, Vec::new(), pool)
-            .await
-            .unwrap();
+        sql::raw_execute_pool(&sql, Vec::new(), pool).await.unwrap();
     }
 }
 
@@ -675,6 +709,7 @@ tri_dialect_test! {
         hist_writes,
         hist_writes_on_an_audited_generic_m2m_owner,
         hist_delete_of_an_audited_row_is_not_audited,
+        hist_limited_writes_change_only_that_many_rows,
         hist_strict_decode_fails_on_a_bad_cell,
         hist_parent_of_an_audited_fk_child,
         hist_two_tenants_in_parallel_never_cross,
@@ -682,11 +717,10 @@ tri_dialect_test! {
 }
 
 /// Leaked bytes per distinct state, and none on re-intern.
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn hist_interning_leaks_once_per_state() {
-    let Ok(pool) = Pool::connect("sqlite::memory:").await else {
-        return;
-    };
+    let pool = Pool::connect("sqlite::memory:").await.expect("connect");
     let mut k = kinds();
     k.name = "s1_leak_kinds".into();
     let before = leaked_bytes();
@@ -700,7 +734,7 @@ async fn hist_interning_leaks_once_per_state() {
     for _ in 0..100 {
         let ctx = session(&pool, "s1", &[shuffled.clone()]).await.unwrap();
         let again = ctx.table("s1_leak_kinds").unwrap();
-        assert!(std::ptr::eq(a.schema(), again.schema()));
+        assert!(ptr::eq(a.schema(), again.schema()));
     }
     assert_eq!(leaked_bytes() - before, once, "re-interning leaked");
 }

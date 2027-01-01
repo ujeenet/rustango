@@ -1,5 +1,7 @@
 //! `Range<T>`: typed PostgreSQL range column; see [`Range`](crate::sql::Range).
 
+#[cfg(feature = "postgres")]
+use std::fmt;
 use std::ops::Bound;
 
 /// Typed PostgreSQL range column.
@@ -64,6 +66,8 @@ use std::ops::Bound;
 /// canonical `[lower, upper)` form on storage, so a stored `[1,10]`
 /// reads back as `[1,11)`.
 ///
+/// An empty range (PG `empty`, such as `[5,5)`) has no bounds, so reading one
+/// is an error.
 ///
 /// A lower + upper [`Bound`]. Build via [`Self::closed_open`] /
 /// [`Self::new`] / `From<std::ops::Range<T>>` (`a..b` → `[a, b)`).
@@ -206,6 +210,46 @@ range_into_sqlvalue!(chrono::DateTime<chrono::Utc>, |v| v.to_rfc3339());
 // type-info, `Decode` errors at runtime. Encode is intentionally NOT
 // implemented: the bind path goes through `SqlValue::RangeLiteral`.
 
+/// PG's `empty`: sqlx reads it as unbounded on both sides, its opposite.
+#[cfg(feature = "postgres")]
+#[derive(Debug)]
+struct EmptyRange;
+
+#[cfg(feature = "postgres")]
+impl fmt::Display for EmptyRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "the stored range is empty, so it has no bounds to read; leave such rows out \
+             (`NOT isempty(column)`) or read the column as text",
+        )
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl std::error::Error for EmptyRange {}
+
+/// Whether a cell did not read because it holds an empty range.
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+pub(super) fn is_empty_range(e: &sqlx::Error) -> bool {
+    #[cfg(feature = "postgres")]
+    if let sqlx::Error::ColumnDecode { source, .. } = e {
+        return source.is::<EmptyRange>();
+    }
+    let _ = e;
+    false
+}
+
+#[cfg(feature = "postgres")]
+fn holds_empty(value: &sqlx::postgres::PgValueRef<'_>) -> Result<bool, sqlx::error::BoxDynError> {
+    use sqlx::postgres::PgValueFormat;
+    /// `RANGE_EMPTY` in the flags byte that starts a binary range.
+    const EMPTY: u8 = 0x01;
+    Ok(match value.format() {
+        PgValueFormat::Binary => value.as_bytes()?.first().is_some_and(|f| f & EMPTY != 0),
+        PgValueFormat::Text => value.as_str()?.trim().eq_ignore_ascii_case("empty"),
+    })
+}
+
 #[cfg(feature = "postgres")]
 impl<'r, T> sqlx::Decode<'r, sqlx::Postgres> for Range<T>
 where
@@ -214,6 +258,9 @@ where
     fn decode(
         value: <sqlx::Postgres as sqlx::Database>::ValueRef<'r>,
     ) -> Result<Self, sqlx::error::BoxDynError> {
+        if holds_empty(&value)? {
+            return Err(EmptyRange.into());
+        }
         let pg =
             <sqlx::postgres::types::PgRange<T> as sqlx::Decode<'r, sqlx::Postgres>>::decode(value)?;
         Ok(Self {
@@ -273,6 +320,7 @@ impl<T> sqlx::Type<sqlx::Sqlite> for Range<T> {
 mod tests {
     use super::*;
     use crate::core::SqlValue;
+    use chrono::NaiveDate;
 
     #[test]
     fn closed_open_literal() {
@@ -297,8 +345,8 @@ mod tests {
 
     #[test]
     fn date_literal_is_iso() {
-        let d1 = chrono::NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
-        let d2 = chrono::NaiveDate::from_ymd_opt(2025, 2, 1).unwrap();
+        let d1 = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2025, 2, 1).unwrap();
         let v: SqlValue = Range::closed_open(d1, d2).into();
         assert!(matches!(v, SqlValue::RangeLiteral(ref s) if s == "[2025-01-01,2025-02-01)"));
     }

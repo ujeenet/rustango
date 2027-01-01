@@ -1,6 +1,9 @@
 //! The per-tenant user model, `rustango_users`.
 
 use crate::Model;
+use chrono::{DateTime, Utc};
+use rustango::sql::Auto;
+use serde_json::Value;
 
 /// Per-tenant user. Lives in the tenant's storage (schema or
 /// dedicated DB). `is_superuser = true` elevates to org-admin inside
@@ -24,7 +27,7 @@ use crate::Model;
 #[non_exhaustive]
 pub struct User {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     /// Login handle. Unique within this tenant.
     #[rustango(max_length = 64, unique)]
     #[rustango(help_text = "Login name, e.g. `alice`. Unique within the tenant.")]
@@ -68,7 +71,7 @@ pub struct User {
         help_text = "When the account was made, as the app tells it. Imports and edits may change it."
     )]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: DateTime<Utc>,
     /// Set on insert and never rewritten by `save`: SSO drops a link older
     /// than this, so editing `created_at` cannot strand a user's links.
     #[rustango(auto_now_add)]
@@ -76,7 +79,7 @@ pub struct User {
         help_text = "When the row was inserted. Set by the framework; SSO links older than it are dropped."
     )]
     #[rustango(verbose_name = "Joined at")]
-    pub(crate) joined_at: rustango::sql::Auto<chrono::DateTime<chrono::Utc>>,
+    pub(crate) joined_at: Auto<DateTime<Utc>>,
     /// Flexible per-user metadata bag. Store preferences, onboarding
     /// state, app-specific attributes — anything that doesn't need its
     /// own column. Never read by the framework itself.
@@ -85,7 +88,7 @@ pub struct User {
         help_text = "Free-form JSON for your app, e.g. `{\"theme\": \"dark\"}`. The framework never reads it. Default `{}`."
     )]
     #[rustango(verbose_name = "Data")]
-    pub data: serde_json::Value,
+    pub data: Value,
     /// Timestamp of the last password rotation.
     /// Set on every reset / change-password verb. Sessions whose
     /// `iat` is strictly less than this value are rejected by
@@ -96,14 +99,14 @@ pub struct User {
         help_text = "When the password last changed. Security: sessions issued before it are refused."
     )]
     #[rustango(verbose_name = "Password changed at")]
-    pub password_changed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub password_changed_at: Option<DateTime<Utc>>,
     /// Stamped on logout: sessions issued at or before it are refused, on
     /// every device.
     #[rustango(
         help_text = "Set on logout. Security: sessions issued at or before it are refused on every device."
     )]
     #[rustango(verbose_name = "Sessions revoked at")]
-    pub sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub sessions_revoked_at: Option<DateTime<Utc>>,
 }
 
 redacted_debug!(User { id, username, is_superuser, active, created_at, joined_at, data, password_changed_at, sessions_revoked_at; password_hash });
@@ -114,15 +117,15 @@ impl User {
     #[must_use]
     pub fn new(username: impl Into<String>, password_hash: impl Into<String>) -> Self {
         Self {
-            id: rustango::sql::Auto::Unset,
+            id: Auto::Unset,
             username: username.into(),
             password_hash: password_hash.into(),
             email: None,
             is_superuser: false,
             active: true,
-            created_at: chrono::Utc::now(),
-            joined_at: rustango::sql::Auto::Unset,
-            data: serde_json::Value::Object(serde_json::Map::new()),
+            created_at: Utc::now(),
+            joined_at: Auto::Unset,
+            data: Value::Object(serde_json::Map::new()),
             password_changed_at: None,
             sessions_revoked_at: None,
         }
@@ -130,15 +133,15 @@ impl User {
 
     /// When the row was inserted; `None` until it is read back.
     #[must_use]
-    pub fn joined(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+    pub fn joined(&self) -> Option<DateTime<Utc>> {
         self.joined_at.get().copied()
     }
 
     /// Keep an imported account's original insert time, so its SSO links stay.
     /// For trusted import code; `save` never rewrites it.
     #[must_use]
-    pub fn with_joined_at(mut self, at: chrono::DateTime<chrono::Utc>) -> Self {
-        self.joined_at = rustango::sql::Auto::Set(at);
+    pub fn with_joined_at(mut self, at: DateTime<Utc>) -> Self {
+        self.joined_at = Auto::Set(at);
         self
     }
 }

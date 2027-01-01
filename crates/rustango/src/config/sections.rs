@@ -4,7 +4,18 @@
 //! to their `Default::default()`. New fields can be added without
 //! breaking older config files.
 
+use super::NoTenant;
+use crate::auth::login_field::LoginField;
+use crate::server::docs_link::DocsLink;
+#[cfg(all(feature = "manage", feature = "tenancy"))]
+use crate::sql::schema_alias::SchemaAliasRule;
+use crate::sql::PoolTuning;
 use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+use std::path::PathBuf;
+use std::time::Duration;
 
 /// The whole config. Every section is optional and falls back to its
 /// `Default`. The loader fills it from `config/default.toml`, then
@@ -103,6 +114,15 @@ with_setters!(Settings {
     with_migrate => migrate: MigrateSettings,
 });
 
+/// The first of the two that holds text: a blank value counts as unset.
+#[cfg(feature = "admin")]
+fn first_set<'s>(own: &'s Option<String>, fallback: &'s Option<String>) -> Option<&'s str> {
+    [own, fallback]
+        .into_iter()
+        .filter_map(Option::as_deref)
+        .find(|t| !t.trim().is_empty())
+}
+
 impl Settings {
     /// `admin.url_prefix`, else `routes.admin_url`, without a trailing slash.
     #[cfg(any(feature = "admin", feature = "manage"))]
@@ -112,6 +132,30 @@ impl Settings {
             .as_deref()
             .or(self.routes.admin_url.as_deref())
             .map(|p| p.trim_end_matches('/'))
+    }
+
+    /// `[admin] title`, else `[brand] name`.
+    #[cfg(feature = "admin")]
+    pub(crate) fn admin_title(&self) -> Option<&str> {
+        first_set(&self.admin.title, &self.brand.name)
+    }
+
+    /// `[admin] subtitle`, else `[brand] tagline`.
+    #[cfg(feature = "admin")]
+    pub(crate) fn admin_subtitle(&self) -> Option<&str> {
+        first_set(&self.admin.subtitle, &self.brand.tagline)
+    }
+
+    /// `[admin] logo_url`, else `[brand] logo_url`.
+    #[cfg(feature = "admin")]
+    pub(crate) fn admin_logo_url(&self) -> Option<&str> {
+        first_set(&self.admin.logo_url, &self.brand.logo_url)
+    }
+
+    /// `[admin] theme_mode`, else `[brand] theme_mode`.
+    #[cfg(feature = "admin")]
+    pub(crate) fn admin_theme_mode(&self) -> Option<&str> {
+        first_set(&self.admin.theme_mode, &self.brand.theme_mode)
     }
 
     /// The cargo features compiled into this build. Handy on version
@@ -244,9 +288,8 @@ impl McpSettings {
     }
     /// Per-IP cap per minute; `None` when unset or `0`, both unlimited.
     #[must_use]
-    pub fn rate_limit(&self) -> Option<std::num::NonZeroU32> {
-        self.rate_limit_per_minute
-            .and_then(std::num::NonZeroU32::new)
+    pub fn rate_limit(&self) -> Option<NonZeroU32> {
+        self.rate_limit_per_minute.and_then(NonZeroU32::new)
     }
 }
 
@@ -358,9 +401,8 @@ impl DatabaseSettings {
     /// forgetting to forward it here is how a setting ends up parsed,
     /// tested, and applied to nothing.
     #[must_use]
-    pub fn pool_tuning(&self) -> crate::sql::PoolTuning {
-        use std::time::Duration;
-        crate::sql::PoolTuning {
+    pub fn pool_tuning(&self) -> PoolTuning {
+        PoolTuning {
             max_connections: self.pool_max_size,
             min_connections: self.pool_min_size,
             acquire_timeout: self.pool_acquire_timeout_secs.map(Duration::from_secs),
@@ -379,7 +421,8 @@ impl DatabaseSettings {
 
 impl DatabaseSettings {
     /// Work out the backend: `self.backend` if set, else `self.driver`,
-    /// else the scheme of `self.url`. `None` when none is given. The result is
+    /// else the scheme of `self.url`. `None` when none is given, or for a name
+    /// no driver has (connecting refuses it). The result is
     /// always `"postgres"`, `"mysql"` or `"sqlite"`; aliases such as
     /// `"postgresql"` and `"mariadb"` collapse into those.
     ///
@@ -388,27 +431,10 @@ impl DatabaseSettings {
     /// settings are.
     #[must_use]
     pub fn resolved_backend(&self) -> Option<&'static str> {
-        if let Some(b) = self.backend.as_deref().or(self.driver.as_deref()) {
-            return Some(canonicalize_backend(b));
-        }
-        let url = self.url.as_deref()?;
-        let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
-        match scheme.as_str() {
-            "postgres" | "postgresql" => Some("postgres"),
-            "mysql" | "mariadb" => Some("mysql"),
-            "sqlite" => Some("sqlite"),
-            _ => None,
-        }
-    }
-}
-
-/// Map a backend alias to its canonical name.
-fn canonicalize_backend(raw: &str) -> &'static str {
-    match raw.to_ascii_lowercase().as_str() {
-        "postgres" | "postgresql" | "pg" => "postgres",
-        "mysql" | "mariadb" => "mysql",
-        "sqlite" | "sqlite3" => "sqlite",
-        _ => "postgres", // safest guess: most deploys are PG
+        use crate::env::DbDriver;
+        let named = self.backend.as_deref().or(self.driver.as_deref());
+        let name = named.or_else(|| self.url.as_deref()?.split(':').next())?;
+        DbDriver::parse(name).ok().map(DbDriver::scheme)
     }
 }
 
@@ -452,7 +478,7 @@ pub struct AdminSettings {
     pub session_timeout_minutes: Option<u32>,
     /// The "Docs" link signed-in users see: `false` hides it, a URL
     /// replaces it. `None` is the docs of this rustango version.
-    pub docs_link: Option<crate::server::docs_link::DocsLink>,
+    pub docs_link: Option<DocsLink>,
 }
 
 with_setters!(AdminSettings {
@@ -465,15 +491,15 @@ with_setters!(AdminSettings {
     with_url_prefix => url_prefix: Option<String>,
     with_require_access_admin => require_access_admin: Option<bool>,
     with_session_timeout_minutes => session_timeout_minutes: Option<u32>,
-    with_docs_link => docs_link: Option<crate::server::docs_link::DocsLink>,
+    with_docs_link => docs_link: Option<DocsLink>,
 });
 
 impl AdminSettings {
     /// `session_timeout_minutes` as a duration; zero is no limit.
     #[cfg(any(feature = "admin", feature = "tenancy"))]
-    pub(crate) fn session_timeout(&self) -> Option<std::time::Duration> {
+    pub(crate) fn session_timeout(&self) -> Option<Duration> {
         let minutes = self.session_timeout_minutes?;
-        Some(std::time::Duration::from_secs(u64::from(minutes) * 60))
+        Some(Duration::from_secs(u64::from(minutes) * 60))
     }
 }
 
@@ -501,14 +527,14 @@ pub struct TenancySettings {
     /// This and the three caps below fill in
     /// [`TenantPoolsConfig`](crate::tenancy::TenantPoolsConfig): a cap the
     /// app changed in code wins over the setting. `0` fails to load.
-    pub max_cached_database_pools: Option<std::num::NonZeroUsize>,
+    pub max_cached_database_pools: Option<NonZeroUsize>,
     /// Most connections of one such pool. On Postgres a tenant has two
     /// pools, so budget twice this. `None` means 16.
-    pub database_pool_max_connections: Option<std::num::NonZeroU32>,
+    pub database_pool_max_connections: Option<NonZeroU32>,
     /// Most schema-mode tenants whose pools stay open at once. `None` means 16.
-    pub max_cached_scoped_pools: Option<std::num::NonZeroUsize>,
+    pub max_cached_scoped_pools: Option<NonZeroUsize>,
     /// Most connections of one schema-mode tenant's queries pool. `None` means 3.
-    pub scoped_pool_max_connections: Option<std::num::NonZeroU32>,
+    pub scoped_pool_max_connections: Option<NonZeroU32>,
     /// How new tenants are named and placed. Applied by `Cli::with_settings`;
     /// see [`ProvisionSettings`].
     pub provision: Option<ProvisionSettings>,
@@ -562,10 +588,10 @@ pub struct SchemaAliasSettings {
     pub pattern: String,
     /// What aliased queries get with no tenant: `"error"` (the default;
     /// they fail) or `"logical"` (the logical names).
-    pub no_tenant: super::NoTenant,
+    pub no_tenant: NoTenant,
     /// Logical name to template; `{capture}` is replaced. A template with
     /// captures uses every one; one with none is a name all tenants share.
-    pub map: std::collections::BTreeMap<String, String>,
+    pub map: BTreeMap<String, String>,
 }
 
 impl SchemaAliasSettings {
@@ -580,31 +606,25 @@ impl SchemaAliasSettings {
 
     /// The checked rule.
     #[cfg(all(feature = "tenancy", feature = "manage"))]
-    pub(crate) fn rule(
-        &self,
-    ) -> Result<crate::sql::schema_alias::SchemaAliasRule, crate::sql::SchemaAliasError> {
-        crate::sql::schema_alias::SchemaAliasRule::new(
-            &self.pattern,
-            self.no_tenant,
-            self.map.clone(),
-        )
+    pub(crate) fn rule(&self) -> Result<SchemaAliasRule, crate::sql::SchemaAliasError> {
+        SchemaAliasRule::new(&self.pattern, self.no_tenant, self.map.clone())
     }
 }
 
 with_setters!(SchemaAliasSettings {
     with_pattern => pattern: String,
-    with_no_tenant => no_tenant: super::NoTenant,
-    with_map => map: std::collections::BTreeMap<String, String>,
+    with_no_tenant => no_tenant: NoTenant,
+    with_map => map: BTreeMap<String, String>,
 });
 
 with_setters!(TenancySettings {
     with_apex_domain => apex_domain: Option<String>,
     with_schema_aliases => schema_aliases: Option<SchemaAliasSettings>,
     with_sso_central_host => sso_central_host: Option<String>,
-    with_max_cached_database_pools => max_cached_database_pools: Option<std::num::NonZeroUsize>,
-    with_database_pool_max_connections => database_pool_max_connections: Option<std::num::NonZeroU32>,
-    with_max_cached_scoped_pools => max_cached_scoped_pools: Option<std::num::NonZeroUsize>,
-    with_scoped_pool_max_connections => scoped_pool_max_connections: Option<std::num::NonZeroU32>,
+    with_max_cached_database_pools => max_cached_database_pools: Option<NonZeroUsize>,
+    with_database_pool_max_connections => database_pool_max_connections: Option<NonZeroU32>,
+    with_max_cached_scoped_pools => max_cached_scoped_pools: Option<NonZeroUsize>,
+    with_scoped_pool_max_connections => scoped_pool_max_connections: Option<NonZeroU32>,
     with_provision => provision: Option<ProvisionSettings>,
 });
 
@@ -629,7 +649,7 @@ pub struct CacheSettings {
     /// Directory the `"file"` backend stores entries in, one file per
     /// key. Required when `backend = "file"`; without it the resolvers
     /// treat the backend as unknown.
-    pub file_cache_dir: Option<std::path::PathBuf>,
+    pub file_cache_dir: Option<PathBuf>,
     /// Most entries the `"file"` backend keeps; the oldest go first.
     /// `None` means 100 000, `0` no cap.
     pub file_cache_max_entries: Option<usize>,
@@ -732,7 +752,7 @@ pub struct MailSettings {
     /// Directory the `"file"` mail backend writes `.eml` files to
     /// instead of sending. Required with `backend = "file"`: unset, the
     /// resolver returns an error.
-    pub file_email_dir: Option<std::path::PathBuf>,
+    pub file_email_dir: Option<PathBuf>,
 }
 
 with_setters!(MailSettings {
@@ -749,7 +769,7 @@ with_setters!(MailSettings {
     with_admins => admins: Vec<String>,
     with_managers => managers: Vec<String>,
     with_allow_recipients => allow_recipients: Option<Vec<String>>,
-    with_file_email_dir => file_email_dir: Option<std::path::PathBuf>,
+    with_file_email_dir => file_email_dir: Option<PathBuf>,
 });
 
 /// Named storage disks, built into a registry by
@@ -782,7 +802,7 @@ pub struct StorageSettings {
     /// The disk `StorageRegistry::default_disk` returns.
     pub default: Option<String>,
     /// Disks by name.
-    pub disks: std::collections::BTreeMap<String, DiskSettings>,
+    pub disks: BTreeMap<String, DiskSettings>,
 }
 
 /// One storage disk. `driver` picks which of the other keys apply.
@@ -841,6 +861,12 @@ pub struct ServerSettings {
     /// body-limit layer: axum's 2 MiB default still caps typed extractors,
     /// but a handler streaming the raw `Body` reads it uncapped.
     pub max_body_bytes: Option<u64>,
+    /// Compress the answers of the app's own routes, from 1 (fastest) to 9
+    /// (smallest). `None` compresses nothing. Needs the `compression` feature.
+    /// The size of a page with both a secret and a visitor's text can leak
+    /// the secret: send `Cache-Control: no-transform` on it.
+    #[serde(deserialize_with = "compression_level")]
+    pub compression_level: Option<u32>,
     /// Seconds open connections get to finish after SIGTERM before they
     /// are closed. `None` means 20. Keep it under the orchestrator's
     /// grace period (30 s on Kubernetes).
@@ -855,9 +881,33 @@ pub struct ServerSettings {
     /// believed, so logs and per-IP limits see the real client. Empty
     /// trusts none. `Cli::with_trusted_proxies` in code wins.
     pub trusted_proxies: Vec<String>,
+    /// Which threads run the handlers: `"shared"` (default) or `"per-core"`,
+    /// one runtime per CPU core, which needs handlers that never block and a
+    /// `[database] pool_max_size` of at least 2 × (cores + 1). Not on
+    /// Windows. The `RUSTANGO_SERVE_RUNTIME` env var wins over it.
+    pub runtime: Option<super::ServeRuntime>,
+    /// Connections open at once, WebSockets included; the next client waits.
+    /// `None` means 10 000. `RUSTANGO_MAX_CONNECTIONS` wins over it.
+    pub max_connections: Option<NonZeroUsize>,
+    /// Seconds a new connection gets to send its first request head. `None`
+    /// means 30. `RUSTANGO_HEADER_READ_TIMEOUT_SECS` wins over it.
+    pub header_read_timeout_secs: Option<NonZeroU64>,
+    /// Seconds an idle connection stays open for its next request. `None`
+    /// means 75. Keep it above the proxy's idle timeout, or it answers 502.
+    /// `RUSTANGO_KEEP_ALIVE_TIMEOUT_SECS` wins over it.
+    pub keep_alive_timeout_secs: Option<NonZeroU64>,
     /// Per-route body caps and timeouts, keyed by the route pattern as
     /// registered, e.g. `[server.routes."/api/uploads"]`.
-    pub routes: std::collections::BTreeMap<String, RouteLimits>,
+    pub routes: BTreeMap<String, RouteLimits>,
+}
+
+fn compression_level<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    match Option::deserialize(d)? {
+        Some(n) if !(1..=9).contains(&n) => Err(serde::de::Error::custom(
+            "must be 1 to 9; leave it out for no compression",
+        )),
+        level => Ok(level),
+    }
 }
 
 /// One `[server.routes."<pattern>"]` entry. Each value replaces the
@@ -875,10 +925,10 @@ pub struct RouteLimits {
 impl ServerSettings {
     /// The drain deadline `runserver` uses.
     #[must_use]
-    pub fn drain_timeout(&self) -> std::time::Duration {
+    pub fn drain_timeout(&self) -> Duration {
         self.shutdown_timeout_secs.map_or(
             crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT,
-            std::time::Duration::from_secs,
+            Duration::from_secs,
         )
     }
 }
@@ -924,7 +974,7 @@ pub struct AuthSettings {
     pub hash_wait_ms: Option<u64>,
     /// What tenant users sign in with: `"username"` (default) or
     /// `"email"` (needs the `sso` feature). Emails must be unique per tenant.
-    pub login_field: Option<crate::auth::login_field::LoginField>,
+    pub login_field: Option<LoginField>,
 }
 
 with_setters!(AuthSettings {
@@ -939,7 +989,7 @@ with_setters!(AuthSettings {
     with_login_global_limit => login_global_limit: Option<u32>,
     with_login_global_window_secs => login_global_window_secs: Option<u64>,
     with_hash_wait_ms => hash_wait_ms: Option<u64>,
-    with_login_field => login_field: Option<crate::auth::login_field::LoginField>,
+    with_login_field => login_field: Option<LoginField>,
 });
 
 /// JWT lifetimes. The defaults match
@@ -984,7 +1034,7 @@ pub struct BrandSettings {
     /// Local logo file for the operator console, relative to the
     /// working directory. Read once at boot with the tenant upload
     /// checks (PNG, JPEG, WebP or ICO; size cap) and served by the console.
-    pub logo_path: Option<std::path::PathBuf>,
+    pub logo_path: Option<PathBuf>,
     /// Accent color in hex, such as `"#2c6fb0"`. Tints primary buttons,
     /// links and the active nav item in the admin, the operator console
     /// and the built-in error pages; the tenant admin uses `Org.primary_color`.
@@ -1004,18 +1054,18 @@ pub struct BrandSettings {
 pub struct ThemeSettings {
     /// CSS file, relative to the working directory, such as
     /// `"static/theme.css"`. Read once at boot.
-    pub css: Option<std::path::PathBuf>,
+    pub css: Option<PathBuf>,
 }
 
 with_setters!(ThemeSettings {
-    with_css => css: Option<std::path::PathBuf>,
+    with_css => css: Option<PathBuf>,
 });
 
 with_setters!(BrandSettings {
     with_name => name: Option<String>,
     with_tagline => tagline: Option<String>,
     with_logo_url => logo_url: Option<String>,
-    with_logo_path => logo_path: Option<std::path::PathBuf>,
+    with_logo_path => logo_path: Option<PathBuf>,
     with_primary_color => primary_color: Option<String>,
     with_theme_mode => theme_mode: Option<String>,
 });
@@ -1335,8 +1385,8 @@ fn redacted_url(v: &Option<String>) -> Option<String> {
     v.as_deref().map(crate::sql::connect_diagnosis::redact)
 }
 
-impl std::fmt::Debug for DatabaseSettings {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for DatabaseSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DatabaseSettings")
             .field("url", &redacted_url(&self.url))
             .field("driver", &self.driver)
@@ -1362,8 +1412,8 @@ impl std::fmt::Debug for DatabaseSettings {
     }
 }
 
-impl std::fmt::Debug for CacheSettings {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for CacheSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CacheSettings")
             .field("backend", &self.backend)
             .field("redis_url", &redacted_url(&self.redis_url))
@@ -1376,8 +1426,8 @@ impl std::fmt::Debug for CacheSettings {
     }
 }
 
-impl std::fmt::Debug for MailSettings {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for MailSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MailSettings")
             .field("backend", &self.backend)
             .field("smtp_host", &self.smtp_host)
@@ -1397,8 +1447,8 @@ impl std::fmt::Debug for MailSettings {
     }
 }
 
-impl std::fmt::Debug for DiskSettings {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for DiskSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DiskSettings")
             .field("driver", &self.driver)
             .field("cdn", &self.cdn)
@@ -1440,7 +1490,7 @@ mod tests {
         let set: DatabaseSettings = toml::from_str("pool_idle_ping_secs = 90").expect("valid TOML");
         assert_eq!(
             set.pool_tuning().idle_ping_after,
-            Some(std::time::Duration::from_secs(90))
+            Some(Duration::from_secs(90))
         );
     }
 
@@ -1456,6 +1506,13 @@ mod tests {
             set.pool_tuning().sqlite_synchronous,
             Some(SqliteSynchronous::Full)
         );
+        // As the environment variable: any letter case.
+        let upper: DatabaseSettings =
+            toml::from_str("sqlite_synchronous = \"FULL\"").expect("valid TOML");
+        assert_eq!(
+            upper.pool_tuning().sqlite_synchronous,
+            Some(SqliteSynchronous::Full)
+        );
         assert!(toml::from_str::<DatabaseSettings>("sqlite_synchronous = \"fast\"").is_err());
     }
 
@@ -1463,7 +1520,6 @@ mod tests {
     #[test]
     fn sqlite_memory_stats_and_checkpoint_parse_into_the_tuning() {
         use crate::sql::SqliteCheckpoint;
-        use std::time::Duration;
         let unset: DatabaseSettings = toml::from_str("").expect("valid TOML");
         assert!(!unset.pool_tuning().sqlite_memory_stats);
         assert_eq!(unset.pool_tuning().sqlite_checkpoint, None);
@@ -1534,6 +1590,16 @@ mod tests {
         assert_eq!(s.resolved_backend(), Some("mysql"));
     }
 
+    /// A typo is not Postgres: the connection refuses the same name.
+    #[test]
+    fn resolved_backend_of_an_unknown_name_is_none() {
+        let s = DatabaseSettings {
+            backend: Some("sqllite".into()),
+            ..Default::default()
+        };
+        assert_eq!(s.resolved_backend(), None);
+    }
+
     #[test]
     fn resolved_backend_sniffs_from_url_scheme() {
         let s = DatabaseSettings {
@@ -1596,7 +1662,6 @@ mod tests {
 
     #[test]
     fn admin_docs_link_is_a_switch_or_a_checked_url() {
-        use crate::server::docs_link::DocsLink;
         let read = |line: &str| toml::from_str::<AdminSettings>(line);
         assert_eq!(
             read("docs_link = false").unwrap().docs_link,
@@ -1682,8 +1747,8 @@ pub struct MigrateSettings {
     pub database_url: Option<String>,
 }
 
-impl std::fmt::Debug for MigrateSettings {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for MigrateSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MigrateSettings")
             .field("engine", &self.engine)
             .field("boot", &self.boot)

@@ -2,14 +2,16 @@
 //! one, through a merge node when the branches commute, or by moving one
 //! leaf on top of the other.
 
+use crate::migrate::library;
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::load::{load_file, Loaded};
 use super::state::Target;
-use super::{Code, LoadError};
+use super::{load, Code, LoadError};
 
 fn err(code: Code, at: impl Into<String>, msg: impl Into<String>) -> LoadError {
     LoadError::new(code, at, msg)
@@ -19,12 +21,12 @@ fn err(code: Code, at: impl Into<String>, msg: impl Into<String>) -> LoadError {
 /// names of replaced ids remapped), and the next free index on disk.
 fn graph_files(folder: &Path) -> Result<(Vec<Loaded>, u32), LoadError> {
     let files = folder_files(folder)?;
-    let next = next_index(&files);
+    let next = load::next_index(&files);
     let mut p = super::load::Project {
         files,
         ..Default::default()
     };
-    super::load::remap_replaced(&mut p);
+    load::remap_replaced(&mut p);
     Ok((p.files, next))
 }
 
@@ -32,7 +34,7 @@ fn graph_files(folder: &Path) -> Result<(Vec<Loaded>, u32), LoadError> {
 /// two leaves).
 fn folder_files(folder: &Path) -> Result<Vec<Loaded>, LoadError> {
     let at = folder.display().to_string();
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(folder)
+    let mut paths: Vec<PathBuf> = fs::read_dir(folder)
         .map_err(|e| err(Code::Io, &at, e.to_string()))?
         .filter_map(Result::ok)
         .map(|e| e.path())
@@ -42,7 +44,7 @@ fn folder_files(folder: &Path) -> Result<Vec<Loaded>, LoadError> {
     paths
         .iter()
         .map(|p| {
-            let text = std::fs::read_to_string(p)
+            let text = fs::read_to_string(p)
                 .map_err(|e| err(Code::Io, p.display().to_string(), e.to_string()))?;
             load_file(p, &text)
         })
@@ -63,17 +65,9 @@ fn leaves(files: &[Loaded]) -> BTreeMap<Target, Vec<&Loaded>> {
     out
 }
 
-fn next_index(files: &[Loaded]) -> u32 {
-    files
-        .iter()
-        .filter_map(|f| crate::migrate::file::extract_index(&f.file.id))
-        .max()
-        .map_or(1, |n| n + 1)
-}
-
 fn write(path: &Path, body: &Value) -> Result<(), LoadError> {
     let text = format!("{}\n", serde_json::to_string_pretty(body).expect("json"));
-    std::fs::write(path, text).map_err(|e| err(Code::Io, path.display().to_string(), e.to_string()))
+    fs::write(path, text).map_err(|e| err(Code::Io, path.display().to_string(), e.to_string()))
 }
 
 /// Write `<n>_merge.json` over the folder's two (or more) leaves of one
@@ -83,7 +77,7 @@ fn write(path: &Path, body: &Value) -> Result<(), LoadError> {
 /// # Errors
 /// Fewer than two leaves, a load error, or [`Code::Conflict`].
 pub(crate) fn merge(dir: &Path, folder: &Path) -> Result<PathBuf, LoadError> {
-    crate::migrate::library::refuse_marked(folder)?;
+    library::refuse_marked(folder)?;
     let (files, next) = graph_files(folder)?;
     let all = leaves(&files);
     let Some((target, ls)) = all.iter().find(|(_, l)| l.len() > 1) else {
@@ -97,14 +91,17 @@ pub(crate) fn merge(dir: &Path, folder: &Path) -> Result<PathBuf, LoadError> {
     let path = folder.join(format!("{id}.json"));
     let mut parents: Vec<&str> = ls.iter().map(|l| l.file.id.as_str()).collect();
     parents.sort_unstable();
-    let mut body = serde_json::json!({
+    let mut body = json!({
         "engine": 2, "id": id, "app": ls[0].file.app,
         "target": target.as_str(), "parents": parents, "operations": [],
     });
+    if let Some(db) = &ls[0].file.database {
+        body["database"] = db.as_str().into();
+    }
     super::format::stamp(&mut body, &path.display().to_string())?;
     write(&path, &body)?;
-    if let Err(e) = super::load::load_project(dir) {
-        let _ = std::fs::remove_file(&path);
+    if let Err(e) = load::load_project(dir) {
+        let _ = fs::remove_file(&path);
         return Err(e);
     }
     Ok(path)
@@ -116,7 +113,7 @@ pub(crate) fn merge(dir: &Path, folder: &Path) -> Result<PathBuf, LoadError> {
 /// # Errors
 /// No such file, or one that does not load.
 pub(crate) fn leaf_file(folder: &Path, id: &str) -> Result<Loaded, LoadError> {
-    crate::migrate::library::refuse_marked(folder)?;
+    library::refuse_marked(folder)?;
     let (files, _) = graph_files(folder)?;
     find_id(&files, folder, id).cloned()
 }
@@ -145,7 +142,7 @@ pub(crate) fn rebase(
     shared: bool,
     force: bool,
 ) -> Result<PathBuf, LoadError> {
-    crate::migrate::library::refuse_marked(folder)?;
+    library::refuse_marked(folder)?;
     let (files, next) = graph_files(folder)?;
     let all = leaves(&files);
     let mine = find_id(&files, folder, id)?;
@@ -173,28 +170,28 @@ pub(crate) fn rebase(
     let slug = id.split_once('_').map_or(id, |(_, s)| s);
     let new_id = format!("{next:04}_{slug}");
     let original =
-        std::fs::read_to_string(&mine.path).map_err(|e| err(Code::Io, &mine.at, e.to_string()))?;
+        fs::read_to_string(&mine.path).map_err(|e| err(Code::Io, &mine.at, e.to_string()))?;
     let mut body: Value =
         serde_json::from_str(&original).map_err(|e| err(Code::File, &mine.at, e.to_string()))?;
     body["id"] = Value::String(new_id.clone());
-    body["parents"] = serde_json::json!([onto.file.id]);
+    body["parents"] = json!([onto.file.id]);
     let path = folder.join(format!("{new_id}.json"));
     // The original steps aside (not loaded), and goes only once the moved
     // project loads and replays: a bad rebase never loses the file.
     let old = mine.path.clone();
     let aside = old.with_extension("json.rebase");
-    std::fs::rename(&old, &aside).map_err(|e| err(Code::Io, &mine.at, e.to_string()))?;
-    let moved = super::load::load_project(dir)
-        .and_then(|p| super::load::replay(&p))
+    fs::rename(&old, &aside).map_err(|e| err(Code::Io, &mine.at, e.to_string()))?;
+    let moved = load::load_project(dir)
+        .and_then(|p| load::replay(&p))
         .and_then(|r| {
             let state = r.states.get(&mine.file.target).cloned().unwrap_or_default();
             rebase_ops(&mut body, state, mine.file.target, &mine.at);
             write(&path, &body)?;
-            super::load::load_project(dir).and_then(|p| super::load::replay(&p))
+            load::load_project(dir).and_then(|p| load::replay(&p))
         });
     if let Err(e) = moved {
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::rename(&aside, &old);
+        let _ = fs::remove_file(&path);
+        let _ = fs::rename(&aside, &old);
         return Err(err(
             e.code,
             e.at,
@@ -205,7 +202,7 @@ pub(crate) fn rebase(
             ),
         ));
     }
-    std::fs::remove_file(&aside).map_err(|e| err(Code::Io, &mine.at, e.to_string()))?;
+    fs::remove_file(&aside).map_err(|e| err(Code::Io, &mine.at, e.to_string()))?;
     Ok(path)
 }
 
@@ -220,6 +217,7 @@ fn rebase_ops(body: &mut Value, mut state: super::state::State, target: Target, 
         return;
     };
     let mut kept = Vec::new();
+    let mut created = super::replay::Created::default();
     let mut live = true;
     for (i, mut o) in std::mem::take(ops).into_iter().enumerate() {
         let table = state.tables.get(o["table"].as_str().unwrap_or_default());
@@ -241,14 +239,14 @@ fn rebase_ops(body: &mut Value, mut state: super::state::State, target: Target, 
                 }
             }
             (true, Some("alter_table_comment"), Some(t)) => {
-                o["from"] = serde_json::json!(t.comment);
+                o["from"] = json!(t.comment);
             }
             _ => {}
         }
         // Past an op that does not replay, the rest stays as written.
         live = live
             && super::make::decode_one(&o, &format!("{at}#/operations/{i}"))
-                .and_then(|op| super::replay::apply(&mut state, &op, at, &ctx, &[]))
+                .and_then(|op| super::replay::apply(&mut state, &op, at, &ctx, &mut created))
                 .is_ok();
         kept.push(o);
     }
@@ -296,7 +294,7 @@ mod tests {
     fn rebase_moves_a_branch_that_does_not_commute() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let body = json!({"engine": 2, "format": 1, "id": "0001_t", "app": "project",
             "target": "tenant", "parents": [], "operations": [{"op": "create_table", "v": 1,
             "table": {"name": "t", "scope": "tenant", "fields": [
@@ -308,13 +306,13 @@ mod tests {
         assert_eq!(merge(&dir, &dir).unwrap_err().code, Code::Conflict);
         let moved = rebase(&dir, &dir, "0002_color50", false, false, false)
             .unwrap_or_else(|e| panic!("{e}"));
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&moved).unwrap()).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&moved).unwrap()).unwrap();
         assert_eq!(v["parents"], json!(["0002_color40"]));
         assert_eq!(
             v["operations"][0]["changes"]["max_length"],
             json!({"from": 40, "to": 50})
         );
-        let state = super::super::load::replay(&super::super::load::load_project(&dir).unwrap())
+        let state = load::replay(&load::load_project(&dir).unwrap())
             .unwrap()
             .states
             .remove(&Target::Tenant)
@@ -332,7 +330,7 @@ mod tests {
         for to in ["0004_d", "0006_f"] {
             let tmp = tempfile::tempdir().unwrap();
             let dir = tmp.path().join("migrations");
-            std::fs::create_dir_all(&dir).unwrap();
+            fs::create_dir_all(&dir).unwrap();
             let ids = ["0001_a", "0002_b", "0003_c", "0004_d", "0005_e", "0006_f"];
             let mut parent: Vec<&str> = Vec::new();
             for id in ids {
@@ -348,10 +346,9 @@ mod tests {
             put(&dir, "0007_a", &[tip], "t7a");
             put(&dir, "0007_b", &[tip], "t7b");
             let merged = merge(&dir, &dir).unwrap_or_else(|e| panic!("{to}: {e}"));
-            let v: Value =
-                serde_json::from_str(&std::fs::read_to_string(&merged).unwrap()).unwrap();
+            let v: Value = serde_json::from_str(&fs::read_to_string(&merged).unwrap()).unwrap();
             assert_eq!(v["parents"], json!(["0007_a", "0007_b"]), "{to}");
-            std::fs::remove_file(&merged).unwrap();
+            fs::remove_file(&merged).unwrap();
             rebase(&dir, &dir, "0007_b", false, false, false)
                 .unwrap_or_else(|e| panic!("{to}: {e}"));
         }

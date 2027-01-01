@@ -9,9 +9,9 @@
 
 use std::sync::OnceLock;
 
-use rustango::sql::fetch_with_prefetch;
+use rustango::sql::{fetch_with_prefetch, PgPool};
 use rustango::sql::{sqlx, Auto, ForeignKey};
-use rustango::Model;
+use rustango::{sql, Model};
 use tokio::sync::Mutex;
 
 #[derive(Model, Debug, Clone)]
@@ -40,16 +40,16 @@ fn lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn setup(pool: &rustango::sql::PgPool) {
+async fn setup(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "rustango_pf_post" CASCADE"#)
         .execute(pool)
         .await
@@ -180,14 +180,10 @@ async fn on_reads_are_counted_and_stay_flat() {
         p.save(&pool.clone().into()).await.unwrap();
     }
     assert_num_queries(1, async {
-        let rows = rustango::sql::annotate_count_children_on(
-            Author::objects(),
-            "rustango_pf_post",
-            "author",
-            &pool,
-        )
-        .await
-        .unwrap();
+        let rows =
+            sql::annotate_count_children_on(Author::objects(), "rustango_pf_post", "author", &pool)
+                .await
+                .unwrap();
         assert_eq!(rows.len(), 3);
     })
     .await;
@@ -206,7 +202,7 @@ async fn on_reads_are_counted_and_stay_flat() {
         assert_eq!(page.unwrap().total, 3);
         let q = Author::objects().compile().unwrap();
         assert_eq!(
-            rustango::sql::select_rows_pool::<Author>(&q, &pool.clone().into())
+            sql::select_rows_pool::<Author>(&q, &pool.clone().into())
                 .await
                 .unwrap()
                 .len(),

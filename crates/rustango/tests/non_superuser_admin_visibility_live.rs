@@ -21,10 +21,12 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::auth::permissions::{
     assign_role, auto_create_permissions, get_or_create_role, grant_role_perm, user_permissions,
+    Grantor, UserId,
 };
 use rustango::auth::User;
-use rustango::sql::sqlx;
+use rustango::migrate;
 use rustango::sql::Pool;
+use rustango::sql::{sqlx, PgPool};
 use tower::ServiceExt;
 
 use tokio::sync::Mutex;
@@ -40,22 +42,18 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn fresh(pool: &rustango::sql::PgPool) {
-    rustango::migrate::drop_all(&pool.clone().into())
-        .await
-        .unwrap();
-    rustango::migrate::apply_all(&pool.clone().into())
-        .await
-        .unwrap();
+async fn fresh(pool: &PgPool) {
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     for t in [
         "rustango_user_permissions",
         "rustango_user_roles",
@@ -167,7 +165,7 @@ async fn non_superuser_with_view_perm_sees_model_in_admin() {
         .await
         .unwrap();
     grant_role_perm(
-        rustango::auth::permissions::Grantor::System,
+        Grantor::System,
         role_id,
         "rustango_users.view",
         &pool.clone().into(),
@@ -175,20 +173,17 @@ async fn non_superuser_with_view_perm_sees_model_in_admin() {
     .await
     .unwrap();
     assign_role(
-        rustango::auth::permissions::Grantor::System,
-        rustango::auth::permissions::UserId::new(user_id),
+        Grantor::System,
+        UserId::new(user_id),
         role_id,
         &pool.clone().into(),
     )
     .await
     .unwrap();
 
-    let perms = user_permissions(
-        rustango::auth::permissions::UserId::new(user_id),
-        &pool.clone().into(),
-    )
-    .await
-    .unwrap();
+    let perms = user_permissions(UserId::new(user_id), &pool.clone().into())
+        .await
+        .unwrap();
     assert!(
         perms.iter().any(|p| p == "rustango_users.view"),
         "user should have rustango_users.view in effective set; got {perms:?}"

@@ -11,7 +11,17 @@
 #[path = "support/doc_snippet.rs"]
 mod doc_snippet;
 
+use axum::http::StatusCode;
+#[cfg(feature = "config")]
+use rustango::config::Settings;
 use rustango::email::{send_mail, Email, InMemoryMailer, MailError};
+#[cfg(feature = "config")]
+use std::fs;
+#[cfg(feature = "config")]
+use std::path::Path;
+use std::sync::Arc;
+#[cfg(feature = "jobs")]
+use std::time::{Duration, Instant};
 
 #[tokio::test]
 async fn email_sends_through_the_mailer_and_is_captured() {
@@ -280,7 +290,7 @@ async fn render_welcome(mailer: rustango::email::BoxedMailer) -> Result<(), Box<
 }
 
 /// POST `body` as JSON to `/contact` on `app`.
-async fn post_contact(app: axum::Router, body: &str) -> axum::http::StatusCode {
+async fn post_contact(app: axum::Router, body: &str) -> StatusCode {
     use tower::ServiceExt as _;
     let req = axum::http::Request::post("/contact")
         .header("content-type", "application/json")
@@ -291,8 +301,7 @@ async fn post_contact(app: axum::Router, body: &str) -> axum::http::StatusCode {
 
 #[tokio::test]
 async fn the_contact_handler_sends_through_the_extension_mailer() {
-    use axum::http::StatusCode;
-    let mailer = std::sync::Arc::new(InMemoryMailer::new());
+    let mailer = Arc::new(InMemoryMailer::new());
     let app = sync_app::contact::router(mailer.clone());
 
     let ok = post_contact(
@@ -318,12 +327,11 @@ async fn the_contact_handler_sends_through_the_extension_mailer() {
 #[cfg(feature = "jobs")]
 #[tokio::test]
 async fn the_queued_contact_handler_answers_at_once_and_a_worker_sends() {
-    use axum::http::StatusCode;
     use rustango::email::jobs::{register_email_job, EmailJobConfig};
     use rustango::jobs::{InMemoryJobQueue, JobQueue};
 
-    let mailer = std::sync::Arc::new(InMemoryMailer::new());
-    let queue = std::sync::Arc::new(InMemoryJobQueue::with_workers(1));
+    let mailer = Arc::new(InMemoryMailer::new());
+    let queue = Arc::new(InMemoryJobQueue::with_workers(1));
     register_email_job(&*queue, EmailJobConfig::new(mailer.clone())).await;
     queue.start().await;
     let app = queued_app::contact::router(queue.clone());
@@ -334,9 +342,9 @@ async fn the_queued_contact_handler_answers_at_once_and_a_worker_sends() {
     )
     .await;
     assert_eq!(ok, StatusCode::ACCEPTED);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    while mailer.sent().is_empty() && std::time::Instant::now() < deadline {
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while mailer.sent().is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(mailer.sent().len(), 1, "a worker sent the queued email");
 
@@ -355,9 +363,9 @@ async fn the_queued_contact_handler_answers_at_once_and_a_worker_sends() {
 #[cfg(feature = "config")]
 #[test]
 fn the_documented_mail_keys_all_deserialize() {
-    let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
     for dir in ["", "de", "es", "fr"] {
-        let page = std::fs::read_to_string(docs.join(dir).join("email.md")).unwrap();
+        let page = fs::read_to_string(docs.join(dir).join("email.md")).unwrap();
         let block = page
             .split("```toml\n")
             .skip(1)
@@ -365,10 +373,8 @@ fn the_documented_mail_keys_all_deserialize() {
             .find(|block| block.contains("[mail]"))
             .expect("a toml block with [mail]");
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("default.toml"), block).unwrap();
-        let mail = rustango::config::Settings::load_from(tmp.path(), "dev")
-            .unwrap()
-            .mail;
+        fs::write(tmp.path().join("default.toml"), block).unwrap();
+        let mail = Settings::load_from(tmp.path(), "dev").unwrap().mail;
         assert_eq!(mail.backend.as_deref(), Some("smtp"));
         assert_eq!(mail.smtp_host.as_deref(), Some("smtp.example.com"));
         assert_eq!(mail.smtp_port, Some(587));
@@ -393,9 +399,9 @@ fn the_documented_mail_keys_all_deserialize() {
 #[tokio::test]
 async fn mail_goes_only_to_the_allowed_recipients() {
     use rustango::email::RecipientAllowList;
-    let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
     for dir in ["", "de", "es", "fr"] {
-        let page = std::fs::read_to_string(docs.join(dir).join("email.md")).unwrap();
+        let page = fs::read_to_string(docs.join(dir).join("email.md")).unwrap();
         let block = page
             .split("```toml\n")
             .skip(1)
@@ -403,10 +409,8 @@ async fn mail_goes_only_to_the_allowed_recipients() {
             .find(|block| block.contains("\nallow_recipients"))
             .expect("a toml block with allow_recipients");
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("default.toml"), block).unwrap();
-        let mut mail = rustango::config::Settings::load_from(tmp.path(), "dev")
-            .unwrap()
-            .mail;
+        fs::write(tmp.path().join("default.toml"), block).unwrap();
+        let mut mail = Settings::load_from(tmp.path(), "dev").unwrap().mail;
         mail.backend = Some("null".into());
         let mailer = rustango::email::from_settings(&mail).unwrap();
         let to = |a: &str| Email::new().to(a).subject("s").body("b");
@@ -418,7 +422,7 @@ async fn mail_goes_only_to_the_allowed_recipients() {
 
     let my_mailer = InMemoryMailer::new();
     let list = RecipientAllowList::parse(["*@example.com"]).unwrap();
-    let mailer = list.wrap(std::sync::Arc::new(my_mailer));
+    let mailer = list.wrap(Arc::new(my_mailer));
     let live = Email::new().to("eve@live.test").subject("s").body("b");
     assert_eq!(
         live.send(&*mailer).await.unwrap_err().to_string(),

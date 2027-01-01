@@ -69,6 +69,10 @@
 //! [`NotificationDispatch`]: crate::notifications::NotificationDispatch
 //! [`NotificationResult`]: crate::notifications::NotificationResult
 
+use crate::core::ModelSchema;
+use crate::sql::Pool;
+use serde_json::Value;
+use std::future::Future;
 use std::sync::Arc;
 
 use crate::email::{BoxedMailer, Email};
@@ -119,9 +123,9 @@ pub trait Notifiable {
 #[derive(Debug, Clone, Default)]
 pub struct NotificationDispatch {
     pub email: Option<Email>,
-    pub database: Option<serde_json::Value>,
+    pub database: Option<Value>,
     pub log: Option<String>,
-    pub broadcast: Option<serde_json::Value>,
+    pub broadcast: Option<Value>,
 }
 
 impl NotificationDispatch {
@@ -153,10 +157,7 @@ pub trait Notification<N: Notifiable> {
 /// Broadcast callback — invoked once per `notify()` call when the dispatch
 /// has a `broadcast` payload. Wire a WebSocket / SSE / pub-sub here.
 pub type BroadcastFn = Arc<
-    dyn Fn(
-            serde_json::Value,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+    dyn Fn(Value) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
         + Send
         + Sync,
 >;
@@ -168,7 +169,7 @@ pub type BroadcastFn = Arc<
 #[derive(Default, Clone)]
 pub struct NotificationContext {
     mailer: Option<BoxedMailer>,
-    database_pool: Option<crate::sql::Pool>,
+    database_pool: Option<Pool>,
     database_table: Option<String>,
     broadcast: Option<BroadcastFn>,
 }
@@ -191,11 +192,7 @@ impl NotificationContext {
     ///
     /// Works on every backend.
     #[must_use]
-    pub fn with_database(
-        mut self,
-        pool: impl Into<crate::sql::Pool>,
-        table: impl Into<String>,
-    ) -> Self {
+    pub fn with_database(mut self, pool: impl Into<Pool>, table: impl Into<String>) -> Self {
         self.database_pool = Some(pool.into());
         self.database_table = Some(table.into());
         self
@@ -205,8 +202,8 @@ impl NotificationContext {
     #[must_use]
     pub fn with_broadcast<F, Fut>(mut self, callback: F) -> Self
     where
-        F: Fn(serde_json::Value) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
     {
         self.broadcast = Some(Arc::new(move |v| Box::pin(callback(v))));
         self
@@ -346,11 +343,11 @@ pub async fn notify_many<N: Notifiable, T: Notification<N>>(
 }
 
 async fn insert_database_notification(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     table: &str,
     notifiable_id: i64,
     kind: &str,
-    payload: &serde_json::Value,
+    payload: &Value,
 ) -> Result<(), String> {
     use crate::core::SqlValue;
     validate_table_name(table)?;
@@ -372,8 +369,9 @@ async fn insert_database_notification(
 ///
 /// The name is runtime config, so the schema is leaked once per distinct
 /// name; the cache holds table names only, never tenant data.
-fn notification_schema(table: &str) -> &'static crate::core::ModelSchema {
-    use crate::core::{FieldSchema, FieldType, ModelSchema};
+fn notification_schema(table: &str) -> &'static ModelSchema {
+    use crate::core::FieldSchema;
+    use crate::core::FieldType;
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<HashMap<String, &'static ModelSchema>>> = OnceLock::new();
@@ -431,8 +429,12 @@ pub async fn should_send_throttled(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "cache")]
+    use crate::cache::{CacheError, InMemoryCache};
     use crate::email::{Email, InMemoryMailer, Mailer};
     use std::sync::Mutex;
+    #[cfg(feature = "cache")]
+    use tokio::sync::Barrier;
 
     struct TestUser {
         id: i64,
@@ -523,7 +525,7 @@ mod tests {
 
     #[tokio::test]
     async fn broadcast_callback_fires() {
-        let captured: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
         let cap = captured.clone();
         let ctx = NotificationContext::new().with_broadcast(move |payload| {
             let cap = cap.clone();
@@ -592,7 +594,6 @@ mod tests {
     #[cfg(feature = "cache")]
     #[tokio::test]
     async fn throttle_helper_allows_first_send_blocks_repeat() {
-        use crate::cache::InMemoryCache;
         let cache = InMemoryCache::new();
         assert!(should_send_throttled(&cache, "k", Duration::from_secs(60)).await);
         assert!(!should_send_throttled(&cache, "k", Duration::from_secs(60)).await);
@@ -602,18 +603,18 @@ mod tests {
     #[cfg(feature = "cache")]
     #[tokio::test]
     async fn concurrent_throttle_calls_send_once() {
-        use crate::cache::{Cache, CacheError, InMemoryCache};
+        use crate::cache::Cache;
         const N: usize = 8;
         /// Holds every `exists` until all callers have checked, so a
         /// check-then-set races every time.
-        struct Gated(InMemoryCache, tokio::sync::Barrier);
+        struct Gated(InMemoryCache, Barrier);
         #[async_trait::async_trait]
         impl Cache for Gated {
             async fn touch(
                 &self,
                 _: &str,
                 _: Option<std::time::Duration>,
-            ) -> Result<bool, crate::cache::CacheError> {
+            ) -> Result<bool, CacheError> {
                 Ok(false)
             }
             async fn get(&self, k: &str) -> Result<Option<String>, CacheError> {
@@ -642,7 +643,7 @@ mod tests {
                 self.0.add(k, v, ttl).await
             }
         }
-        let cache = Gated(InMemoryCache::new(), tokio::sync::Barrier::new(N));
+        let cache = Gated(InMemoryCache::new(), Barrier::new(N));
         let sent = futures_util::future::join_all(
             (0..N).map(|_| should_send_throttled(&cache, "k", Duration::from_secs(60))),
         )

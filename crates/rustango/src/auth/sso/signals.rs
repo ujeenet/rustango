@@ -21,6 +21,7 @@
 //! });
 //! ```
 
+use crate::sql;
 use std::future::Future;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -85,8 +86,9 @@ pub struct SsoSignedInContext {
     pub pool: Pool,
 }
 
-type SignedUpReceiver = Arc<dyn Fn(SsoSignedUpContext) -> ReceiverFuture + Send + Sync>;
-type SignedInReceiver = Arc<dyn Fn(SsoSignedInContext) -> ReceiverFuture + Send + Sync>;
+type Receiver<C> = Arc<dyn Fn(C) -> ReceiverFuture + Send + Sync>;
+type SignedUpReceiver = Receiver<SsoSignedUpContext>;
+type SignedInReceiver = Receiver<SsoSignedInContext>;
 
 fn signed_up() -> &'static RwLock<Vec<(ReceiverId, SignedUpReceiver)>> {
     static REG: OnceLock<RwLock<Vec<(ReceiverId, SignedUpReceiver)>>> = OnceLock::new();
@@ -172,7 +174,7 @@ pub struct SsoSignupDecidedContext {
 }
 
 #[cfg(feature = "tenancy")]
-type DecidedReceiver = Arc<dyn Fn(SsoSignupDecidedContext) -> ReceiverFuture + Send + Sync>;
+type DecidedReceiver = Receiver<SsoSignupDecidedContext>;
 
 #[cfg(feature = "tenancy")]
 fn decided() -> &'static RwLock<Vec<(ReceiverId, DecidedReceiver)>> {
@@ -202,11 +204,7 @@ pub fn disconnect_sso_signup_decided(id: ReceiverId) -> bool {
 pub(crate) fn send_signup_decided(ctx: SsoSignupDecidedContext) {
     let on = ctx.pool.clone();
     let pool = on.clone();
-    crate::sql::after_commit_on(&on, move || {
-        for r in snapshot(decided()) {
-            spawn(&pool, r(ctx.clone()));
-        }
-    });
+    sql::after_commit_on(&on, move || send_all(decided(), &pool, &ctx));
 }
 
 /// Remove every SSO-signal receiver and the claim names; for tests.
@@ -249,18 +247,27 @@ pub(crate) fn send_after_commit(up: Option<SsoSignedUpContext>, inn: Option<SsoS
         return;
     };
     let pool = on.clone();
-    crate::sql::after_commit_on(&on, move || {
+    sql::after_commit_on(&on, move || {
         if let Some(ctx) = up {
-            for r in snapshot(signed_up()) {
-                spawn(&pool, r(ctx.clone()));
-            }
+            send_all(signed_up(), &pool, &ctx);
         }
         if let Some(ctx) = inn {
-            for r in snapshot(signed_in()) {
-                spawn(&pool, r(ctx.clone()));
-            }
+            send_all(signed_in(), &pool, &ctx);
         }
     });
+}
+
+/// Each receiver is called on its own task, so a panic before its first
+/// await stops neither the sign-in nor the others.
+fn send_all<C: Clone + Send + 'static>(
+    reg: &RwLock<Vec<(ReceiverId, Receiver<C>)>>,
+    pool: &Pool,
+    ctx: &C,
+) {
+    for r in snapshot(reg) {
+        let ctx = ctx.clone();
+        spawn(pool, Box::pin(async move { r(ctx).await }));
+    }
 }
 
 fn spawn(pool: &Pool, fut: ReceiverFuture) {

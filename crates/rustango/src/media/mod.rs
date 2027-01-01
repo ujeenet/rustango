@@ -54,10 +54,15 @@
 //! [`router`]: crate::media::router
 //! [`router::MediaAuthorizer`]: crate::media::router::MediaAuthorizer
 
+use crate::core::{BulkInsertQuery, Model, SqlValue};
+use crate::sql;
+use std::collections::{HashMap, HashSet};
+use std::sync::Once;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::core::Column as _;
-use crate::sql::Auto;
+use crate::http::content_negotiation::media_type;
+use crate::sql::{Auto, ExecError, Pool, PoolTx, UnsavedRow};
 use crate::storage::{StorageError, StorageRegistry};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -282,8 +287,8 @@ impl MediaError {
     }
 }
 
-impl From<crate::sql::UnsavedRow> for MediaError {
-    fn from(e: crate::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for MediaError {
+    fn from(e: UnsavedRow) -> Self {
         Self::Other(e.to_string())
     }
 }
@@ -432,7 +437,7 @@ pub struct UploadTicket {
 /// `ANY($1)` or `ON CONFLICT DO UPDATE` are rewritten per dialect.
 #[derive(Clone)]
 pub struct MediaManager {
-    pool: crate::sql::Pool,
+    pool: Pool,
     registry: StorageRegistry,
     max_upload_bytes: u64,
     max_subtree: usize,
@@ -445,7 +450,7 @@ pub const DEFAULT_MAX_SUBTREE: usize = 100_000;
 impl MediaManager {
     /// A manager over `pool`, on any backend.
     #[must_use]
-    pub fn new(pool: impl Into<crate::sql::Pool>, registry: StorageRegistry) -> Self {
+    pub fn new(pool: impl Into<Pool>, registry: StorageRegistry) -> Self {
         Self {
             pool: pool.into(),
             registry,
@@ -477,7 +482,7 @@ impl MediaManager {
 
     /// The pool, on any backend; `.as_postgres()` for the PG one.
     #[must_use]
-    pub fn pool(&self) -> &crate::sql::Pool {
+    pub fn pool(&self) -> &Pool {
         &self.pool
     }
 
@@ -556,7 +561,7 @@ impl MediaManager {
         let key = build_key(&intent.key_prefix, &intent.original_filename);
         let ttl = intent.ttl;
         if ttl > UPLOAD_URL_MAX_TTL {
-            static WARNED: std::sync::Once = std::sync::Once::new();
+            static WARNED: Once = Once::new();
             WARNED.call_once(|| {
                 tracing::warn!(
                     target: "rustango::media", ttl_secs = ttl.as_secs(),
@@ -689,6 +694,13 @@ impl MediaManager {
         Ok(rows.into_iter().next())
     }
 
+    /// [`Self::get`], with a missing or soft-deleted row as `NotFound`.
+    pub(crate) async fn get_live(&self, id: i64) -> Result<Media, MediaError> {
+        self.get(id)
+            .await?
+            .ok_or_else(|| MediaError::not_found("media", id))
+    }
+
     /// Like [`Self::get`] but returns soft-deleted rows too. Use
     /// from admin / restore flows.
     pub async fn get_including_deleted(&self, id: i64) -> Result<Option<Media>, MediaError> {
@@ -760,7 +772,8 @@ impl MediaManager {
 
     // --------- delete
 
-    /// Soft-delete: set `deleted_at`. The storage object stays. Purge
+    /// Soft-delete: set `deleted_at`; a second call keeps the first time.
+    /// The storage object stays. Purge
     /// it later with [`Self::purge`], or let the `purge_orphans`
     /// sweep take it.
     pub async fn delete(&self, m: &Media) -> Result<(), MediaError> {
@@ -771,6 +784,8 @@ impl MediaManager {
         use crate::sql::UpdaterPool as _;
         Media::objects()
             .where_(Media::id.eq(id))
+            // A new time would put off the purge.
+            .where_(Media::deleted_at.is_null())
             .update()
             .set("deleted_at", Utc::now())
             .execute(&self.pool)
@@ -820,13 +835,13 @@ impl MediaManager {
             .where_(Media::id.eq(id))
             .compile_delete()
             .map_err(media_err_from_query)?;
-        let mut tx = crate::sql::write_tx(&self.pool)
+        let mut tx = sql::write_tx(&self.pool)
             .await
             .map_err(media_err_from_exec)?;
-        crate::sql::delete_tx(&unlink, &mut tx)
+        sql::delete_tx(&unlink, &mut tx)
             .await
             .map_err(media_err_from_exec)?;
-        crate::sql::delete_tx(&row, &mut tx)
+        sql::delete_tx(&row, &mut tx)
             .await
             .map_err(media_err_from_exec)?;
         tx.commit().await.map_err(media_err_from_exec)?;
@@ -1013,7 +1028,7 @@ impl MediaManager {
             .where_not_exists(alive)
             .compile_delete()
             .map_err(media_err_from_query)?;
-        crate::sql::delete_pool(&orphans, &self.pool)
+        sql::delete_pool(&orphans, &self.pool)
             .await
             .map_err(media_err_from_exec)?;
         first_err.map_or(Ok(purged), Err)
@@ -1050,7 +1065,7 @@ impl MediaManager {
             .where_(Media::status.eq(m.status.clone()))
             .compile_delete()
             .map_err(media_err_from_query)?;
-        let deleted = crate::sql::delete_pool(&row, &self.pool)
+        let deleted = sql::delete_pool(&row, &self.pool)
             .await
             .map_err(media_err_from_exec)?;
         Ok(deleted == 1)
@@ -1086,7 +1101,7 @@ impl MediaManager {
             deleted_at: None,
         };
         // IMMEDIATE on SQLite: this tx reads before it writes.
-        let mut tx = crate::sql::write_tx(&self.pool)
+        let mut tx = sql::write_tx(&self.pool)
             .await
             .map_err(media_err_from_exec)?;
         // Locked until commit, so a concurrent `delete_collection` either
@@ -1119,7 +1134,7 @@ impl MediaManager {
                 .where_(MediaCollection::deleted_at.is_not_null())
                 .compile_delete()
                 .map_err(|e| media_err_from_exec(e.into()))?;
-            crate::sql::delete_tx(&tombstone, &mut tx)
+            sql::delete_tx(&tombstone, &mut tx)
                 .await
                 .map_err(media_err_from_exec)?;
         }
@@ -1228,7 +1243,7 @@ impl MediaManager {
         // orphaned, and the old `collection_id` recorded nowhere.
         // Both are database-only, so a transaction closes it.
         // IMMEDIATE on SQLite: the walk reads before the writes.
-        let mut tx = crate::sql::write_tx(&self.pool)
+        let mut tx = sql::write_tx(&self.pool)
             .await
             .map_err(media_err_from_exec)?;
         // One bind spare for `deleted_at`; a wide subtree is many `IN` lists.
@@ -1243,7 +1258,7 @@ impl MediaManager {
             let orphan = Media::objects()
                 .where_(Media::collection_id.is_in(part.iter().copied()))
                 .update()
-                .set("collection_id", crate::core::SqlValue::Null)
+                .set("collection_id", SqlValue::Null)
                 .compile()
                 .map_err(media_err_from_query)?;
             let soft_delete = MediaCollection::objects()
@@ -1252,10 +1267,10 @@ impl MediaManager {
                 .set("deleted_at", now)
                 .compile()
                 .map_err(media_err_from_query)?;
-            crate::sql::update_tx(&orphan, &mut tx)
+            sql::update_tx(&orphan, &mut tx)
                 .await
                 .map_err(media_err_from_exec)?;
-            crate::sql::update_tx(&soft_delete, &mut tx)
+            sql::update_tx(&soft_delete, &mut tx)
                 .await
                 .map_err(media_err_from_exec)?;
         }
@@ -1266,14 +1281,16 @@ impl MediaManager {
     /// Move a [`Media`] into a collection (or `None` to set "loose").
     ///
     /// # Errors
+    /// `NotFound` for a missing or deleted media row;
     /// `Other("collection N is missing or deleted")` when the target is.
     pub async fn move_to_collection(
         &self,
         media_id: i64,
         collection_id: Option<i64>,
     ) -> Result<(), MediaError> {
+        self.get_live(media_id).await?;
         // IMMEDIATE on SQLite: the collection check reads before the update.
-        let mut tx = crate::sql::write_tx(&self.pool)
+        let mut tx = sql::write_tx(&self.pool)
             .await
             .map_err(media_err_from_exec)?;
         if let Some(c) = collection_id {
@@ -1282,16 +1299,14 @@ impl MediaManager {
                 return Err(dead_collection(c));
             }
         }
-        let target = collection_id
-            .map(crate::core::SqlValue::I64)
-            .unwrap_or(crate::core::SqlValue::Null);
+        let target = collection_id.map(SqlValue::I64).unwrap_or(SqlValue::Null);
         let update = Media::objects()
             .where_(Media::id.eq(media_id))
             .update()
             .set("collection_id", target)
             .compile()
             .map_err(media_err_from_query)?;
-        crate::sql::update_tx(&update, &mut tx)
+        sql::update_tx(&update, &mut tx)
             .await
             .map_err(media_err_from_exec)?;
         tx.commit().await.map_err(media_err_from_exec)?;
@@ -1394,12 +1409,7 @@ impl MediaManager {
         let run = |hint| {
             let sql = descendant_walk_sql(self.pool.dialect(), hint, limit);
             async move {
-                crate::sql::raw_query_pool::<(i64,)>(
-                    &sql,
-                    vec![crate::core::SqlValue::I64(root)],
-                    &self.pool,
-                )
-                .await
+                sql::raw_query_pool::<(i64,)>(&sql, vec![SqlValue::I64(root)], &self.pool).await
             }
         };
         let rows = match run(true).await {
@@ -1436,23 +1446,19 @@ impl MediaManager {
     }
 
     /// Insert tags named by `slugs` (name = slug), skipping any that exist.
-    async fn insert_missing_tags(&self, slugs: &[&str]) -> Result<(), crate::sql::ExecError> {
+    async fn insert_missing_tags(&self, slugs: &[&str]) -> Result<(), ExecError> {
         let rows = slugs
             .iter()
             .map(|s| {
                 vec![
-                    crate::core::SqlValue::String((*s).to_owned()),
-                    crate::core::SqlValue::String((*s).to_owned()),
+                    SqlValue::String((*s).to_owned()),
+                    SqlValue::String((*s).to_owned()),
                 ]
             })
             .collect();
-        let insert = crate::core::BulkInsertQuery::new(
-            <MediaTag as crate::core::Model>::SCHEMA,
-            vec!["name", "slug"],
-            rows,
-        )
-        .on_conflict_do_nothing();
-        crate::sql::bulk_insert_pool(&insert, &self.pool).await
+        let insert = BulkInsertQuery::new(<MediaTag as Model>::SCHEMA, vec!["name", "slug"], rows)
+            .on_conflict_do_nothing();
+        sql::bulk_insert_pool(&insert, &self.pool).await
     }
 
     /// Look up a tag by slug.
@@ -1470,10 +1476,12 @@ impl MediaManager {
     /// Idempotent — duplicates ignored.
     ///
     /// # Errors
-    /// `Other` for more than 1000 distinct slugs; `Db` otherwise.
+    /// `NotFound` for a missing or deleted media row; `Other` for more than
+    /// 1000 distinct slugs; `Db` otherwise.
     pub async fn tag(&self, media_id: i64, slugs: &[&str]) -> Result<(), MediaError> {
+        self.get_live(media_id).await?;
         let tag_ids = self.ensure_tag_ids(slugs).await?;
-        crate::sql::bulk_insert_pool(&tag_links(media_id, &tag_ids), &self.pool)
+        sql::bulk_insert_pool(&tag_links(media_id, &tag_ids), &self.pool)
             .await
             .map_err(media_err_from_exec)
     }
@@ -1497,7 +1505,7 @@ impl MediaManager {
             return Ok(Vec::new());
         }
         let found = self.tags_by_slug(&slugs).await?;
-        let have: std::collections::HashSet<&str> = found.iter().map(|t| t.slug.as_str()).collect();
+        let have: HashSet<&str> = found.iter().map(|t| t.slug.as_str()).collect();
         let missing: Vec<&str> = slugs
             .iter()
             .copied()
@@ -1554,7 +1562,7 @@ impl MediaManager {
             .where_in_subquery("tag_id", tag_ids)
             .compile_delete()
             .map_err(media_err_from_query)?;
-        crate::sql::delete_pool(&delete, &self.pool)
+        sql::delete_pool(&delete, &self.pool)
             .await
             .map_err(media_err_from_exec)?;
         Ok(())
@@ -1568,8 +1576,11 @@ impl MediaManager {
     /// a failure part-way leaves the row's tags as they were.
     ///
     /// # Errors
-    /// `Db` for the delete, either insert, or the commit.
+    /// `NotFound` for a missing or deleted media row; `Db` for the delete,
+    /// either insert, or the commit.
     pub async fn set_tags(&self, media_id: i64, slugs: &[&str]) -> Result<(), MediaError> {
+        // No foreign key: links to a missing id would wait for the next upload.
+        self.get_live(media_id).await?;
         // Resolve every tag id **before** opening the transaction.
         // Get-or-create writes and is the most likely step to fail, so
         // a failure leaves the row's old tags intact. A tag row left
@@ -1589,7 +1600,11 @@ impl MediaManager {
 
     /// The delete + insert half of [`Self::set_tags`], in one transaction.
     async fn replace_links(&self, media_id: i64, tag_ids: &[i64]) -> Result<(), MediaError> {
-        use crate::core::{DeleteQuery, Filter, Model as _, Op, SqlValue, WhereExpr};
+        use crate::core::DeleteQuery;
+        use crate::core::Filter;
+        use crate::core::Model as _;
+        use crate::core::Op;
+        use crate::core::WhereExpr;
         // Without the media row lock two PG sets under READ COMMITTED keep both inserts.
         let lock = crate::sql::m2m::source_lock(Media::SCHEMA, &SqlValue::I64(media_id))
             .map(|q| self.pool.render(|d| d.compile_select(&q)))
@@ -1601,18 +1616,18 @@ impl MediaManager {
         );
 
         // SQLite has no row lock: take its write lock at BEGIN instead.
-        let mut tx = crate::sql::write_tx(&self.pool)
+        let mut tx = sql::write_tx(&self.pool)
             .await
             .map_err(media_err_from_exec)?;
         if let Some(lock) = lock {
-            crate::sql::raw_execute_stmt_tx(&mut tx, lock)
+            sql::raw_execute_stmt_tx(&mut tx, lock)
                 .await
                 .map_err(media_err_from_exec)?;
         }
-        crate::sql::delete_tx(&delete, &mut tx)
+        sql::delete_tx(&delete, &mut tx)
             .await
             .map_err(media_err_from_exec)?;
-        crate::sql::bulk_insert_tx(&tag_links(media_id, tag_ids), &mut tx)
+        sql::bulk_insert_tx(&tag_links(media_id, tag_ids), &mut tx)
             .await
             .map_err(media_err_from_exec)?;
         tx.commit().await.map_err(media_err_from_exec)?;
@@ -1643,8 +1658,8 @@ impl MediaManager {
     pub async fn tags_for_many(
         &self,
         media_ids: &[i64],
-    ) -> Result<std::collections::HashMap<i64, Vec<String>>, MediaError> {
-        let mut out: std::collections::HashMap<i64, Vec<String>> = std::collections::HashMap::new();
+    ) -> Result<HashMap<i64, Vec<String>>, MediaError> {
+        let mut out: HashMap<i64, Vec<String>> = HashMap::new();
         if media_ids.is_empty() {
             return Ok(out);
         }
@@ -1659,12 +1674,8 @@ impl MediaManager {
               WHERE l.media_id IN ({in_list}) \
               ORDER BY l.media_id, t.slug"
         );
-        let binds: Vec<crate::core::SqlValue> = media_ids
-            .iter()
-            .copied()
-            .map(crate::core::SqlValue::I64)
-            .collect();
-        let rows: Vec<(i64, String)> = crate::sql::raw_query_pool(&sql, binds, &self.pool)
+        let binds: Vec<SqlValue> = media_ids.iter().copied().map(SqlValue::I64).collect();
+        let rows: Vec<(i64, String)> = sql::raw_query_pool(&sql, binds, &self.pool)
             .await
             .map_err(media_err_from_exec)?;
         for (media_id, slug) in rows {
@@ -1724,7 +1735,8 @@ impl MediaManager {
     /// cost grows with the link table, not the page.
     pub async fn popular_tags(&self, limit: i64) -> Result<Vec<(MediaTag, i64)>, MediaError> {
         use crate::core::subquery::outer_ref;
-        use crate::core::{AggregateExpr, Expr, SqlValue};
+        use crate::core::AggregateExpr;
+        use crate::core::Expr;
         use crate::sql::FetcherPool as _;
         // Count only links to live media, in step with `list_with_tag`;
         // a tag with no live media stays listed with zero.
@@ -1769,7 +1781,7 @@ impl MediaManager {
         if ranked.is_empty() {
             return Ok(Vec::new());
         }
-        let mut tags: std::collections::HashMap<i64, MediaTag> = MediaTag::objects()
+        let mut tags: HashMap<i64, MediaTag> = MediaTag::objects()
             .where_(MediaTag::id.is_in(ranked.iter().map(|(id, _)| *id).collect::<Vec<_>>()))
             .fetch(&self.pool)
             .await
@@ -1789,7 +1801,7 @@ impl MediaManager {
     async fn insert_row(&self, r: InsertRow) -> Result<Media, MediaError> {
         use crate::sql::FetcherTx as _;
         // IMMEDIATE on SQLite: the collection check reads before the insert.
-        let mut tx = crate::sql::write_tx(&self.pool)
+        let mut tx = sql::write_tx(&self.pool)
             .await
             .map_err(media_err_from_exec)?;
         if let Some(c) = r.collection_id {
@@ -1851,9 +1863,9 @@ struct InsertRow {
 /// Convert an `ExecError` to a `MediaError`. Pulls the sqlx error out
 /// of `Driver` so callers matching on `MediaError::Db` still work;
 /// everything else becomes `Other`.
-fn media_err_from_exec(e: crate::sql::ExecError) -> MediaError {
+fn media_err_from_exec(e: ExecError) -> MediaError {
     match e {
-        crate::sql::ExecError::Driver(e) => MediaError::Db(e),
+        ExecError::Driver(e) => MediaError::Db(e),
         other => MediaError::Other(other.to_string()),
     }
 }
@@ -1885,18 +1897,13 @@ fn media_order_key(m: &Media) -> (Option<DateTime<Utc>>, i64) {
 }
 
 /// One `(media_id, tag_id)` link row per tag, skipping ones already there.
-fn tag_links(media_id: i64, tag_ids: &[i64]) -> crate::core::BulkInsertQuery {
+fn tag_links(media_id: i64, tag_ids: &[i64]) -> BulkInsertQuery {
     let rows = tag_ids
         .iter()
-        .map(|t| {
-            vec![
-                crate::core::SqlValue::I64(media_id),
-                crate::core::SqlValue::I64(*t),
-            ]
-        })
+        .map(|t| vec![SqlValue::I64(media_id), SqlValue::I64(*t)])
         .collect();
-    crate::core::BulkInsertQuery::new(
-        <MediaTagLink as crate::core::Model>::SCHEMA,
+    BulkInsertQuery::new(
+        <MediaTagLink as Model>::SCHEMA,
         vec!["media_id", "tag_id"],
         rows,
     )
@@ -1964,9 +1971,9 @@ fn descendant_walk_sql(d: &dyn crate::sql::Dialect, hint: bool, limit: usize) ->
 }
 
 /// MySQL 1176: a `FORCE INDEX` names a key the table does not have.
-fn is_mysql_missing_key(e: &crate::sql::ExecError) -> bool {
+fn is_mysql_missing_key(e: &ExecError) -> bool {
     #[cfg(feature = "mysql")]
-    if let crate::sql::ExecError::Driver(sqlx::Error::Database(d)) = e {
+    if let ExecError::Driver(sqlx::Error::Database(d)) = e {
         return d
             .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
             .is_some_and(|m| m.number() == 1176);
@@ -1977,9 +1984,9 @@ fn is_mysql_missing_key(e: &crate::sql::ExecError) -> bool {
 
 /// MySQL 1869 (a skip-on-conflict insert met a row it inserted itself)
 /// or 1213 (deadlock with a concurrent batch on the same slugs).
-fn is_mysql_batch_retryable(e: &crate::sql::ExecError) -> bool {
+fn is_mysql_batch_retryable(e: &ExecError) -> bool {
     #[cfg(feature = "mysql")]
-    if let crate::sql::ExecError::Driver(sqlx::Error::Database(d)) = e {
+    if let ExecError::Driver(sqlx::Error::Database(d)) = e {
         return d
             .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
             .is_some_and(|m| matches!(m.number(), 1869 | 1213));
@@ -1990,10 +1997,7 @@ fn is_mysql_batch_retryable(e: &crate::sql::ExecError) -> bool {
 
 /// `true` when collection `id` is live. Locks it until `tx` ends, so a
 /// concurrent `delete_collection` waits or has already deleted it.
-async fn lock_live_collection_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
-    id: i64,
-) -> Result<bool, MediaError> {
+async fn lock_live_collection_tx(tx: &mut PoolTx<'_>, id: i64) -> Result<bool, MediaError> {
     use crate::sql::FetcherTx as _;
     let live = MediaCollection::objects()
         .where_(MediaCollection::id.eq(id))
@@ -2019,7 +2023,7 @@ fn no_id() -> MediaError {
 /// `create_collection` under any of them waits for `tx`.
 /// `chunk` caps the ids bound per `IN` list.
 async fn lock_subtree_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     root: i64,
     chunk: usize,
 ) -> Result<Vec<i64>, MediaError> {
@@ -2033,7 +2037,7 @@ async fn lock_subtree_tx(
         .map_err(media_err_from_exec)?;
     let mut ids = vec![root];
     // Guards against a parent_id cycle.
-    let mut seen = std::collections::HashSet::from([root]);
+    let mut seen = HashSet::from([root]);
     let mut level = vec![root];
     while !level.is_empty() {
         let mut next = Vec::new();
@@ -2087,6 +2091,8 @@ fn stored_content_type(mime: &str) -> &str {
     });
     // Parameters can't change the type; just keep them header-safe.
     let params_ok = params.bytes().all(|b| (0x20..0x7f).contains(&b));
+    // `openxml` is only the vendor's name: a docx, xlsx or pptx is a zip file.
+    let named = main.replace("vnd.openxmlformats-", "");
     let active = [
         "html",
         "xml",
@@ -2099,7 +2105,7 @@ fn stored_content_type(mime: &str) -> &str {
         "css",
     ]
     .iter()
-    .any(|t| main.contains(t));
+    .any(|t| named.contains(t));
     if well_formed && params_ok && !active {
         mime
     } else {
@@ -2111,18 +2117,11 @@ fn stored_content_type(mime: &str) -> &str {
 /// when the backend stores a type, the safe type for the row's MIME.
 fn upload_matches(meta: &crate::storage::ObjectMeta, media: &Media) -> bool {
     // `type/subtype` only: a backend may rewrite the parameters.
-    let norm = |t: &str| {
-        t.split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase()
-    };
     u64::try_from(media.size_bytes) == Ok(meta.size)
         && meta
             .content_type
             .as_deref()
-            .is_none_or(|t| norm(t) == norm(stored_content_type(&media.mime)))
+            .is_none_or(|t| media_type(t) == media_type(stored_content_type(&media.mime)))
 }
 
 /// `m.storage_key`, if it has the shape [`build_key`] gives: a delete
@@ -2172,7 +2171,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn pool_works_on_a_sqlite_manager() {
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let m = MediaManager::new(pool, StorageRegistry::new());
         assert!(m.pool().as_sqlite().is_some());
     }
@@ -2291,6 +2290,8 @@ mod tests {
             "text/vbscript",
             "text/css",
             "text/plain; charset=utf-8\u{1}",
+            "application/vnd.openxmlformats-x+xml",
+            "application/vnd.openxmlformats-html",
             "",
             "image/",
         ] {
@@ -2301,6 +2302,9 @@ mod tests {
             "text/plain; charset=utf-8",
             "application/vnd.ms-excel",
             "audio/x-wav",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         ] {
             assert_eq!(stored_content_type(ok), ok);
         }

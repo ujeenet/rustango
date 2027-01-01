@@ -8,6 +8,7 @@
 mod fixture;
 
 use std::time::Duration;
+use tokio::sync::Mutex;
 
 use fixture::Site;
 use rustango::auth::object_permissions::ObjectPermission;
@@ -29,7 +30,7 @@ use serde_json::Value;
 const ADMIN: &str = "auth.access_admin";
 
 /// All tests of a process have one storage.
-static STORAGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static STORAGE: Mutex<()> = Mutex::const_new(());
 
 /// Tenant A with cities (a code no two have, a name, a country), countries,
 /// and the queue the admins of `tt` use.
@@ -39,7 +40,7 @@ async fn world<DB: TenantDb>(tt: &TwoTenants<DB>) -> (Pool, TenantJobs) {
     for side in [Side::A, Side::B] {
         let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
         DatabaseJobQueue::ensure_table(&ddl).await.unwrap();
-        rustango::orm::audit::ensure_table(&ddl).await.unwrap();
+        audit::ensure_table(&ddl).await.unwrap();
     }
     let tables = TableEditor::for_tenant(&fixture::rules(), tt.pools(), tt.org(Side::A)).await;
     let tables = tables.unwrap();
@@ -144,6 +145,11 @@ async fn a_file_is_imported<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert!(page.contains(r#"value="semicolon" selected"#), "{page}");
     assert!(page.contains("Rome, Oslo, Again"), "{page}");
     assert!(page.contains("Wrong rows: 1 of 3."), "{page}");
+    // Enter presses the first button of the form.
+    let (_, form) = page.split_once(r#"class="change-form">"#).unwrap();
+    let (_, first) = form.split_once("<button").unwrap();
+    let (first, _) = first.split_once('>').unwrap();
+    assert!(first.contains(r#"value="look""#), "{first}");
     let form = "was_split=semicolon&split=semicolon&c0=code&c1=name&c2=people&rows=all";
     let look = site.post(&at, &format!("{form}&act=look")).await;
     assert_eq!(look.status, 200, "{}", look.body);
@@ -265,7 +271,7 @@ async fn only_who_may_imports<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let refused = reader.upload(NEW, "t", "a.csv", file).await;
     assert_eq!(refused.status, 403, "{}", refused.body);
 
-    let writer = [ADMIN, "ud_cities.view", "ud_cities.add"];
+    let writer = [ADMIN, "dyn_table.view", "ud_cities.view", "ud_cities.add"];
     let anna = person(tt, &jobs, "anna", &writer).await;
     assert_eq!(anna.upload(NEW, "x", "a.csv", file).await.status, 403);
     let large = "x".repeat(fixture::LARGEST + 1);
@@ -293,6 +299,24 @@ async fn only_who_may_imports<DB: TenantDb>(tt: &TwoTenants<DB>) {
 
     let other = person(tt, &jobs, "other", &writer).await;
     assert_eq!(other.get(&at).await.status, 404);
+
+    // However many newer files others gave, her own stays on her lists.
+    let theirs = uploaded(&other, file).await;
+    let pool = tt.pool(Side::A).await.unwrap();
+    let newest = DynUpload::objects().order_by(&[("id", true)]).limit(1);
+    let row = newest.fetch(&pool).await.unwrap().remove(0);
+    for _ in 0..200 {
+        let mut more = row.clone();
+        more.id = rustango::Auto::Unset;
+        more.file.clear();
+        more.insert(&pool).await.unwrap();
+    }
+    for list in [NEW, "/dyn_table"] {
+        let page = anna.ok(list).await;
+        assert!(page.contains(&at), "{list}: {page}");
+        assert!(!page.contains(&theirs), "{list}: {page}");
+    }
+    other.post(&theirs, "act=drop").await.saved();
     assert_eq!(other.post(&at, "act=drop").await.status, 404);
     let wrong_table = at.replace("ud_cities", "ud_countries");
     assert_eq!(anna.get(&wrong_table).await.status, 404);

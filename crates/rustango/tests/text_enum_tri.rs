@@ -7,6 +7,7 @@ use rustango::core::{Column as _, Model as _, TextEnum, UnknownVariant};
 use rustango::sql::{
     sqlx, Auto, CounterPool as _, DialectKind, ExecError, FetcherPool as _, Pool, UpdaterPool as _,
 };
+use rustango::testkit::matrix;
 use rustango::{tri_dialect_test, Model};
 
 #[derive(rustango::TextEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,8 +41,8 @@ pub struct Plain {
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Doc>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Plain>(pool).await;
+    matrix::fresh_table::<Doc>(pool).await;
+    matrix::fresh_table::<Plain>(pool).await;
 }
 
 async fn doc(pool: &Pool, mode: Mode, note: Option<Mode>) -> i64 {

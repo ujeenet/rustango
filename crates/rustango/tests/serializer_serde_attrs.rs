@@ -5,13 +5,15 @@
 //! Backing test for `docs/serializers.md`, the `#[serde(...)]` section.
 
 use rustango::api::serializer::ModelSerializer;
+use rustango::sql::Auto;
 use rustango::Serializer;
+use serde_json::json;
 
 #[derive(rustango::Model, Clone)]
 #[rustango(table = "serde_attr_users")]
 pub struct Account {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     pub display_name: String,
     pub password_hash: String,
     pub nickname: Option<String>,
@@ -20,7 +22,7 @@ pub struct Account {
 
 fn account() -> Account {
     Account {
-        id: rustango::sql::Auto::Set(1),
+        id: Auto::Set(1),
         display_name: "Ann".into(),
         password_hash: "argon2$secret".into(),
         nickname: None,
@@ -68,7 +70,7 @@ fn rename_changes_the_output_and_input_key() {
     assert!(!AccountOut::writable_fields().contains(&"display_name"));
     // The model column keeps its own name.
     assert!(AccountOut::writable_source_fields().contains(&"display_name"));
-    let parsed = AccountOut::from_writable_json(&serde_json::json!({"displayName": "Bo"})).unwrap();
+    let parsed = AccountOut::from_writable_json(&json!({"displayName": "Bo"})).unwrap();
     assert_eq!(parsed.display_name, "Bo");
 }
 
@@ -124,7 +126,7 @@ fn the_derived_serialize_honours_the_same_attributes() {
 #[rustango(table = "serde_attr_tickets")]
 pub struct Ticket {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     pub kind: String,
     pub note: Option<String>,
 }
@@ -143,11 +145,11 @@ pub struct TicketSerializer {
 #[test]
 fn rename_can_write_a_keyword_key() {
     let out = TicketSerializer::from_model(&Ticket {
-        id: rustango::sql::Auto::Set(1),
+        id: Auto::Set(1),
         kind: "bug".into(),
         note: None,
     });
-    let want = serde_json::json!({"type": "bug"});
+    let want = json!({"type": "bug"});
     assert_eq!(serde_json::to_value(&out).unwrap(), want);
     assert_eq!(out.to_value(), want);
     let read = TicketSerializer::from_writable_json(&want).unwrap();

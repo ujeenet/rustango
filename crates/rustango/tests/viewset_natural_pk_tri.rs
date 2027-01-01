@@ -7,8 +7,12 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
-use rustango::sql::{CounterPool as _, FetcherPool as _, Pool};
+use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, Pool};
+use rustango::testkit::matrix;
+#[cfg(feature = "sqlite")]
+use rustango::testkit::matrix::Backend;
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
 
@@ -38,20 +42,19 @@ pub struct Token {
 #[rustango(app = "vs_natural_pk_tri")]
 pub struct Doc {
     #[rustango(primary_key, default_uuid_v7)]
-    pub id: rustango::sql::Auto<uuid::Uuid>,
+    pub id: Auto<uuid::Uuid>,
     pub qty: i64,
     #[rustango(generated_as = "qty * 2")]
     pub twice: i64,
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Tag>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Token>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Doc>(pool).await;
+    matrix::fresh_table::<Tag>(pool).await;
+    matrix::fresh_table::<Token>(pool).await;
+    matrix::fresh_table::<Doc>(pool).await;
 }
 
 fn app(pool: &Pool) -> axum::Router {
-    use rustango::api::viewset::ViewSet;
     ViewSet::for_model(Tag::SCHEMA, &["slug", "name"])
         .allow_anonymous()
         .router("/tags", pool.clone())
@@ -201,10 +204,7 @@ async fn a_duplicate_key_is_409(pool: &Pool) {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_nullable_pk_column_still_rejects_a_missing_pk() {
-    let pool = rustango::testkit::matrix::Backend::Sqlite
-        .pool()
-        .await
-        .expect("sqlite");
+    let pool = Backend::Sqlite.pool().await.expect("sqlite");
     let sq = pool.as_sqlite().expect("sqlite");
     rustango::sql::sqlx::query(
         "CREATE TABLE vs_natural_pk_tag (slug TEXT PRIMARY KEY, name TEXT NOT NULL)",
@@ -225,7 +225,7 @@ async fn sqlite_nullable_pk_column_still_rejects_a_missing_pk() {
 #[rustango(app = "vs_natural_pk_tri")]
 pub struct TextKey {
     #[rustango(primary_key, auto_uuid, default = "(lower(hex(randomblob(16))))")]
-    pub id: rustango::sql::Auto<uuid::Uuid>,
+    pub id: Auto<uuid::Uuid>,
     #[rustango(max_length = 32)]
     pub name: String,
 }
@@ -234,12 +234,8 @@ pub struct TextKey {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_text_uuid_key_is_found_by_retrieve_update_and_delete() {
-    use rustango::api::viewset::ViewSet;
-    let pool = rustango::testkit::matrix::Backend::Sqlite
-        .pool()
-        .await
-        .expect("sqlite");
-    rustango::testkit::matrix::fresh_table::<TextKey>(&pool).await;
+    let pool = Backend::Sqlite.pool().await.expect("sqlite");
+    matrix::fresh_table::<TextKey>(&pool).await;
     let app = || {
         ViewSet::for_model(TextKey::SCHEMA, &["id", "name"])
             .allow_anonymous()
@@ -303,6 +299,18 @@ async fn create_fills_a_v7_pk_and_skips_generated_columns(pool: &Pool) {
     assert_eq!(row["twice"], 6, "create body: {body}");
 }
 
+/// A browser drops `.` and `..` from a path: such a row could not be opened.
+async fn a_key_no_url_reaches_is_refused(pool: &Pool) {
+    for slug in [".", ".."] {
+        let body = format!(r#"{{"slug":"{slug}","name":"n"}}"#);
+        let (status, body) = send(pool, Method::POST, "/tags", &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{slug}: {body}");
+        assert!(body.contains("slug"), "names the field: {body}");
+    }
+    let (status, body) = send(pool, Method::POST, "/tags", r#"{"slug":"...","name":"."}"#).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -313,5 +321,6 @@ tri_dialect_test! {
         a_duplicate_key_is_409,
         create_with_a_uuid_pk_round_trips,
         create_fills_a_v7_pk_and_skips_generated_columns,
+        a_key_no_url_reaches_is_refused,
     ],
 }

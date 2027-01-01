@@ -17,6 +17,7 @@
 //! cache.set("key", "value", Some(Duration::from_secs(300))).await?;
 //! ```
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -232,12 +233,9 @@ impl Cache for RedisCache {
     }
 
     // One `MGET`, not a `GET` per key.
-    async fn get_many(
-        &self,
-        keys: &[&str],
-    ) -> Result<std::collections::HashMap<String, String>, CacheError> {
+    async fn get_many(&self, keys: &[&str]) -> Result<HashMap<String, String>, CacheError> {
         if keys.is_empty() {
-            return Ok(std::collections::HashMap::new());
+            return Ok(HashMap::new());
         }
         let mut conn = self.conn.clone();
         let values: Vec<Option<String>> = redis::cmd("MGET")
@@ -568,6 +566,8 @@ impl RedisCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{atomic, Arc, Mutex};
+    use tokio::net::TcpListener;
 
     /// A huge TTL must stay a valid `PX`/`PEXPIRE` argument.
     #[test]
@@ -588,11 +588,11 @@ mod tests {
     }
 
     /// Reads RESP commands and answers them, recording each one.
-    async fn ok_server() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>) {
+    async fn ok_server() -> (String, Arc<Mutex<Vec<Vec<String>>>>) {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("redis://{}/", listener.local_addr().unwrap());
-        let seen = std::sync::Arc::<std::sync::Mutex<Vec<Vec<String>>>>::default();
+        let seen = Arc::<Mutex<Vec<Vec<String>>>>::default();
         let log = seen.clone();
         tokio::spawn(async move {
             while let Ok((sock, _)) = listener.accept().await {
@@ -729,14 +729,14 @@ mod tests {
     /// A server that accepts but never answers fails the connect, not hangs it.
     #[tokio::test]
     async fn a_silent_server_fails_the_connect() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("redis://{}/", listener.local_addr().unwrap());
-        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = accepted.clone();
         let _accept = tokio::spawn(async move {
             let mut held = Vec::new();
             while let Ok((sock, _)) = listener.accept().await {
-                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                count.fetch_add(1, atomic::Ordering::SeqCst);
                 held.push(sock);
             }
         });
@@ -756,7 +756,7 @@ mod tests {
             start.elapsed()
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let attempts = accepted.load(std::sync::atomic::Ordering::SeqCst);
+        let attempts = accepted.load(atomic::Ordering::SeqCst);
         assert_eq!(attempts, 3, "one connect and two retries");
     }
 }

@@ -11,7 +11,9 @@
 
 use chrono::{DateTime, Utc};
 use rustango::prelude::*;
-use rustango::sql::{sqlx, Auto, FetcherPool, Pool};
+use rustango::sql::{sqlx, Auto, FetcherPool, Pool, SqlitePool};
+#[cfg(all(feature = "tenancy", feature = "testkit"))]
+use rustango::testkit;
 use rustango::Model;
 
 // ---------------------------------------------------------------- field types
@@ -31,7 +33,7 @@ pub struct Gadget {
 }
 
 async fn gadget_pool() -> Pool {
-    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
+    let p = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite");
     sqlx::query(
@@ -94,7 +96,7 @@ pub struct Coupon {
 
 #[tokio::test]
 async fn custom_string_primary_key() {
-    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
+    let p = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite");
     sqlx::query("CREATE TABLE md_coupon ( code TEXT PRIMARY KEY, discount INTEGER NOT NULL )")
@@ -165,7 +167,7 @@ pub struct Article {
 }
 
 async fn article_pool() -> Pool {
-    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
+    let p = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite");
     sqlx::query(
@@ -287,7 +289,7 @@ async fn names_in_your_own_code() {
         [("data_warehouse", "{p}_dw")],
     )
     .unwrap();
-    rustango::testkit::reset_schema_aliases();
+    testkit::reset_schema_aliases();
     install_schema_aliases(rule).unwrap();
 
     let names = SchemaNames::mapped("t1_web", [("data_warehouse", "t1_dw")]).unwrap();
@@ -299,7 +301,7 @@ async fn names_in_your_own_code() {
     .await;
     let q = DocFact::objects().compile().unwrap();
     let sql = compile_with_names(names, || Sqlite.compile_select(&q)).map(|c| c.sql);
-    rustango::testkit::reset_schema_aliases();
+    testkit::reset_schema_aliases();
     assert!(outside.is_err(), "no scope names no tenant");
     assert_eq!(inside.unwrap(), "t1_dw");
     let sql = sql.unwrap();

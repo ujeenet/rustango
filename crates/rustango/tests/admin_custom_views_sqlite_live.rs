@@ -13,9 +13,12 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::response::{Html, IntoResponse};
+use axum::Router;
 use http_body_util::BodyExt;
+use rustango::admin::Builder;
 use rustango::sql::Pool;
-use rustango::Model;
+use rustango::{Auto, Model};
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -23,7 +26,7 @@ use tower::ServiceExt;
 #[allow(dead_code)]
 pub struct CvPost {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 200)]
     pub title: String,
 }
@@ -34,10 +37,7 @@ rustango::register_admin_view!(
     "duplicate",
     Method::GET,
     "Duplicate",
-    |_pool, _req| async move {
-        use axum::response::{Html, IntoResponse};
-        Html("<p>duplicated cv_post</p>").into_response()
-    },
+    |_pool, _req| async move { Html("<p>duplicated cv_post</p>").into_response() },
 );
 
 // Suffix collision — `new` is reserved for the framework's
@@ -50,10 +50,7 @@ rustango::register_admin_view!(
     "new",
     Method::GET,
     "Collides with built-in /new",
-    |_pool, _req| async move {
-        use axum::response::{Html, IntoResponse};
-        Html("<p>this handler should never run</p>").into_response()
-    },
+    |_pool, _req| async move { Html("<p>this handler should never run</p>").into_response() },
 );
 
 // POST handler — different verb on the SAME path tests method routing.
@@ -62,14 +59,11 @@ rustango::register_admin_view!(
     "duplicate",
     Method::POST,
     "Duplicate (POST)",
-    |_pool, _req| async move {
-        use axum::response::IntoResponse;
-        (StatusCode::ACCEPTED, "post-duplicate ran").into_response()
-    },
+    |_pool, _req| async move { (StatusCode::ACCEPTED, "post-duplicate ran").into_response() },
 );
 
-fn build_app(pool: Pool) -> axum::Router {
-    rustango::admin::Builder::new(pool).admin_prefix("").build()
+fn build_app(pool: Pool) -> Router {
+    Builder::new(pool).admin_prefix("").build()
 }
 
 async fn fresh_pool() -> Pool {
@@ -87,7 +81,7 @@ async fn fresh_pool() -> Pool {
     pool
 }
 
-async fn fetch(app: axum::Router, method: Method, uri: &str) -> (StatusCode, String) {
+async fn fetch(app: Router, method: Method, uri: &str) -> (StatusCode, String) {
     let resp = app
         .oneshot(
             Request::builder()
@@ -162,15 +156,12 @@ rustango::register_admin_view!(
     "publish",
     Method::POST,
     "Publish",
-    |_pool, _req| async move {
-        use axum::response::IntoResponse;
-        (StatusCode::ACCEPTED, "published").into_response()
-    },
+    |_pool, _req| async move { (StatusCode::ACCEPTED, "published").into_response() },
     perm = "publish",
 );
 
-fn app_with_perms(pool: Pool, perms: &[&str]) -> axum::Router {
-    rustango::admin::Builder::new(pool)
+fn app_with_perms(pool: Pool, perms: &[&str]) -> Router {
+    Builder::new(pool)
         .admin_prefix("")
         .with_user_perms(perms.iter().map(|p| (*p).to_owned()))
         .build()
@@ -217,10 +208,7 @@ async fn declared_codename_passes_without_a_perm_set() {
 #[tokio::test]
 async fn read_only_admin_without_perms_runs_post_views() {
     let pool = fresh_pool().await;
-    let app = rustango::admin::Builder::new(pool)
-        .admin_prefix("")
-        .read_only_all()
-        .build();
+    let app = Builder::new(pool).admin_prefix("").read_only_all().build();
     let (status, body) = fetch(app, Method::POST, "/cv_post/duplicate").await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
 }
@@ -231,10 +219,7 @@ rustango::register_admin_view!(
     "peek",
     Method::OPTIONS,
     "Peek",
-    |_pool, _req| async move {
-        use axum::response::IntoResponse;
-        (StatusCode::OK, "peeked").into_response()
-    },
+    |_pool, _req| async move { (StatusCode::OK, "peeked").into_response() },
 );
 
 /// A view declared with an unsupported method is a GET and needs `view`.
@@ -247,7 +232,6 @@ async fn unsupported_method_view_needs_view() {
 }
 
 async fn framed(_pool: Pool, req: Request<Body>) -> axum::response::Response {
-    use axum::response::IntoResponse;
     use rustango::admin::{AdminCrumb, AdminHtml, AdminPage, AdminViewCtx};
     let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
         return (StatusCode::FORBIDDEN, "no admin request").into_response();
@@ -276,7 +260,7 @@ rustango::register_admin_view!("cv_post", "framed", Method::GET, "Framed", frame
 #[tokio::test]
 async fn a_view_renders_inside_the_admin_frame() {
     use rustango::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
-    let app = rustango::admin::Builder::new(fresh_pool().await)
+    let app = Builder::new(fresh_pool().await)
         .title("Frame Brand")
         .admin_prefix("/back")
         .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
@@ -288,7 +272,7 @@ async fn a_view_renders_inside_the_admin_frame() {
     assert_ne!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(!body.contains("id=\"mine\""), "{body}");
 
-    let app = rustango::admin::Builder::new(fresh_pool().await)
+    let app = Builder::new(fresh_pool().await)
         .title("Frame Brand")
         .admin_prefix("/back")
         .build()
@@ -324,7 +308,7 @@ async fn a_view_renders_inside_the_admin_frame() {
 /// A read-only table refuses `change` to everyone, in the view too.
 #[tokio::test]
 async fn a_view_sees_the_read_only_flag() {
-    let app = rustango::admin::Builder::new(fresh_pool().await)
+    let app = Builder::new(fresh_pool().await)
         .admin_prefix("")
         .read_only_all()
         .build();
@@ -336,7 +320,7 @@ async fn a_view_sees_the_read_only_flag() {
 #[tokio::test]
 async fn outside_the_admin_there_is_no_frame() {
     let pool = fresh_pool().await;
-    let app = axum::Router::new().route(
+    let app = Router::new().route(
         "/cv_post/framed",
         axum::routing::get(move |req: Request<Body>| framed(pool, req)),
     );
@@ -351,7 +335,7 @@ async fn outside_the_admin_there_is_no_frame() {
 #[allow(dead_code)]
 pub struct Pageless {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
 }
 
 /// With no page at `""` there is no link to a page that is not there.
@@ -375,7 +359,7 @@ async fn an_own_pages_table_without_a_page_has_no_link() {
 #[allow(dead_code)]
 pub struct Named {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
 }
 
 /// The sidebar names a model as the home page does.

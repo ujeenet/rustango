@@ -7,6 +7,7 @@
 //! Skips locally when `DATABASE_URL` is unset or `hstore` can't be
 //! created; fails in CI, where `postgres_test` provides both.
 
+use rustango::testkit::matrix;
 use std::sync::OnceLock;
 
 use rustango::sql::{sqlx, Auto, HStore, Pool};
@@ -31,14 +32,12 @@ pub struct Product {
 
 /// Connect + ensure the `hstore` extension exists, or skip (fails in CI).
 async fn pool() -> Option<Pool> {
-    let url = rustango::testkit::matrix::required_env("DATABASE_URL")?;
+    let url = matrix::required_env("DATABASE_URL")?;
     let pg = rustango::sql::PgPool::connect(&url)
         .await
         .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}"));
     let pool: Pool = pg.into();
-    rustango::testkit::matrix::pg_extension(&pool, "hstore")
-        .await
-        .then_some(pool)
+    matrix::pg_extension(&pool, "hstore").await.then_some(pool)
 }
 
 async fn fresh(pool: &Pool) {
@@ -140,4 +139,19 @@ async fn empty_hstore_round_trips() {
         .unwrap()
         .unwrap();
     assert!(row.attrs.is_empty());
+}
+
+/// `values()` read an hstore as NULL.
+#[tokio::test]
+async fn values_give_the_stored_hstore() {
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
+    fresh(&pool).await;
+    let mut attrs = HStore::from_iter([("color", "red")]);
+    attrs.insert("size".to_owned(), None);
+    insert(&pool, "widget", attrs.clone()).await;
+    let rows = Product::objects().values_list(&["attrs"]).fetch(&pool);
+    assert_eq!(rows.await.expect("values_list")[0], [attrs.into()]);
 }

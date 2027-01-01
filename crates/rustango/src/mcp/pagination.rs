@@ -12,6 +12,8 @@
 //! cursor that was altered, forged, or minted for another agent, or for a
 //! tenant that reused the slug, is rejected with `invalid_params`.
 
+use super::McpAgent;
+use crate::http::url_codec;
 use serde_json::Value;
 
 use super::types::JsonRpcError;
@@ -29,7 +31,7 @@ pub(crate) fn paginate(
     key: &str,
     cursor: Option<&str>,
     page_size: Option<usize>,
-    agent: &super::McpAgent,
+    agent: &McpAgent,
 ) -> Result<Value, JsonRpcError> {
     let scope = cursor_scope(agent);
     // No page size means one page and no cursor.
@@ -67,18 +69,18 @@ fn cursor_signer() -> &'static Signer {
 }
 
 /// What a cursor is bound to: the agent and its tenant's namespace.
-fn cursor_scope(agent: &super::McpAgent) -> String {
+fn cursor_scope(agent: &McpAgent) -> String {
     format!("a{}@{}", agent.agent_id, agent.tenant_binding().namespace())
 }
 
 fn encode_cursor(offset: usize, scope: &str) -> String {
     let signed = cursor_signer().sign(&format!("o{offset}:{scope}"));
-    crate::http::url_codec::urlsafe_base64_encode(signed.as_bytes())
+    url_codec::urlsafe_base64_encode(signed.as_bytes())
 }
 
 fn decode_cursor(c: &str, scope: &str) -> Result<usize, JsonRpcError> {
     let bad = || JsonRpcError::invalid_params("invalid pagination cursor");
-    let signed = crate::http::url_codec::urlsafe_base64_decode(c)
+    let signed = url_codec::urlsafe_base64_decode(c)
         .and_then(|b| String::from_utf8(b).ok())
         .ok_or_else(bad)?;
     // Check the tag, in constant time, before trusting any byte.
@@ -98,11 +100,12 @@ fn decode_cursor(c: &str, scope: &str) -> Result<usize, JsonRpcError> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::types::codes;
     use super::*;
     use serde_json::json;
 
-    fn agent(id: i64, org_id: i64) -> super::super::McpAgent {
-        super::super::McpAgent {
+    fn agent(id: i64, org_id: i64) -> McpAgent {
+        McpAgent {
             agent_id: crate::core::AgentId::new(id),
             tenant: "acme".into(),
             org_id,
@@ -154,15 +157,15 @@ mod tests {
             &agent(AGENT, 1),
         )
         .unwrap_err();
-        assert_eq!(err.code, super::super::types::codes::INVALID_PARAMS);
+        assert_eq!(err.code, codes::INVALID_PARAMS);
     }
 
     #[test]
     fn unsigned_or_tampered_cursor_is_rejected() {
         // A cursor that looks right but is unsigned fails the check.
-        let forged = crate::http::url_codec::urlsafe_base64_encode(b"o2:a7");
+        let forged = url_codec::urlsafe_base64_encode(b"o2:a7");
         let err = paginate(list(5), "tools", Some(&forged), Some(2), &agent(AGENT, 1)).unwrap_err();
-        assert_eq!(err.code, super::super::types::codes::INVALID_PARAMS);
+        assert_eq!(err.code, codes::INVALID_PARAMS);
     }
 
     #[test]
@@ -171,9 +174,9 @@ mod tests {
         let p1 = paginate(list(5), "tools", None, Some(2), &agent(AGENT, 1)).unwrap();
         let cur = p1["nextCursor"].as_str().unwrap();
         let err = paginate(list(5), "tools", Some(cur), Some(2), &agent(AGENT + 1, 1)).unwrap_err();
-        assert_eq!(err.code, super::super::types::codes::INVALID_PARAMS);
+        assert_eq!(err.code, codes::INVALID_PARAMS);
         // Nor for the same agent id in a tenant that reused the slug.
         let err = paginate(list(5), "tools", Some(cur), Some(2), &agent(AGENT, 2)).unwrap_err();
-        assert_eq!(err.code, super::super::types::codes::INVALID_PARAMS);
+        assert_eq!(err.code, codes::INVALID_PARAMS);
     }
 }

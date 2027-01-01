@@ -1,11 +1,16 @@
 //! What the database does by itself at each write.
 
 use rustango::testkit::matrix::live_lock;
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use rustango::testkit::matrix::{Backend, ScratchDb};
 use serde_json::{json, Value};
+use std::time::Duration;
 
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use super::tests::own;
 use super::tests::{col, crash, id, model, places, raw, refused, row, table, text, Place};
 use super::*;
-use crate::{DynOldRows, DynOnDelete, DynStep, DynType};
+use crate::{DynIndex, DynOldRows, DynOnDelete, DynStep, DynType};
 
 fn stamp(name: &str) -> DynColumn {
     col(name, DynType::DateTime).nullable()
@@ -79,7 +84,7 @@ async fn the_database_notes_the_time_and_keeps_old_rows() {
             "{at}: a time of my own"
         );
 
-        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        tokio::time::sleep(Duration::from_millis(1100)).await;
         let set = [("price", DynExpr::parse("price + 1").unwrap())];
         let some = prices.objects().filter("price__gte", 5_i64);
         assert_eq!(some.update(&set, e.pool()).await.unwrap(), 2, "{at}");
@@ -201,7 +206,7 @@ async fn old_rows_follow_every_change_of_the_table() {
         assert_eq!(old, want, "{at}");
 
         // An index changes no trigger; a new table name keeps the old rows.
-        let index = crate::DynIndex::new(id("ud_prices_i"), vec![id("price")]);
+        let index = DynIndex::new(id("ud_prices_i"), vec![id("price")]);
         e.add_index(&t, index).await.map_err(ok).unwrap();
         let shop = id("ud_costs");
         e.rename_table(&t, &shop).await.map_err(ok).unwrap();
@@ -433,7 +438,7 @@ async fn an_old_row_has_the_time_of_its_write() {
         let m = model(e, "ud_prices").await;
         let mut tx = rustango::sql::transaction_pool(e.pool()).await.unwrap();
         for price in [2, 3] {
-            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            tokio::time::sleep(Duration::from_millis(1100)).await;
             m.update_on(1_i64, &row(json!({"price": price})), &mut tx)
                 .await
                 .unwrap();
@@ -479,7 +484,7 @@ async fn a_wide_table_keeps_its_old_rows() {
             );
         }
         // Every other change still goes.
-        let index = crate::DynIndex::new(id("ud_wide_i"), vec![id("c1")]);
+        let index = DynIndex::new(id("ud_wide_i"), vec![id("c1")]);
         e.add_index(&t, index).await.map_err(ok).unwrap();
         e.rename_column(&t, &id("c1"), &id("first"))
             .await
@@ -527,7 +532,7 @@ async fn a_missing_trigger_is_found_and_made_again() {
         e.keep_old_rows(&t).await.map_err(ok).unwrap();
         e.check(&t).await.map_err(ok).unwrap();
         lose(&p).await;
-        let index = crate::DynIndex::new(id("ud_prices_i"), vec![id("price")]);
+        let index = DynIndex::new(id("ud_prices_i"), vec![id("price")]);
         e.add_index(&t, index).await.map_err(ok).unwrap();
         e.check(&t).await.map_err(ok).unwrap();
 
@@ -613,15 +618,15 @@ async fn a_delete_elsewhere_keeps_the_old_row_or_is_refused() {
 #[cfg(feature = "mysql")]
 #[tokio::test]
 async fn a_table_without_its_triggers_is_not_ready() {
-    use rustango::testkit::matrix::{Backend, ScratchDb};
     let _g = live_lock().lock().await;
     let Some(url) = Backend::MySql.admin_url("a_table_without_its_triggers_is_not_ready") else {
         return;
     };
-    let db = ScratchDb::create(&url, "tapi_dyn").await;
+    let mut db = ScratchDb::create(&url, "tapi_dyn").await;
     let root = Pool::connect(db.url()).await.unwrap();
-    let place = super::tests::own("mysql", root.clone(), Box::new(())).await;
+    let place = own("mysql", root.clone(), Box::new(())).await;
     let login = format!("tapi_w_{}", std::process::id());
+    db.owns_login(&login);
     let rights = "SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES";
     let all = format!("`{}`.*", db.name());
     raw(
@@ -666,7 +671,6 @@ async fn a_table_without_its_triggers_is_not_ready() {
         strong.close().await;
     }
     weak.close().await;
-    raw(&format!("DROP USER '{login}'@'%'"), &root).await;
 }
 
 #[cfg(feature = "mysql")]
@@ -681,52 +685,48 @@ async fn all_seen(e: &TableEditor) -> bool {
 async fn another_login_needs_two_grants_for_old_rows() {
     use rustango::sql::{raw_execute_on, transaction_pool};
     let _g = live_lock().lock().await;
-    for p in places("another_login_needs_two_grants_for_old_rows").await {
-        let e = &p.editor;
-        if p.label != "postgres" {
-            continue;
-        }
-        both(&p).await;
-        put(e, "ud_prices", json!({"name": "pen", "price": 1})).await;
-        let tool = format!("tapi_tool_{}", std::process::id());
-        raw(&format!("CREATE ROLE {tool}"), e.pool()).await;
-        raw(&format!("GRANT USAGE ON SCHEMA public TO {tool}"), e.pool()).await;
-        raw(
-            &format!("GRANT SELECT, UPDATE ON ud_prices TO {tool}"),
-            e.pool(),
-        )
-        .await;
-        let write = async || {
-            let mut tx = transaction_pool(e.pool()).await.unwrap();
-            let role = format!("SET LOCAL ROLE {tool}");
-            raw_execute_on(&role, Vec::new(), &mut tx).await.unwrap();
-            let sql = "UPDATE ud_prices SET price = price + 1";
-            let done = raw_execute_on(sql, Vec::new(), &mut tx).await;
-            tx.commit().await.unwrap();
-            done
-        };
-        let without = write().await.unwrap_err().to_string();
-        raw(
-            &format!("GRANT INSERT ON ud_prices_old TO {tool}"),
-            e.pool(),
-        )
-        .await;
-        let sequence = "ud_prices_old_old_id_seq";
-        raw(
-            &format!("GRANT USAGE ON SEQUENCE {sequence} TO {tool}"),
-            e.pool(),
-        )
-        .await;
-        let with = write().await;
-        raw(&format!("DROP OWNED BY {tool}"), e.pool()).await;
-        raw(&format!("DROP ROLE {tool}"), e.pool()).await;
-        assert!(without.contains("ud_prices_old"), "{without}");
-        assert_eq!(with.unwrap(), 1);
-        assert_eq!(
-            kept(e, "ud_prices_old", &["price"]).await,
-            [json!(["update", 1])]
-        );
+    let test = "another_login_needs_two_grants_for_old_rows";
+    let Some(url) = Backend::Postgres.admin_url(test) else {
+        return;
+    };
+    let mut db = ScratchDb::create(&url, "tapi_dyn").await;
+    let tool = format!("tapi_tool_{}", std::process::id());
+    db.owns_login(&tool);
+    let pool = Pool::connect(db.url()).await.unwrap();
+    let p = own("postgres", pool, Box::new(())).await;
+    let e = &p.editor;
+    both(&p).await;
+    put(e, "ud_prices", json!({"name": "pen", "price": 1})).await;
+    for sql in [
+        format!("CREATE ROLE {tool}"),
+        format!("GRANT USAGE ON SCHEMA public TO {tool}"),
+        format!("GRANT SELECT, UPDATE ON ud_prices TO {tool}"),
+    ] {
+        raw(&sql, e.pool()).await;
     }
+    let write = async || {
+        let mut tx = transaction_pool(e.pool()).await.unwrap();
+        let role = format!("SET LOCAL ROLE {tool}");
+        raw_execute_on(&role, Vec::new(), &mut tx).await.unwrap();
+        let sql = "UPDATE ud_prices SET price = price + 1";
+        let done = raw_execute_on(sql, Vec::new(), &mut tx).await;
+        tx.commit().await.unwrap();
+        done
+    };
+    let without = write().await.unwrap_err().to_string();
+    for sql in [
+        format!("GRANT INSERT ON ud_prices_old TO {tool}"),
+        format!("GRANT USAGE ON SEQUENCE ud_prices_old_old_id_seq TO {tool}"),
+    ] {
+        raw(&sql, e.pool()).await;
+    }
+    let with = write().await;
+    assert!(without.contains("ud_prices_old"), "{without}");
+    assert_eq!(with.unwrap(), 1);
+    assert_eq!(
+        kept(e, "ud_prices_old", &["price"]).await,
+        [json!(["update", 1])]
+    );
 }
 
 /// What the options hide in a table is hidden in its old rows, which may keep

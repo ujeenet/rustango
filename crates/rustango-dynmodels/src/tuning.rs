@@ -1,5 +1,6 @@
 //! What a [`DynView::customize`] hook may set on the view's `ViewSet`.
 
+use std::fmt;
 use std::sync::Arc;
 
 use super::{DynModel, DynModelError};
@@ -24,8 +25,8 @@ pub struct DynTuning {
     error: Option<DynModelError>,
 }
 
-impl std::fmt::Debug for DynTuning {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for DynTuning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DynTuning")
             .field("table", &self.model.table())
             .finish_non_exhaustive()

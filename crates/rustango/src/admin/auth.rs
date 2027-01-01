@@ -8,6 +8,8 @@
 //! before the compare, and only a miss is counted; both fields are
 //! compared in constant time.
 
+use crate::crypto::internal;
+use axum::extract::State;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -15,7 +17,6 @@ use axum::http::{header, HeaderValue, Request};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
-use base64::Engine;
 
 use crate::http::error_pages::with_page_words;
 
@@ -26,17 +27,11 @@ struct Creds {
 }
 
 fn extract_basic(header_value: &HeaderValue) -> Option<(String, String)> {
-    let raw = header_value.to_str().ok()?.strip_prefix("Basic ")?;
-    let decoded = base64::engine::general_purpose::STANDARD.decode(raw).ok()?;
-    let text = String::from_utf8(decoded).ok()?;
-    let mut parts = text.splitn(2, ':');
-    let user = parts.next()?.to_owned();
-    let pass = parts.next()?.to_owned();
-    Some((user, pass))
+    crate::auth::basic::credentials(header_value.to_str().ok()?)
 }
 
 async fn basic_auth_middleware(
-    axum::extract::State(creds): axum::extract::State<Arc<Creds>>,
+    State(creds): State<Arc<Creds>>,
     request: Request<Body>,
     next: Next,
 ) -> Response {
@@ -58,10 +53,8 @@ async fn basic_auth_middleware(
         Err(refused) => return with_page_words(refused.into_response()),
     };
     // Both compares always run, so the timing does not say which field is wrong.
-    let user_ok =
-        crate::crypto::internal::constant_time_compare(user.as_bytes(), creds.username.as_bytes());
-    let pass_ok =
-        crate::crypto::internal::constant_time_compare(pass.as_bytes(), creds.password.as_bytes());
+    let user_ok = internal::constant_time_compare(user.as_bytes(), creds.username.as_bytes());
+    let pass_ok = internal::constant_time_compare(pass.as_bytes(), creds.password.as_bytes());
     let right = user_ok & pass_ok;
     attempt.settle(right).await;
     if right {
@@ -102,8 +95,13 @@ pub fn protect_with_csrf(router: Router) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::login_throttle::counting::CountingWrites;
+    use crate::auth::login_throttle::{LoginLimits, LoginThrottle};
+    use crate::auth::{account_lockout, login_throttle};
     use axum::http::StatusCode;
     use axum::routing::get;
+    use base64::Engine as _;
+    use std::time::Duration;
     use tower::ServiceExt as _;
 
     async fn call(app: &Router, user_pass: &str) -> StatusCode {
@@ -157,17 +155,11 @@ mod tests {
     /// it locks the right password is refused.
     #[tokio::test]
     async fn a_parallel_burst_of_basic_guesses_is_bounded_by_the_lock() {
-        let slow = std::sync::Arc::new(
-            crate::auth::login_throttle::counting::CountingWrites::with_read_delay(
-                std::time::Duration::from_millis(100),
-            ),
-        );
-        let installed = crate::auth::login_throttle::configure_shared(
-            crate::auth::login_throttle::LoginThrottle::with_cache(
-                crate::auth::login_throttle::LoginLimits::default(),
-                slow,
-            ),
-        );
+        let slow = Arc::new(CountingWrites::with_read_delay(Duration::from_millis(100)));
+        let installed = login_throttle::configure_shared(LoginThrottle::with_cache(
+            LoginLimits::default(),
+            slow,
+        ));
         // nextest runs each test in its own process; another gate won here.
         if !installed {
             return;
@@ -185,7 +177,7 @@ mod tests {
             })
             .collect();
         // The right one arrives while the wrong ones are in flight.
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
         let right = {
             let app = app.clone();
             tokio::spawn(async move { call_from(&app, "burst-admin:s3cret").await })
@@ -196,7 +188,7 @@ mod tests {
             assert_ne!(status, StatusCode::OK);
             misses += usize::from(status == StatusCode::UNAUTHORIZED);
         }
-        let max = crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS as usize;
+        let max = account_lockout::DEFAULT_MAX_ATTEMPTS as usize;
         assert!(misses <= max, "{misses} wrong guesses were checked");
         // In flight, the right one may pass before the lock; it clears nothing.
         let status = right.await.unwrap();
@@ -224,15 +216,12 @@ mod tests {
     /// nothing to the login gate's cache; a wrong one is still counted.
     #[tokio::test]
     async fn right_basic_credentials_write_nothing_to_the_login_gate() {
-        let counting =
-            std::sync::Arc::new(crate::auth::login_throttle::counting::CountingWrites::default());
+        let counting = Arc::new(CountingWrites::default());
         let cache: crate::cache::BoxedCache = counting.clone();
-        let installed = crate::auth::login_throttle::configure_shared(
-            crate::auth::login_throttle::LoginThrottle::with_cache(
-                crate::auth::login_throttle::LoginLimits::default(),
-                cache,
-            ),
-        );
+        let installed = login_throttle::configure_shared(LoginThrottle::with_cache(
+            LoginLimits::default(),
+            cache,
+        ));
         // nextest runs each test in its own process; another gate won here.
         if !installed {
             return;
@@ -277,7 +266,7 @@ mod tests {
             "right",
         );
         assert_eq!(call(&app, "basic-lock-admin:right").await, StatusCode::OK);
-        for _ in 0..crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
+        for _ in 0..account_lockout::DEFAULT_MAX_ATTEMPTS {
             assert_eq!(
                 call(&app, "basic-lock-admin:wrong").await,
                 StatusCode::UNAUTHORIZED

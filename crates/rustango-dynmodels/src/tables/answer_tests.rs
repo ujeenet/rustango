@@ -1,6 +1,15 @@
 //! What an answer may show, how long it may take, and what it gives way to.
 
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+use crate::{DynAccess, DynRouter, DynSpecs};
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+use axum::body;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+use axum::body::Body;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+use axum::http::Request;
 use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
 
 use rustango::core::Column as _;
 use rustango::sql::{raw_query_pool, DialectKind, FetcherPool as _, Pool};
@@ -60,6 +69,22 @@ async fn thrice(p: &Place, q: &DynQuerySpec) -> Vec<Value> {
         e.drop_table(&name, DataLoss::Allow).await.unwrap();
     }
     seen
+}
+
+/// A total of a time and a date reads as they are stored.
+#[tokio::test]
+async fn a_total_keeps_the_microseconds_of_a_time() {
+    let _g = live_lock().lock().await;
+    for p in places("a_total_keeps_the_microseconds_of_a_time").await {
+        let cols = vec![col("clock", DynType::Time), col("day", DynType::Date)];
+        p.editor.create(&table("ud_run", cols), "").await.unwrap();
+        let one = json!({"clock": "10:00:00.123456", "day": "2024-01-06"});
+        insert(&p, "ud_run", one.clone()).await;
+        let q = DynQuerySpec::new(id("ud_run"))
+            .total(id("clock"), DynTotal::Max, f("clock"))
+            .total(id("day"), DynTotal::Min, f("day"));
+        assert_eq!(thrice(&p, &q).await, [one], "{}", p.label);
+    }
 }
 
 /// Deleted rows are not counted, not joined and not shown, unless the query
@@ -341,8 +366,8 @@ async fn while_refreshing<T>(
     name: &'static str,
     then: impl AsyncFnOnce() -> T,
 ) -> T {
-    let (free, held) = tokio::sync::oneshot::channel::<()>();
-    let (has, had) = tokio::sync::oneshot::channel::<()>();
+    let (free, held) = oneshot::channel::<()>();
+    let (has, had) = oneshot::channel::<()>();
     let pool = e.pool().clone();
     let other = tokio::spawn(async move {
         let on = pool.clone();
@@ -492,9 +517,9 @@ async fn a_person_reads_no_more_than_they_may() {
     let sale = table("ud_sale", vec![to, col("n", DynType::I64)]);
     e.create(&sale, "").await.unwrap();
 
-    let specs = |o: ReflectOptions| crate::DynSpecs::new::<DynTable>("ud_").unwrap().options(o);
+    let specs = |o: ReflectOptions| DynSpecs::new::<DynTable>("ud_").unwrap().options(o);
     let plain = specs(ReflectOptions::default());
-    let served = async |s: &crate::DynSpecs, t: &str| s.served(t, e.pool()).await.unwrap().unwrap();
+    let served = async |s: &DynSpecs, t: &str| s.served(t, e.pool()).await.unwrap().unwrap();
     let join = || DynJoin::new(id("shop"), id("shop_id"), id("ud_shop"));
     let towns = DynQuerySpec::new(id("ud_sale"))
         .join(join())
@@ -579,7 +604,6 @@ async fn a_person_reads_no_more_than_they_may() {
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 #[tokio::test]
 async fn options_for_every_table_fit_an_answer() {
-    use axum::http::Request;
     let _g = live_lock().lock().await;
     for p in places("options_for_every_table_fit_an_answer").await {
         let (e, at) = (&p.editor, p.label);
@@ -597,14 +621,14 @@ async fn options_for_every_table_fit_an_answer() {
         let opts = ReflectOptions::default()
             .soft_delete("deleted_at")
             .secret(&["pin"]);
-        let specs = crate::DynSpecs::new::<DynTable>("ud_")
+        let specs = DynSpecs::new::<DynTable>("ud_")
             .unwrap()
             .options(opts)
             .view(|v| Ok(v.public_reads()));
-        let app = crate::DynRouter::new(specs).access(crate::DynAccess::Public);
+        let app = DynRouter::new(specs).access(DynAccess::Public);
         let app = app.router("/api", e.pool().clone());
         for uri in ["/api/ud_t", "/api/ud_v", "/api/ud_v/1", "/api/ud_s"] {
-            let req = Request::get(uri).body(axum::body::Body::empty()).unwrap();
+            let req = Request::get(uri).body(Body::empty()).unwrap();
             let res = tower::ServiceExt::oneshot(app.clone(), req).await.unwrap();
             assert_eq!(res.status().as_u16(), 200, "{at}: {uri}");
         }
@@ -616,7 +640,6 @@ async fn options_for_every_table_fit_an_answer() {
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 #[tokio::test]
 async fn options_reach_through_an_older_question() {
-    use axum::http::Request;
     let _g = live_lock().lock().await;
     for p in places("options_reach_through_an_older_question").await {
         let (e, at) = (&p.editor, p.label);
@@ -635,17 +658,17 @@ async fn options_reach_through_an_older_question() {
             .order_by(id("again"), false);
         e.create_view(&id("ud_v"), &q, "", &app()).await.unwrap();
         let opts = ReflectOptions::default().secret(&["pin"]);
-        let specs = crate::DynSpecs::new::<DynTable>("ud_")
+        let specs = DynSpecs::new::<DynTable>("ud_")
             .unwrap()
             .options(opts)
             .view(|v| Ok(v.public_reads()));
-        let api = crate::DynRouter::new(specs).access(crate::DynAccess::Public);
+        let api = DynRouter::new(specs).access(DynAccess::Public);
         let api = api.router("/api", e.pool().clone());
         for uri in ["/api/ud_t", "/api/ud_s", "/api/ud_v", "/api/ud_v/1"] {
-            let req = Request::get(uri).body(axum::body::Body::empty()).unwrap();
+            let req = Request::get(uri).body(Body::empty()).unwrap();
             let res = tower::ServiceExt::oneshot(api.clone(), req).await.unwrap();
             assert_eq!(res.status().as_u16(), 200, "{at}: {uri}");
-            let body = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+            let body = body::to_bytes(res.into_body(), 1 << 20).await;
             let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
             assert!(body.contains("open"), "{at}: {uri}: {body}");
             for word in ["hidden", "HIDDEN", "code", "again"] {
@@ -657,10 +680,10 @@ async fn options_reach_through_an_older_question() {
             let mut answers = Vec::new();
             for column in [column, "nothing"] {
                 let uri = format!("/api/{table}?{column}=x&ordering=-{column}");
-                let req = Request::get(&uri).body(axum::body::Body::empty()).unwrap();
+                let req = Request::get(&uri).body(Body::empty()).unwrap();
                 let res = tower::ServiceExt::oneshot(api.clone(), req).await.unwrap();
                 let status = res.status();
-                let body = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+                let body = body::to_bytes(res.into_body(), 1 << 20).await;
                 let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
                 answers.push((status, body.replace(column, "")));
             }

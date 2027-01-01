@@ -3,8 +3,11 @@
 //! into one PK filter for lists.
 
 use axum::http::request::Parts;
+use std::sync::Mutex;
 
-use crate::core::{Filter, ModelSchema, Op, SearchClause, SelectQuery, SqlValue, WhereExpr};
+use crate::core::{
+    FieldSchema, Filter, ModelSchema, Op, SearchClause, SelectQuery, SqlValue, WhereExpr,
+};
 
 /// A queryset scope. Takes the request [`Parts`] and returns extra
 /// [`Filter`]s, ANDed into every read and write of its table.
@@ -103,7 +106,7 @@ pub(crate) async fn view_hook_rows(
 /// [`ViewHookRows::TooMany`] when it would not fit `binds`.
 fn fold(
     table: &'static str,
-    pk_field: &'static crate::core::FieldSchema,
+    pk_field: &'static FieldSchema,
     (admitted, denied): (Vec<SqlValue>, Vec<SqlValue>),
     binds: usize,
 ) -> ViewHookRows {
@@ -129,17 +132,14 @@ fn fold(
 }
 
 /// A JSON row's primary key as a bind value.
-pub(crate) fn row_pk(
-    row: &serde_json::Value,
-    pk_field: &'static crate::core::FieldSchema,
-) -> Option<SqlValue> {
+pub(crate) fn row_pk(row: &serde_json::Value, pk_field: &'static FieldSchema) -> Option<SqlValue> {
     crate::admin::render::read_value_as_string_json(row, pk_field)
         .and_then(|raw| crate::forms::parse_pk_string(pk_field, &raw).ok())
 }
 
 /// Log once per table that the scan cap hid its totals.
 pub(crate) fn warn_scan_cap(table: &'static str, cap: usize) {
-    static WARNED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    static WARNED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     let mut warned = WARNED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

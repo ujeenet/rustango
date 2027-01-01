@@ -4,13 +4,14 @@
 #![cfg(feature = "runtime")]
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::{hint, thread};
 
 static RAN_ON_MAIN: AtomicBool = AtomicBool::new(false);
 
 /// Uses 1.5 to 3 MiB of stack: overflows 1 MiB, fits in 8 MiB.
 #[inline(never)]
 fn deep(n: u32) -> u64 {
-    let pad = std::hint::black_box([n as u8; 16 * 1024]);
+    let pad = hint::black_box([n as u8; 16 * 1024]);
     if n == 0 {
         u64::from(pad[0])
     } else {
@@ -20,11 +21,8 @@ fn deep(n: u32) -> u64 {
 
 #[rustango::main(logging = false)]
 async fn entry() -> Result<(), String> {
-    RAN_ON_MAIN.store(
-        std::thread::current().name() == Some("main"),
-        Ordering::SeqCst,
-    );
-    std::hint::black_box(deep(96));
+    RAN_ON_MAIN.store(thread::current().name() == Some("main"), Ordering::SeqCst);
+    hint::black_box(deep(96));
     Err("boom".to_owned())
 }
 
@@ -34,9 +32,7 @@ async fn panics() {
 }
 
 /// Run `f` on a thread with 1 MiB of stack, as Windows runs `main`.
-fn on_small_stack<T: Send + 'static>(
-    f: impl FnOnce() -> T + Send + 'static,
-) -> std::thread::Result<T> {
+fn on_small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> thread::Result<T> {
     std::thread::Builder::new()
         .stack_size(1024 * 1024)
         .spawn(f)

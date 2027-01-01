@@ -1,6 +1,7 @@
 //! Reading the run history: a page of runs, a summary per type, the newest
 //! run of a job.
 
+use crate::sql;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -286,7 +287,7 @@ pub(crate) async fn page(pool: &Pool, filter: &RunFilter) -> Result<RunPage, Exe
     let limit = filter.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let mut read = newest(condition);
     read.limit = i64::try_from(limit + 1).ok();
-    let mut rows: Vec<RunRow> = crate::sql::select_rows_pool(&read, pool).await?;
+    let mut rows: Vec<RunRow> = sql::select_rows_pool(&read, pool).await?;
     let more = rows.len() > limit;
     rows.truncate(limit);
     let next = rows
@@ -315,7 +316,7 @@ pub(super) async fn last_of(
         if keys.is_empty() {
             continue;
         }
-        let rows = crate::sql::select_rows_pool(&last_per_job(keys), pool).await?;
+        let rows = sql::select_rows_pool(&last_per_job(keys), pool).await?;
         for run in runs_of_rows(rows) {
             // A recreated job table reuses row ids; the time tells them apart.
             if let Some(id) = batch.iter().find(|id| run.job == ***id) {
@@ -395,7 +396,7 @@ pub(super) async fn summary(
         is("finished_at", Op::Gte, SqlValue::DateTime(since)),
     ]);
     let of = SelectQuery::new(RunRow::SCHEMA).where_clause(recent);
-    let rows: Vec<SummaryCells> = crate::sql::fetch_aggregate_pool(&summary_query(of), pool)
+    let rows: Vec<SummaryCells> = sql::fetch_aggregate_pool(&summary_query(of), pool)
         .await
         .map_err(JobError::Store)?;
     Ok(rows.into_iter().map(summary_of).collect())
@@ -426,9 +427,10 @@ pub(crate) fn forget((row, created): (i64, Option<DateTime<Utc>>)) -> UpdateQuer
 mod tests {
     use super::*;
     use crate::testkit::matrix::Backend;
+    use chrono::Duration;
 
     async fn plan(read: &SelectQuery, pool: &Pool) -> String {
-        crate::sql::explain_pool(read, crate::sql::ExplainOptions::default(), pool)
+        sql::explain_pool(read, crate::sql::ExplainOptions::default(), pool)
             .await
             .expect("plan")
     }
@@ -451,7 +453,7 @@ mod tests {
             crate::testkit::matrix::drop_table(&pool, RUNS).await;
             super::super::runs::ensure_runs_table(&pool).await.unwrap();
             let start = DateTime::from_timestamp(1_766_000_000, 0).unwrap();
-            let at = |n: i64| SqlValue::DateTime(start + chrono::Duration::seconds(n));
+            let at = |n: i64| SqlValue::DateTime(start + Duration::seconds(n));
             for batch in 0..10_i64 {
                 let rows = (batch * 500..(batch + 1) * 500).map(|n| {
                     vec![
@@ -479,17 +481,17 @@ mod tests {
                 ];
                 let rows =
                     crate::core::BulkInsertQuery::new(RunRow::SCHEMA, columns, rows.collect());
-                crate::sql::bulk_insert_pool(&rows, &pool).await.unwrap();
+                sql::bulk_insert_pool(&rows, &pool).await.unwrap();
             }
             let analyze = match backend {
                 Backend::Postgres => "ANALYZE rustango_job_runs",
                 _ => "ANALYZE TABLE rustango_job_runs",
             };
-            crate::sql::raw_execute_pool(analyze, Vec::new(), &pool)
+            sql::raw_execute_pool(analyze, Vec::new(), &pool)
                 .await
                 .unwrap();
 
-            let since = RunFilter::new().since(start + chrono::Duration::seconds(4_950));
+            let since = RunFilter::new().since(start + Duration::seconds(4_950));
             let recent = SelectQuery::new(RunRow::SCHEMA).where_clause(since.condition().unwrap());
             let got = plan(&recent, &pool).await;
             assert!(reads(&got, "rustango_job_runs_done_idx"), "{got}");

@@ -154,7 +154,10 @@ fn it_picks_the_fields() {
     p.make_views(&["Gadget"]).unwrap();
     assert_eq!(
         p.list("EDITABLE"),
-        ["name", "status", "active", "size", "weight", "made_on", "notes", "extra", "owner_id"]
+        [
+            "name", "status", "active", "size", "weight", "made_on", "notes", "extra", "checked",
+            "owner_id"
+        ]
     );
     let shown = p.list("SHOWN");
     for f in ["id", "score", "created_at"] {

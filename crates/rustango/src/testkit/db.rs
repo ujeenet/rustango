@@ -67,9 +67,11 @@
 //! [`with_truncate_after`]: crate::testkit::db::with_truncate_after
 
 use std::future::Future;
+use std::panic;
 use std::pin::Pin;
+use std::task::Poll;
 
-use crate::sql::{own_transaction, raw_execute_tx, AtomicTx, ExecError, Pool};
+use crate::sql::{own_transaction, raw_execute_tx, AtomicTx, ExecError, Pool, TableTarget};
 
 /// Run `f` in a transaction that ALWAYS rolls back when the closure
 /// returns, on `Ok` and on `Err` alike. The rollback happens after
@@ -162,16 +164,16 @@ where
     // Catch a panic in the body so the clear still runs.
     let mut body = Box::pin(async move { f().await });
     let result = std::future::poll_fn(|cx| {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body.as_mut().poll(cx))) {
-            Ok(std::task::Poll::Ready(v)) => std::task::Poll::Ready(Ok(v)),
-            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
-            Err(panic) => std::task::Poll::Ready(Err(panic)),
+        match panic::catch_unwind(std::panic::AssertUnwindSafe(|| body.as_mut().poll(cx))) {
+            Ok(Poll::Ready(v)) => Poll::Ready(Ok(v)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(panic) => Poll::Ready(Err(panic)),
         }
     })
     .await;
     let truncate = truncate_tables(pool, tables).await;
     match (result, truncate) {
-        (Err(panic), _) => std::panic::resume_unwind(panic),
+        (Err(panic), _) => panic::resume_unwind(panic),
         (Ok(Ok(v)), Ok(())) => Ok(v),
         (Ok(Ok(_)), Err(e)) => Err(e),
         (Ok(Err(e)), _) => Err(e),
@@ -199,10 +201,7 @@ pub async fn truncate_tables(pool: &Pool, tables: &[&str]) -> Result<(), ExecErr
     }
     // A test reset commits on its own.
     let mut tx = own_transaction(pool).await?;
-    let tables: Vec<crate::sql::TableTarget<'_>> = tables
-        .iter()
-        .map(|t| crate::sql::TableTarget::bare(t))
-        .collect();
+    let tables: Vec<TableTarget<'_>> = tables.iter().map(|t| TableTarget::bare(t)).collect();
     for sql in pool.dialect().clear_tables_sql(&tables) {
         raw_execute_tx(&sql, Vec::new(), &mut tx).await?;
     }

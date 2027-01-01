@@ -5,6 +5,7 @@
 
 use rustango::core::{Model as _, Relation};
 use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool};
+use rustango::testkit::matrix;
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -44,8 +45,8 @@ fn a_typed_self_fk_names_its_own_table_and_key() {
 #[tokio::test]
 async fn sum_of_a_decimal_column_is_a_decimal_on_sqlite() {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
-    rustango::testkit::matrix::fresh_table::<Ledger>(&pool).await;
-    rustango::testkit::matrix::fresh_table::<Category>(&pool).await;
+    matrix::fresh_table::<Ledger>(&pool).await;
+    matrix::fresh_table::<Category>(&pool).await;
     for amount in ["12.50", "0.25"] {
         Ledger {
             id: Auto::Unset,

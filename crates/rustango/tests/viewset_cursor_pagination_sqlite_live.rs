@@ -13,8 +13,10 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
-use rustango::sql::{sqlx, Auto, Pool};
+use rustango::sql::{sqlx, Auto, Pool, SqlitePool};
 use rustango::Model;
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -29,8 +31,8 @@ pub struct Post {
     pub title: String,
 }
 
-async fn make_router_and_pool(page_size: usize) -> (axum::Router, Pool) {
-    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
+async fn make_router_and_pool(page_size: usize) -> (Router, Pool) {
+    let sq = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -42,7 +44,7 @@ async fn make_router_and_pool(page_size: usize) -> (axum::Router, Pool) {
     .await
     .expect("create");
     let pool = Pool::Sqlite(sq);
-    let router = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    let router = ViewSet::for_model(Post::SCHEMA, &["id", "title"])
         .allow_anonymous()
         .page_size(page_size)
         .cursor_pagination("id")
@@ -65,7 +67,7 @@ fn get(uri: &str) -> Request<Body> {
         .unwrap()
 }
 
-async fn seed(app: &axum::Router, n: usize) {
+async fn seed(app: &Router, n: usize) {
     for i in 1..=n {
         let body = format!(r#"{{"title":"post-{i}"}}"#);
         let resp = app
@@ -145,7 +147,7 @@ async fn cursor_pagination_rejects_malformed_cursor() {
 
 #[tokio::test]
 async fn cursor_pagination_descending_walks_back_from_highest_id() {
-    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
+    let sq = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -157,7 +159,7 @@ async fn cursor_pagination_descending_walks_back_from_highest_id() {
     .await
     .expect("create");
     let pool = Pool::Sqlite(sq);
-    let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    let app = ViewSet::for_model(Post::SCHEMA, &["id", "title"])
         .allow_anonymous()
         .page_size(3)
         .cursor_pagination_desc("id")
@@ -214,7 +216,7 @@ struct KeyedPost {
 async fn cursor_pagination_follows_a_renamed_cursor_field() {
     let (seeder, pool) = make_router_and_pool(5).await;
     seed(&seeder, 7).await;
-    let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    let app = ViewSet::for_model(Post::SCHEMA, &["id", "title"])
         .allow_anonymous()
         .page_size(5)
         .cursor_pagination("id")
@@ -251,7 +253,7 @@ struct TitleOnly {
 #[should_panic(expected = "the serializer does not render `vs_cursor_post.id`")]
 async fn a_serializer_without_the_cursor_field_panics_at_mount() {
     let (_, pool) = make_router_and_pool(5).await;
-    let _ = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    let _ = ViewSet::for_model(Post::SCHEMA, &["id", "title"])
         .allow_anonymous()
         .cursor_pagination("id")
         .serializer::<TitleOnly>()

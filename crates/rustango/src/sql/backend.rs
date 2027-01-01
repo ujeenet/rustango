@@ -43,7 +43,7 @@
 //! the helper functions ([`try_get_returning`], [`try_get_returning_my`])
 //! short-circuit on those uninhabited values.
 
-use super::ExecError;
+use super::{ExecError, InsertReturningPool, SqlError};
 
 /// The Postgres returning row type, aliased so macro-emitted code can
 /// name it without a `#[cfg]` guard. Resolves to `sqlx::postgres::PgRow`
@@ -211,7 +211,7 @@ impl MysqlAutoIdSet for i64 {
 impl MysqlAutoIdSet for i32 {
     fn rustango_from_mysql_auto_id(id: i64) -> Result<Self, ExecError> {
         i32::try_from(id).map_err(|_| {
-            ExecError::Sql(super::SqlError::FeatureNotSupportedInDialect {
+            ExecError::Sql(SqlError::FeatureNotSupportedInDialect {
                 feature: "i64 → i32 narrowing for AUTO_INCREMENT",
                 dialect: "mysql",
             })
@@ -225,12 +225,10 @@ impl MysqlAutoIdSet for i32 {
 /// reaches this branch is misconfigured for MySQL.
 impl MysqlAutoIdSet for uuid::Uuid {
     fn rustango_from_mysql_auto_id(_id: i64) -> Result<Self, ExecError> {
-        Err(ExecError::Sql(
-            super::SqlError::FeatureNotSupportedInDialect {
-                feature: "Auto<Uuid> assigned by AUTO_INCREMENT",
-                dialect: "mysql",
-            },
-        ))
+        Err(ExecError::Sql(SqlError::FeatureNotSupportedInDialect {
+            feature: "Auto<Uuid> assigned by AUTO_INCREMENT",
+            dialect: "mysql",
+        }))
     }
 }
 
@@ -239,12 +237,10 @@ impl MysqlAutoIdSet for uuid::Uuid {
 /// actually tries to use AUTO_INCREMENT to fill in a string PK.
 impl MysqlAutoIdSet for String {
     fn rustango_from_mysql_auto_id(_id: i64) -> Result<Self, ExecError> {
-        Err(ExecError::Sql(
-            super::SqlError::FeatureNotSupportedInDialect {
-                feature: "Auto<String> assigned by AUTO_INCREMENT",
-                dialect: "mysql",
-            },
-        ))
+        Err(ExecError::Sql(SqlError::FeatureNotSupportedInDialect {
+            feature: "Auto<String> assigned by AUTO_INCREMENT",
+            dialect: "mysql",
+        }))
     }
 }
 
@@ -255,12 +251,10 @@ impl MysqlAutoIdSet for String {
 /// the timestamp with `LAST_INSERT_ID()`.
 impl MysqlAutoIdSet for chrono::DateTime<chrono::Utc> {
     fn rustango_from_mysql_auto_id(_id: i64) -> Result<Self, ExecError> {
-        Err(ExecError::Sql(
-            super::SqlError::FeatureNotSupportedInDialect {
-                feature: "Auto<DateTime> assigned by AUTO_INCREMENT",
-                dialect: "mysql",
-            },
-        ))
+        Err(ExecError::Sql(SqlError::FeatureNotSupportedInDialect {
+            feature: "Auto<DateTime> assigned by AUTO_INCREMENT",
+            dialect: "mysql",
+        }))
     }
 }
 
@@ -321,21 +315,21 @@ pub trait AssignAutoPkPool {
 /// # Errors
 /// Whatever the dispatched trait method returns.
 pub fn apply_auto_pk<M: AssignAutoPkPool + ?Sized>(
-    result: super::InsertReturningPool,
+    result: InsertReturningPool,
     model: &mut M,
 ) -> Result<(), ExecError> {
     let _ = model;
     match result {
         #[cfg(feature = "postgres")]
-        super::InsertReturningPool::PgRow(row) => model.__rustango_assign_from_pg_row(&row),
+        InsertReturningPool::PgRow(row) => model.__rustango_assign_from_pg_row(&row),
         #[cfg(feature = "mysql")]
-        super::InsertReturningPool::MySqlAutoId(id) => model.__rustango_assign_from_mysql_id(id),
+        InsertReturningPool::MySqlAutoId(id) => model.__rustango_assign_from_mysql_id(id),
         #[cfg(feature = "mysql")]
-        super::InsertReturningPool::MySqlAutoIdRow(id, row) => {
+        InsertReturningPool::MySqlAutoIdRow(id, row) => {
             model.__rustango_assign_from_mysql_id(id)?;
             model.__rustango_assign_from_mysql_row(&row)
         }
         #[cfg(feature = "sqlite")]
-        super::InsertReturningPool::SqliteRow(row) => model.__rustango_assign_from_sqlite_row(&row),
+        InsertReturningPool::SqliteRow(row) => model.__rustango_assign_from_sqlite_row(&row),
     }
 }

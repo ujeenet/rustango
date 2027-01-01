@@ -3,11 +3,12 @@
 //! transaction, or none of them does.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::str::FromStr;
 
 use serde_json::Value;
 
-use super::domain::{DomainRule, EmailAddr, PolicyError};
+use super::domain::{items, DomainRule, EmailAddr, PolicyError, SEPARATORS};
 use super::{Identity, SignupApproval, SignupMode, UsernameClash, UsernameFrom};
 
 /// Longest role name (`Role::name`).
@@ -24,6 +25,24 @@ impl RoleNames {
     /// A name longer than a role name can be.
     pub fn parse_opt(s: Option<&str>) -> Result<Self, PolicyError> {
         s.map_or(Ok(Self::default()), str::parse)
+    }
+
+    /// A stored column of a sign-up already under way: never fails. A name too
+    /// long for any role row stays, to be reported as an unknown role.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn stored(s: Option<&str>) -> Self {
+        Self::collect(s.unwrap_or_default())
+    }
+
+    /// The names of a comma or newline separated list, each once.
+    fn collect(s: &str) -> Self {
+        let mut out: Vec<String> = Vec::new();
+        for name in items(s) {
+            if !out.iter().any(|n| n == name) {
+                out.push(name.to_owned());
+            }
+        }
+        Self(out)
     }
 
     #[must_use]
@@ -53,24 +72,16 @@ impl FromStr for RoleNames {
     type Err = PolicyError;
 
     fn from_str(s: &str) -> Result<Self, PolicyError> {
-        let mut out: Vec<String> = Vec::new();
-        for name in s.split([',', '\n', '\r']).map(str::trim) {
-            if name.is_empty() {
-                continue;
-            }
-            if name.chars().count() > MAX_ROLE_NAME {
-                return Err(PolicyError(format!("role `{name}` is too long")));
-            }
-            if !out.iter().any(|n| n == name) {
-                out.push(name.to_owned());
-            }
+        let out = Self::collect(s);
+        match out.0.iter().find(|n| n.chars().count() > MAX_ROLE_NAME) {
+            Some(name) => Err(PolicyError(format!("role `{name}` is too long"))),
+            None => Ok(out),
         }
-        Ok(Self(out))
     }
 }
 
-impl std::fmt::Display for RoleNames {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for RoleNames {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0.join(", "))
     }
 }
@@ -103,10 +114,7 @@ impl RoleMap {
         let mut out = Self::default();
         if let Some(c) = claims.map(str::trim).filter(|c| !c.is_empty()) {
             out.claims.clear();
-            for name in c.split([',', '\n', '\r']).map(str::trim) {
-                if name.is_empty() {
-                    continue;
-                }
+            for name in items(c) {
                 if !name
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
@@ -128,13 +136,20 @@ impl RoleMap {
         for (value, roles) in obj {
             let roles: RoleNames = match roles {
                 Value::String(s) => s.parse()?,
-                Value::Array(list) => list
-                    .iter()
-                    .map(|v| v.as_str())
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| PolicyError(format!("role_map.{value}: role names only")))?
-                    .join(",")
-                    .parse()?,
+                Value::Array(list) => {
+                    let names = list
+                        .iter()
+                        .map(|v| v.as_str().map(str::trim))
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| PolicyError(format!("role_map.{value}: role names only")))?;
+                    // One item is one role: split, it would name others.
+                    if let Some(name) = names.iter().find(|n| n.contains(SEPARATORS)) {
+                        return Err(PolicyError(format!(
+                            "role_map.{value}: `{name}` has a comma or line break; list each role on its own"
+                        )));
+                    }
+                    names.join(",").parse()?
+                }
                 _ => {
                     return Err(PolicyError(format!(
                         "role_map.{value}: a role name or a list of them"
@@ -458,8 +473,8 @@ impl FromStr for InviteTarget {
     }
 }
 
-impl std::fmt::Display for InviteTarget {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for InviteTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Email(e) => f.write_str(e.as_str()),
             Self::Domain(d) => {
@@ -480,14 +495,22 @@ pub(crate) use store::*;
 #[cfg(feature = "tenancy")]
 mod store {
     use super::{EmailAddr, Identity, InviteTarget, RoleNames, SignupPolicy};
-    use crate::auth::permissions::UserRole;
+    #[cfg(feature = "passkey")]
+    use crate::auth::passkey::WebauthnCredential;
+    use crate::auth::permissions::{Grantor, UserId, UserRole};
     use crate::auth::sso::link::{self, ProviderKey};
+    use crate::auth::sso::policy;
     use crate::auth::sso::policy::{AdmitRequest, Denied, Refusal, UsernameClash, UsernameFrom};
     use crate::auth::sso::policy::{SsoInvite, SsoPendingSignup};
-    use crate::auth::User;
+    use crate::auth::{permissions, User};
     use crate::core::Model as _;
     use crate::core::{SqlValue, F};
-    use crate::sql::{ExecError, FetcherPool as _, FetcherTx as _, Pool, PoolTx};
+    use crate::orm::audit::{AuditLog, AuditOp};
+    use crate::sql::{Auto, ExecError, FetcherPool as _, FetcherTx as _, Pool, PoolTx};
+    use crate::tenancy::{password, TenancyError};
+    use crate::{migrate, sql};
+    use chrono::Utc;
+    use serde_json::json;
 
     /// Longest username (`User::username`).
     const MAX_USERNAME: usize = 64;
@@ -522,28 +545,23 @@ mod store {
     /// user, plus sign-ups rejected (and so deleted) in that hour.
     pub(crate) async fn signups_last_hour(pool: &Pool) -> Result<i64, Denied> {
         use crate::sql::CounterPool as _;
-        let since = chrono::Utc::now() - chrono::TimeDelta::hours(1);
+        let since = Utc::now() - chrono::TimeDelta::hours(1);
         let made = link::SsoLink::objects()
             .filter("provisioned", true)
             .filter("created_at__gte", since)
             .count(pool)
             .await
             .map_err(|e| Denied::Storage(format!("sign-up count: {e}")))?;
-        let rejected = match crate::orm::audit::AuditLog::objects()
+        let rejected = match AuditLog::objects()
             .filter("entity_table", SsoPendingSignup::SCHEMA.table)
-            .filter("operation", crate::orm::audit::AuditOp::Delete.as_str())
+            .filter("operation", AuditOp::Delete.as_str())
             .filter("occurred_at__gte", since)
             .count(pool)
             .await
         {
             Ok(n) => n,
             // No audit table: nothing was rejected through it.
-            Err(e) => match crate::migrate::try_table_exists_here(
-                pool,
-                crate::orm::audit::AuditLog::SCHEMA.table,
-            )
-            .await
-            {
+            Err(e) => match migrate::try_table_exists_here(pool, AuditLog::SCHEMA.table).await {
                 Ok(false) => 0,
                 _ => return Err(Denied::Storage(format!("rejected count: {e}"))),
             },
@@ -587,7 +605,7 @@ mod store {
             Ok(rows) => rows,
             Err(e) => {
                 let table = SsoInvite::SCHEMA.table;
-                return match crate::migrate::try_table_exists_here(pool, table).await {
+                return match migrate::try_table_exists_here(pool, table).await {
                     Ok(false) => {
                         tracing::warn!(target: "rustango::sso", "{table} is missing; run `migrate`");
                         Ok(Err(Refusal::NotInvited))
@@ -596,7 +614,7 @@ mod store {
                 };
             }
         };
-        let now = chrono::Utc::now();
+        let now = Utc::now();
         let relink_key = match kind {
             InviteKind::Relink(key) => Some(key.fingerprint()),
             _ => None,
@@ -627,7 +645,7 @@ mod store {
             return Ok(Ok(Invite {
                 id: r.id.require().map_err(|e| e.to_string())?,
                 max_uses: r.max_uses,
-                roles: RoleNames::parse_opt(r.roles.as_deref()).unwrap_or_default(),
+                roles: RoleNames::stored(r.roles.as_deref()),
                 link_user_id: r.link_user_id,
             }));
         }
@@ -653,11 +671,11 @@ mod store {
         let query = qs
             .update()
             .set_expr("uses", F("uses") + 1)
-            .set("used_at", chrono::Utc::now())
+            .set("used_at", Utc::now())
             .set("used_by", user_id)
             .compile()
             .map_err(|e| e.to_string())?;
-        let n = crate::sql::update_tx(&query, tx)
+        let n = sql::update_tx(&query, tx)
             .await
             .map_err(|e| format!("use invite: {e}"))?;
         Ok(n == 1)
@@ -669,9 +687,7 @@ mod store {
             .filter("id", invite.id)
             .compile_delete()
         {
-            Ok(q) => crate::sql::delete_pool(&q, pool)
-                .await
-                .map_err(|e| e.to_string()),
+            Ok(q) => sql::delete_pool(&q, pool).await.map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
         };
         if let Err(e) = deleted {
@@ -689,7 +705,7 @@ mod store {
         user_id: i64,
     ) -> Result<Revoked, Denied> {
         let lock = Lock::prepare(pool).await?;
-        let mut tx = crate::sql::write_tx(pool)
+        let mut tx = sql::write_tx(pool)
             .await
             .map_err(|e| Denied::Storage(format!("begin: {e}")))?;
         if !consume(&mut tx, invite, user_id)
@@ -717,7 +733,7 @@ mod store {
         user_id: i64,
     ) -> Result<Revoked, Denied> {
         let lock = Lock::prepare(pool).await?;
-        let mut tx = crate::sql::write_tx(pool)
+        let mut tx = sql::write_tx(pool)
             .await
             .map_err(|e| Denied::Storage(format!("begin: {e}")))?;
         link::insert_link_tx(&mut tx, key, subject, user_id, false)
@@ -755,7 +771,7 @@ mod store {
     impl Lock {
         async fn prepare(pool: &Pool) -> Result<Self, Denied> {
             let here = |table: &'static str| async move {
-                crate::migrate::try_table_exists_here(pool, table)
+                migrate::try_table_exists_here(pool, table)
                     .await
                     .map_err(|e| Denied::Storage(format!("probe {table}: {e}")))
             };
@@ -763,7 +779,7 @@ mod store {
                 hash: unusable_hash().await?,
                 api_keys: here("rustango_api_keys").await?,
                 #[cfg(feature = "passkey")]
-                passkeys: here(crate::auth::passkey::WebauthnCredential::SCHEMA.table).await?,
+                passkeys: here(WebauthnCredential::SCHEMA.table).await?,
                 #[cfg(feature = "mcp")]
                 agents: here("rustango_agents").await?,
             })
@@ -779,9 +795,9 @@ mod store {
                 .set("password_hash", self.hash.clone())
                 .compile()
                 .map_err(bad)?;
-            crate::sql::update_tx(&q, tx).await.map_err(storage)?;
+            sql::update_tx(&q, tx).await.map_err(storage)?;
             // Only ever later: a concurrent logout may have set a later cut-off.
-            let now = chrono::Utc::now();
+            let now = Utc::now();
             for older in [
                 user().filter("sessions_revoked_at__isnull", true),
                 user().where_(User::sessions_revoked_at.lt(now)),
@@ -791,7 +807,7 @@ mod store {
                     .set("sessions_revoked_at", now)
                     .compile()
                     .map_err(bad)?;
-                crate::sql::update_tx(&q, tx).await.map_err(storage)?;
+                sql::update_tx(&q, tx).await.map_err(storage)?;
             }
             let mut revoked = Revoked::default();
             if self.api_keys {
@@ -799,15 +815,15 @@ mod store {
                     .filter("user_id", user_id)
                     .compile_delete()
                     .map_err(bad)?;
-                revoked.api_keys = crate::sql::delete_tx(&q, tx).await.map_err(storage)?;
+                revoked.api_keys = sql::delete_tx(&q, tx).await.map_err(storage)?;
             }
             #[cfg(feature = "passkey")]
             if self.passkeys {
-                let q = crate::auth::passkey::WebauthnCredential::objects()
+                let q = WebauthnCredential::objects()
                     .filter("user_id", user_id)
                     .compile_delete()
                     .map_err(bad)?;
-                revoked.passkeys = crate::sql::delete_tx(&q, tx).await.map_err(storage)?;
+                revoked.passkeys = sql::delete_tx(&q, tx).await.map_err(storage)?;
             }
             #[cfg(feature = "mcp")]
             if self.agents {
@@ -818,7 +834,7 @@ mod store {
                     .set("active", false)
                     .compile()
                     .map_err(bad)?;
-                revoked.agent_keys = crate::sql::update_tx(&q, tx).await.map_err(storage)?;
+                revoked.agent_keys = sql::update_tx(&q, tx).await.map_err(storage)?;
             }
             Ok(revoked)
         }
@@ -855,7 +871,7 @@ mod store {
 
     /// `base` with a random suffix, within the column's length.
     fn suffixed(base: &str) -> String {
-        let suffix = crate::tenancy::password::generate(6).to_ascii_lowercase();
+        let suffix = password::generate(6).to_ascii_lowercase();
         let keep = MAX_USERNAME - suffix.len() - 1;
         format!("{}-{suffix}", base.chars().take(keep).collect::<String>())
     }
@@ -885,7 +901,7 @@ mod store {
         use rand::RngCore as _;
         let mut buf = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut buf);
-        crate::tenancy::password::hash_async(&base64::engine::general_purpose::STANDARD.encode(buf))
+        password::hash_async(&base64::engine::general_purpose::STANDARD.encode(buf))
             .await
             .map_err(|e| Denied::Storage(format!("hash: {e}")))
     }
@@ -931,7 +947,7 @@ mod store {
             .as_deref()
             .and_then(super::display_name)
             .unwrap_or_else(|| base.clone());
-        let data = serde_json::json!({
+        let data = json!({
             "display_name": display_name,
             "avatar_url": identity.profile.avatar_url,
         });
@@ -947,19 +963,19 @@ mod store {
                 suffixed(&base)
             };
             let mut user = User {
-                id: crate::sql::Auto::Unset,
+                id: Auto::Unset,
                 username,
                 password_hash: password_hash.clone(),
                 email: Some(email.as_str().to_owned()),
                 is_superuser: false,
                 active: !pending,
-                created_at: chrono::Utc::now(),
-                joined_at: crate::sql::Auto::Unset,
+                created_at: Utc::now(),
+                joined_at: Auto::Unset,
                 data: data.clone(),
                 password_changed_at: None,
                 sessions_revoked_at: None,
             };
-            let mut tx = crate::sql::write_tx(pool)
+            let mut tx = sql::write_tx(pool)
                 .await
                 .map_err(|e| Denied::Storage(format!("begin: {e}")))?;
             if let Err(e) = user.insert_tx(&mut tx).await {
@@ -1032,13 +1048,13 @@ mod store {
     ) -> Result<(), Denied> {
         let held = RoleNames(roles.to_vec());
         let mut row = SsoPendingSignup {
-            id: crate::sql::Auto::Unset,
+            id: Auto::Unset,
             user_id,
             provider_slug: req.provider.chars().take(64).collect(),
             email: email.as_str().to_owned(),
             held_roles: (!held.is_empty()).then(|| held.to_string()),
             invite_id: invite.map(Invite::id),
-            requested_at: crate::sql::Auto::Unset,
+            requested_at: Auto::Unset,
         };
         row.insert_tx(tx)
             .await
@@ -1055,9 +1071,7 @@ mod store {
         {
             Ok(p) => Ok(p),
             Err(e) => {
-                match crate::migrate::try_table_exists_here(pool, SsoPendingSignup::SCHEMA.table)
-                    .await
-                {
+                match migrate::try_table_exists_here(pool, SsoPendingSignup::SCHEMA.table).await {
                     Ok(false) => Ok(false),
                     _ => Err(Denied::Storage(format!("pending sign-up: {e}"))),
                 }
@@ -1070,7 +1084,7 @@ mod store {
         tx: &mut PoolTx<'_>,
         user_id: i64,
         names: &[String],
-    ) -> Result<Vec<String>, crate::tenancy::TenancyError> {
+    ) -> Result<Vec<String>, TenancyError> {
         grant_roles_tx(tx, user_id, names).await
     }
 
@@ -1079,17 +1093,11 @@ mod store {
         tx: &mut PoolTx<'_>,
         user_id: i64,
         names: &[String],
-    ) -> Result<Vec<String>, crate::tenancy::TenancyError> {
-        let found = crate::auth::permissions::managed_roles_named_tx(tx, names).await?;
-        let user = crate::auth::permissions::UserId::new(user_id);
+    ) -> Result<Vec<String>, TenancyError> {
+        let found = permissions::managed_roles_named_tx(tx, names).await?;
+        let user = UserId::new(user_id);
         for r in &found {
-            crate::auth::permissions::assign_role_tx(
-                tx,
-                crate::auth::permissions::Grantor::System,
-                user,
-                r.role_id()?,
-            )
-            .await?;
+            permissions::assign_role_tx(tx, Grantor::System, user, r.role_id()?).await?;
         }
         Ok(names
             .iter()
@@ -1120,8 +1128,8 @@ mod store {
             Denied::Storage(format!("role sync: {e}"))
         }
         // Reads first: on SQLite take the write lock up front.
-        let mut tx = crate::sql::write_tx(pool).await.map_err(storage)?;
-        let roles = crate::auth::permissions::managed_roles_named_tx(&mut tx, &managed)
+        let mut tx = sql::write_tx(pool).await.map_err(storage)?;
+        let roles = permissions::managed_roles_named_tx(&mut tx, &managed)
             .await
             .map_err(storage)?;
         let role_ids: Vec<SqlValue> = roles
@@ -1142,30 +1150,20 @@ mod store {
                 .map(|ur| ur.role_id)
                 .collect()
         };
-        let user = crate::auth::permissions::UserId::new(user_id);
+        let user = UserId::new(user_id);
         for r in &roles {
             let id = r.role_id()?;
             match (wanted.contains(&r.name), held.contains(&id.get())) {
                 (true, false) => {
-                    crate::auth::permissions::assign_role_tx(
-                        &mut tx,
-                        crate::auth::permissions::Grantor::System,
-                        user,
-                        id,
-                    )
-                    .await
-                    .map_err(storage)?;
+                    permissions::assign_role_tx(&mut tx, Grantor::System, user, id)
+                        .await
+                        .map_err(storage)?;
                     out.added.push(r.name.clone());
                 }
                 (false, true) => {
-                    crate::auth::permissions::remove_role_tx(
-                        &mut tx,
-                        crate::auth::permissions::Grantor::System,
-                        user,
-                        id,
-                    )
-                    .await
-                    .map_err(storage)?;
+                    permissions::remove_role_tx(&mut tx, Grantor::System, user, id)
+                        .await
+                        .map_err(storage)?;
                     out.removed.push(r.name.clone());
                 }
                 _ => {}
@@ -1211,7 +1209,7 @@ mod store {
             if user.data.get("display_name").and_then(|v| v.as_str()) != Some(name.as_str()) {
                 let mut data = user.data.clone();
                 if !data.is_object() {
-                    data = serde_json::json!({});
+                    data = json!({});
                 }
                 data["display_name"] = serde_json::Value::String(name);
                 update = update.set("data", data);
@@ -1259,17 +1257,15 @@ mod store {
         // Every sign-in repeats it: capped like refusals.
         let table = "rustango_user_roles";
         let pk = user_id.to_string();
-        if crate::auth::sso::policy::recent_audit_rows(pool, table, &pk).await
-            >= crate::auth::sso::policy::MAX_REFUSAL_ROWS
-        {
+        if policy::recent_audit_rows(pool, table, &pk).await >= policy::MAX_REFUSAL_ROWS {
             return;
         }
         let entry = crate::orm::audit::PendingEntry::new(
             table,
             pk,
-            crate::orm::audit::AuditOp::Action,
+            AuditOp::Action,
             crate::orm::audit::AuditSource::Custom("sso".into()),
-            serde_json::json!({
+            json!({
                 "event": "sso_role_unknown",
                 "provider": provider,
                 "roles": names,
@@ -1284,6 +1280,20 @@ mod store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    /// One item of a list is one role: a comma in it is refused, not split.
+    #[test]
+    fn a_role_map_item_is_one_role() {
+        let parse = |v: Value| RoleMap::parse(Some(&v), None);
+        for bad in ["Sales, EU", "Sales\nEU"] {
+            assert!(parse(json!({ "grp": [bad] })).is_err(), "{bad}");
+        }
+        let two = parse(json!({ "grp": [" Sales ", "EU", "EU"] })).unwrap();
+        assert_eq!(two.map[0].1.names(), ["Sales", "EU"]);
+        let text = parse(json!({ "grp": "Sales, EU" })).unwrap();
+        assert_eq!(text.map[0].1.names(), ["Sales", "EU"]);
+    }
 
     #[test]
     fn invite_targets_parse_to_one_spelling() {
@@ -1348,7 +1358,7 @@ mod tests {
     fn role_map_reads_only_its_claims_and_names_what_it_manages() {
         use crate::auth::oauth2::NormalizedUser;
         let map = RoleMap::parse(
-            Some(&serde_json::json!({"g-ed": "Editor", "App.Admin": ["Admin", "Editor"]})),
+            Some(&json!({"g-ed": "Editor", "App.Admin": ["Admin", "Editor"]})),
             None,
         )
         .unwrap();
@@ -1364,7 +1374,7 @@ mod tests {
                 email_verified: false,
                 name: None,
                 avatar_url: None,
-                raw: serde_json::json!({"groups": ["g-ed", "x"], "other": ["App.Admin"]}),
+                raw: json!({"groups": ["g-ed", "x"], "other": ["App.Admin"]}),
             },
             None,
             false,
@@ -1373,11 +1383,7 @@ mod tests {
             map.wanted(&id).unwrap().into_iter().collect::<Vec<_>>(),
             vec!["Editor".to_owned()]
         );
-        for bad in [
-            serde_json::json!([]),
-            serde_json::json!({"g": 1}),
-            serde_json::json!({"g": ""}),
-        ] {
+        for bad in [json!([]), json!({"g": 1}), json!({"g": ""})] {
             assert!(RoleMap::parse(Some(&bad), None).is_err(), "{bad}");
         }
         assert!(RoleMap::parse(None, Some("groups, bad claim")).is_err());

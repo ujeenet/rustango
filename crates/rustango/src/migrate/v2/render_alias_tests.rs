@@ -2,6 +2,7 @@
 //! database run (`data_warehouse = acme_dw`, own `acme`) with no pool. PG
 //! and MySQL take them; SQLite refuses the file.
 
+use std::fs;
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
@@ -168,11 +169,11 @@ fn aliased_goldens_render_for_one_run() {
         }
         let path = golden_dir().join(format!("{name}.sql"));
         if bless {
-            std::fs::create_dir_all(golden_dir()).unwrap();
-            std::fs::write(&path, &text).unwrap();
+            fs::create_dir_all(golden_dir()).unwrap();
+            fs::write(&path, &text).unwrap();
             continue;
         }
-        let want = std::fs::read_to_string(&path)
+        let want = fs::read_to_string(&path)
             .unwrap_or_else(|_| panic!("missing golden {}; run with MV2_BLESS=1", path.display()));
         if want != text {
             failed.push(format!("{name}:\n--- want\n{want}--- got\n{text}"));

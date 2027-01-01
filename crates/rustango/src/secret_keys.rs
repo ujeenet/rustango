@@ -1,6 +1,9 @@
 //! One word-based test for "this key names a secret", shared by the MCP
 //! audit and the access-log / span query redaction.
 
+#[cfg(feature = "mcp")]
+use std::sync::LazyLock;
+
 /// The single list of credential words. A column is a credential when its
 /// name is one or ends in `_<word>`; the redaction words below include them all.
 pub(crate) const CREDENTIAL_WORDS: &[&str] = &[
@@ -194,8 +197,7 @@ impl SecretNames {
 /// `true` when `key` names a secret by [`secret_words`].
 #[cfg(feature = "mcp")]
 pub(crate) fn is_secret(key: &str) -> bool {
-    static NAMES: std::sync::LazyLock<SecretNames> =
-        std::sync::LazyLock::new(|| SecretNames::new(secret_words()));
+    static NAMES: LazyLock<SecretNames> = LazyLock::new(|| SecretNames::new(secret_words()));
     NAMES.matches(key)
 }
 

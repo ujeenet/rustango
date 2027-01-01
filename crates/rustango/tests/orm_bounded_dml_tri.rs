@@ -4,9 +4,14 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::core::{BoundedDmlReason, QueryError, SqlValue};
-use rustango::sql::{delete_pool, FetcherPool as _, ForeignKey, Pool, UpdaterPool as _};
-use rustango::{tri_dialect_test, Model};
+use rustango::core::subquery::outer_ref;
+use rustango::core::{BoundedDmlReason, QueryError, SqlValue, WhereExpr};
+use rustango::query::QuerySet;
+use rustango::sql::{
+    delete_pool, DialectKind, ExecError, FetcherPool as _, ForeignKey, Pool, UpdaterPool as _,
+};
+use rustango::testkit::matrix;
+use rustango::{sql, tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "bdml_item")]
@@ -60,8 +65,8 @@ pub struct Log {
 
 async fn seeded(pool: &Pool) {
     // A run that panicked mid-scenario leaves `bdml_child`'s FK behind.
-    rustango::testkit::matrix::drop_table(pool, "bdml_child").await;
-    rustango::testkit::matrix::fresh_table::<Item>(pool).await;
+    matrix::drop_table(pool, "bdml_child").await;
+    matrix::fresh_table::<Item>(pool).await;
     for (id, rank) in [(1, 50), (2, 10), (3, 40), (4, 20), (5, 30)] {
         Item {
             id,
@@ -218,8 +223,8 @@ async fn unbounded_paths_unchanged(pool: &Pool) {
 
 async fn anti_join_delete(pool: &Pool) {
     // The media orphan-link sweep: delete links whose item is gone.
-    use rustango::core::{subquery::outer_ref, Column as _};
-    rustango::testkit::matrix::fresh_table::<Link>(pool).await;
+    use rustango::core::Column as _;
+    matrix::fresh_table::<Link>(pool).await;
     for (id, item_id) in [(1, 1), (2, 99), (3, 5), (4, 98)] {
         Link { id, item_id }.insert(pool).await.unwrap();
     }
@@ -268,7 +273,7 @@ async fn same_table_in_subquery_dml(pool: &Pool) {
 
 /// A correlated `EXISTS` over the target in a write; MySQL raised 1093.
 async fn same_table_exists_dml(pool: &Pool) {
-    use rustango::core::{subquery::outer_ref, Column as _};
+    use rustango::core::Column as _;
     let higher = || {
         Item::objects()
             .where_(Item::rank.gt_expr(outer_ref("rank")))
@@ -295,7 +300,7 @@ async fn same_table_exists_dml(pool: &Pool) {
 /// Two EXISTS levels over the target: each `outer_ref` reads the level above.
 /// MySQL may refuse the inner read (1093) but must never write wrong rows.
 async fn nested_same_table_exists_dml(pool: &Pool) {
-    use rustango::core::{subquery::outer_ref, Column as _};
+    use rustango::core::Column as _;
     let two_higher = || {
         let higher = Item::objects()
             .where_(Item::rank.gt_expr(outer_ref("rank")))
@@ -307,15 +312,12 @@ async fn nested_same_table_exists_dml(pool: &Pool) {
             .compile()
             .unwrap()
     };
-    let refused = |r: Result<u64, rustango::sql::ExecError>, want: u64| match r {
+    let refused = |r: Result<u64, ExecError>, want: u64| match r {
         Ok(n) => {
             assert_eq!(n, want);
             false
         }
-        Err(e)
-            if pool.dialect().kind() == rustango::sql::DialectKind::Mysql
-                && e.to_string().contains("1093") =>
-        {
+        Err(e) if pool.dialect().kind() == DialectKind::Mysql && e.to_string().contains("1093") => {
             true
         }
         Err(e) => panic!("{e}"),
@@ -351,7 +353,7 @@ async fn nested_same_table_exists_dml(pool: &Pool) {
 /// earlier writes; it now refuses it (MySQL error 1093) and writes nothing.
 /// MariaDB reads the target in a plain subquery and runs it correctly.
 async fn correlated_same_table_in_dml(pool: &Pool) {
-    use rustango::core::{subquery::outer_ref, Column as _};
+    use rustango::core::Column as _;
     // Tags of higher rows ranked over 25; only id 1 (rank 50) has none.
     let higher = Item::objects()
         .where_(Item::rank.gt_expr(outer_ref("rank")))
@@ -373,13 +375,13 @@ async fn correlated_same_table_in_dml(pool: &Pool) {
             .unwrap();
         rows.iter().map(|r| r.rank).collect::<Vec<i64>>()
     };
-    let mariadb = pool.dialect().kind() == rustango::sql::DialectKind::Mysql && {
-        let v: Vec<(String,)> = rustango::sql::raw_query_pool("SELECT VERSION()", Vec::new(), pool)
+    let mariadb = pool.dialect().kind() == DialectKind::Mysql && {
+        let v: Vec<(String,)> = sql::raw_query_pool("SELECT VERSION()", Vec::new(), pool)
             .await
             .unwrap();
         v[0].0.contains("MariaDB")
     };
-    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql && !mariadb {
+    if pool.dialect().kind() == DialectKind::Mysql && !mariadb {
         let e = r.expect_err("MySQL refuses a correlated IN over the target");
         assert!(e.to_string().contains("1093"), "{e}");
         assert_eq!(ranks().await, vec![50, 10, 40, 20, 30]);
@@ -392,7 +394,7 @@ async fn correlated_same_table_in_dml(pool: &Pool) {
 /// A raw-table relation EXISTS (M2M / generic `where_has`) over the write's
 /// own table; MySQL raised 1093.
 async fn self_relation_where_has_dml(pool: &Pool) {
-    use rustango::core::{RelCorrelation, WhereExpr};
+    use rustango::core::RelCorrelation;
     let children = |negated| WhereExpr::RelExists {
         table: "bdml_node",
         correlation: RelCorrelation::Fk {
@@ -402,7 +404,7 @@ async fn self_relation_where_has_dml(pool: &Pool) {
         },
         negated,
     };
-    rustango::testkit::matrix::fresh_table::<Node>(pool).await;
+    matrix::fresh_table::<Node>(pool).await;
     for (id, parent_id) in [(1, None), (2, Some(1)), (3, Some(2)), (4, None)] {
         Node {
             id,
@@ -443,8 +445,8 @@ async fn self_relation_where_has_dml(pool: &Pool) {
 /// The target read only by a nested IN or EXISTS still raises 1093 on MySQL;
 /// a correlated subquery over another table runs as a plain IN.
 async fn nested_and_correlated_in_subquery_dml(pool: &Pool) {
-    use rustango::core::{subquery::outer_ref, Column as _};
-    rustango::testkit::matrix::fresh_table::<Link>(pool).await;
+    use rustango::core::Column as _;
+    matrix::fresh_table::<Link>(pool).await;
     for (id, item_id) in [(1, 1), (2, 99), (3, 5), (4, 3)] {
         Link { id, item_id }.insert(pool).await.unwrap();
     }
@@ -507,13 +509,13 @@ async fn nested_and_correlated_in_subquery_dml(pool: &Pool) {
 /// MySQL wraps only the IN that reads the target itself: a wrapped inner IN
 /// hides its read, a JOIN to the target counts.
 async fn nested_in_wraps_once(pool: &Pool) {
-    use rustango::core::{subquery::outer_ref, Column as _};
+    use rustango::core::Column as _;
     use rustango::sql::{Dialect as _, MySql};
-    rustango::testkit::matrix::fresh_table::<Link>(pool).await;
+    matrix::fresh_table::<Link>(pool).await;
     for (id, item_id) in [(1, 1), (2, 99), (3, 5), (4, 3)] {
         Link { id, item_id }.insert(pool).await.unwrap();
     }
-    rustango::testkit::matrix::fresh_table::<Child>(pool).await;
+    matrix::fresh_table::<Child>(pool).await;
     for id in [1, 2, 3] {
         Child {
             id,
@@ -571,7 +573,7 @@ async fn nested_in_wraps_once(pool: &Pool) {
     assert_eq!(run(joined, "jn").await, 2);
     assert_eq!(ids_tagged(pool, "jn").await, vec![1, 3]);
     // Its FK would block the next scenario's fresh `bdml_item`.
-    rustango::testkit::matrix::drop_table(pool, "bdml_child").await;
+    matrix::drop_table(pool, "bdml_child").await;
 }
 
 /// A dropped `difference` would delete the excluded rows too.
@@ -604,8 +606,10 @@ async fn set_operation_dml_is_refused(pool: &Pool) {
 /// A dropped join would let the write reach every row.
 async fn join_dml_is_refused(pool: &Pool) {
     use rustango::core::joins::aliased;
-    use rustango::core::{Join, Model as _, Op, WhereExpr};
-    rustango::testkit::matrix::fresh_table::<Child>(pool).await;
+    use rustango::core::Join;
+    use rustango::core::Model as _;
+    use rustango::core::Op;
+    matrix::fresh_table::<Child>(pool).await;
     Child {
         id: 1,
         item: ForeignKey::new(1_i64),
@@ -636,17 +640,17 @@ async fn join_dml_is_refused(pool: &Pool) {
     assert!(e.to_string().contains("join"), "{e}");
     assert_eq!(ids(pool).await, vec![1, 2, 3, 4, 5]);
     assert!(ids_tagged(pool, "x").await.is_empty());
-    rustango::testkit::matrix::drop_table(pool, "bdml_child").await;
+    matrix::drop_table(pool, "bdml_child").await;
 }
 
 impl rustango::orm::prunable::Prunable for Item {
-    fn prune_queryset() -> rustango::query::QuerySet<Self> {
+    fn prune_queryset() -> QuerySet<Self> {
         newest_per_tag()
     }
 }
 rustango::register_prunable!(Item);
 
-fn newest_per_tag() -> rustango::query::QuerySet<Item> {
+fn newest_per_tag() -> QuerySet<Item> {
     Item::objects()
         .distinct_on(&["tag"])
         .order_by(&[("tag", false), ("rank", true)])
@@ -655,7 +659,6 @@ fn newest_per_tag() -> rustango::query::QuerySet<Item> {
 /// A dropped `distinct_on` would let the write reach every row.
 async fn distinct_on_dml_is_refused(pool: &Pool) {
     use rustango::orm::prunable::{prune_all, prune_pretend, PruneOptions};
-    use rustango::sql::ExecError;
     let before = ids(pool).await;
     let refused = |e: &ExecError| {
         assert!(
@@ -682,7 +685,7 @@ async fn distinct_on_dml_is_refused(pool: &Pool) {
         .filter("id__in", SqlValue::List(keys.clone()))
         .compile_delete()
         .unwrap();
-    let gone = rustango::sql::delete_pool(&gone, pool).await.unwrap();
+    let gone = sql::delete_pool(&gone, pool).await.unwrap();
     assert_eq!(gone, keys.len() as u64);
 
     // Plain `distinct` drops no whole row, with a limit too.
@@ -691,7 +694,7 @@ async fn distinct_on_dml_is_refused(pool: &Pool) {
         .limit(1)
         .compile_delete()
         .unwrap();
-    assert_eq!(rustango::sql::delete_pool(&one, pool).await.unwrap(), 1);
+    assert_eq!(sql::delete_pool(&one, pool).await.unwrap(), 1);
 }
 
 tri_dialect_test! {
@@ -785,7 +788,6 @@ fn outer_where_is_kept_next_to_the_bound() {
 
 #[test]
 fn lateral_join_dml_is_refused() {
-    use rustango::core::WhereExpr;
     let sub = Child::objects().compile().unwrap();
     let e = Item::objects()
         .join_lateral(sub, "c", WhereExpr::And(vec![]))

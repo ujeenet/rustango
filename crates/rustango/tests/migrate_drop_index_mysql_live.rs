@@ -22,13 +22,16 @@
 //! The unit tests assert the *rendered string*. This asserts the server
 //! accepts it, which is the claim that actually failed.
 
+use rustango::testkit::sql;
+use serde_json::json;
+use std::env;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use rustango::migrate::{
     diff::render_changes_split_with_dialect, render_changes_between, SchemaChange, SchemaSnapshot,
 };
 use rustango::sql::sqlx::{self, Row};
-use rustango::sql::MySql;
+use rustango::sql::{MySql, MySqlPool};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -42,28 +45,26 @@ fn unique(prefix: &str) -> String {
 /// A renderer that emits nothing here leaves no SQL to run.
 #[tokio::test]
 async fn rendered_drop_index_executes_on_mysql() {
-    let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
+    let Ok(url) = env::var("MYSQL_TEST_URL") else {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = rustango::sql::MySqlPool::connect(&url)
-        .await
-        .expect("connect mysql");
+    let my = MySqlPool::connect(&url).await.expect("connect mysql");
 
     let table = unique("di_tbl");
     let index = unique("di_idx");
 
-    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await
         .unwrap();
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         "CREATE TABLE `{table}` (id BIGINT PRIMARY KEY, slug VARCHAR(64))"
     ))
     .execute(&my)
     .await
     .unwrap();
-    rustango::testkit::sql::query(&format!("CREATE INDEX `{index}` ON `{table}` (slug)"))
+    sql::query(&format!("CREATE INDEX `{index}` ON `{table}` (slug)"))
         .execute(&my)
         .await
         .unwrap();
@@ -88,12 +89,12 @@ async fn rendered_drop_index_executes_on_mysql() {
             table: table.clone(),
         }],
         &SchemaSnapshot::default(),
-        &rustango::sql::MySql,
+        &MySql,
     )
     .expect("DropIndex renders on MySQL");
 
     for stmt in &sql.immediate {
-        rustango::testkit::sql::query(stmt)
+        sql::query(stmt)
             .execute(&my)
             .await
             .unwrap_or_else(|e| panic!("MySQL rejected the rendered DDL `{stmt}`: {e}"));
@@ -111,7 +112,7 @@ async fn rendered_drop_index_executes_on_mysql() {
     .get::<i64, _>("c");
     assert_eq!(after, 0, "the index survived the rendered DROP");
 
-    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await
         .unwrap();
@@ -125,32 +126,30 @@ async fn rendered_drop_index_executes_on_mysql() {
 /// the unit test would still pass on the string; this one would not.
 #[tokio::test]
 async fn mysql_really_does_reject_the_postgres_form() {
-    let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
+    let Ok(url) = env::var("MYSQL_TEST_URL") else {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = rustango::sql::MySqlPool::connect(&url)
-        .await
-        .expect("connect mysql");
+    let my = MySqlPool::connect(&url).await.expect("connect mysql");
 
     let table = unique("di_rej_tbl");
     let index = unique("di_rej_idx");
-    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await
         .unwrap();
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         "CREATE TABLE `{table}` (id BIGINT PRIMARY KEY, slug VARCHAR(64))"
     ))
     .execute(&my)
     .await
     .unwrap();
-    rustango::testkit::sql::query(&format!("CREATE INDEX `{index}` ON `{table}` (slug)"))
+    sql::query(&format!("CREATE INDEX `{index}` ON `{table}` (slug)"))
         .execute(&my)
         .await
         .unwrap();
 
-    let err = rustango::testkit::sql::query(&format!("DROP INDEX IF EXISTS `{index}`"))
+    let err = sql::query(&format!("DROP INDEX IF EXISTS `{index}`"))
         .execute(&my)
         .await
         .expect_err("MySQL must reject the PostgreSQL DROP INDEX form");
@@ -160,7 +159,7 @@ async fn mysql_really_does_reject_the_postgres_form() {
         "expected a syntax error from MySQL, got: {msg}"
     );
 
-    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await
         .unwrap();
@@ -177,28 +176,26 @@ async fn mysql_really_does_reject_the_postgres_form() {
 /// re-run failing 1051.
 #[tokio::test]
 async fn dropping_a_model_with_dependents_applies_in_one_go() {
-    let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
+    let Ok(url) = env::var("MYSQL_TEST_URL") else {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = rustango::sql::MySqlPool::connect(&url)
-        .await
-        .expect("connect mysql");
+    let my = MySqlPool::connect(&url).await.expect("connect mysql");
 
     let table = unique("dep_tbl");
     let index = unique("dep_idx");
-    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await
         .unwrap();
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         "CREATE TABLE `{table}` (id BIGINT PRIMARY KEY, age INT, slug VARCHAR(64), \
          CONSTRAINT `{table}_ck` CHECK (age > 0))"
     ))
     .execute(&my)
     .await
     .unwrap();
-    rustango::testkit::sql::query(&format!("CREATE INDEX `{index}` ON `{table}` (slug)"))
+    sql::query(&format!("CREATE INDEX `{index}` ON `{table}` (slug)"))
         .execute(&my)
         .await
         .unwrap();
@@ -221,11 +218,11 @@ async fn dropping_a_model_with_dependents_applies_in_one_go() {
         let batch = render_changes_split_with_dialect(
             std::slice::from_ref(change),
             &SchemaSnapshot::default(),
-            &rustango::sql::MySql,
+            &MySql,
         )
         .expect("renders on MySQL");
         for stmt in batch.immediate {
-            rustango::testkit::sql::query(&stmt)
+            sql::query(&stmt)
                 .execute(&my)
                 .await
                 .unwrap_or_else(|e| panic!("MySQL rejected `{stmt}`: {e}"));
@@ -247,35 +244,30 @@ async fn dropping_a_model_with_dependents_applies_in_one_go() {
 /// `render_changes_between` drops the FK before its column, so MySQL takes it (1828).
 #[tokio::test]
 async fn rendered_fk_column_drop_executes_on_mysql() {
-    let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
+    let Ok(url) = env::var("MYSQL_TEST_URL") else {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = rustango::sql::MySqlPool::connect(&url)
-        .await
-        .expect("connect mysql");
+    let my = MySqlPool::connect(&url).await.expect("connect mysql");
     let (parent, child) = (unique("fkd_parent"), unique("fkd_child"));
-    let id = serde_json::json!({ "name": "id", "column": "id", "ty": "i64",
+    let id = json!({ "name": "id", "column": "id", "ty": "i64",
                                  "nullable": false, "primary_key": true });
-    let fk = serde_json::json!({ "name": "p", "column": "p_id", "ty": "i64",
+    let fk = json!({ "name": "p", "column": "p_id", "ty": "i64",
         "nullable": true, "primary_key": false,
         "fk": { "kind": "fk", "to": parent, "on": "id" } });
     let snap = |child_fields: serde_json::Value| -> SchemaSnapshot {
-        serde_json::from_value(serde_json::json!({ "tables": [
+        serde_json::from_value(json!({ "tables": [
             { "name": parent, "model": "Parent", "fields": [id] },
             { "name": child, "model": "Child", "fields": child_fields },
         ] }))
         .unwrap()
     };
-    let (with_fk, without) = (
-        snap(serde_json::json!([id, fk])),
-        snap(serde_json::json!([id])),
-    );
+    let (with_fk, without) = (snap(json!([id, fk])), snap(json!([id])));
     let run = |sql: Vec<String>| {
         let my = my.clone();
         async move {
             for stmt in sql.iter().filter(|s| !s.starts_with("--")) {
-                rustango::testkit::sql::query(stmt)
+                sql::query(stmt)
                     .execute(&my)
                     .await
                     .unwrap_or_else(|e| panic!("MySQL rejected `{stmt}`: {e}"));
@@ -294,7 +286,7 @@ async fn rendered_fk_column_drop_executes_on_mysql() {
     }];
     run(render_changes_between(&drop, &with_fk, &without, &MySql).unwrap()).await;
     for t in [&child, &parent] {
-        rustango::testkit::sql::query(&format!("DROP TABLE `{t}`"))
+        sql::query(&format!("DROP TABLE `{t}`"))
             .execute(&my)
             .await
             .unwrap();

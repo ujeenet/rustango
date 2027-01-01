@@ -1,5 +1,5 @@
 {% include "style.html" %}
-{% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
+{% include "error.html" %}
 <form method="post" action="{{ to }}" class="change-form">
 {{ csrf | safe }}
 {# Enter in a field presses the first button: it only looks. #}

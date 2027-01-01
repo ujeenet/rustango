@@ -6,7 +6,12 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use rustango::auth::passwords;
+#[cfg(feature = "sso")]
+use rustango::testkit::matrix;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::sync::Mutex;
 
 use axum::http::{header, request::Parts, Request};
 use rustango::auth::user::User;
@@ -14,10 +19,10 @@ use rustango::core::tenant::TenantSlug;
 use rustango::core::Column as _;
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 
 /// The cache, the throttle and the hash queue are process-global.
-static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SUITE: Mutex<()> = Mutex::const_new(());
 static UNIQ: AtomicU64 = AtomicU64::new(0);
 
 fn unique(pool: &Pool, prefix: &str) -> String {
@@ -31,20 +36,20 @@ fn unique(pool: &Pool, prefix: &str) -> String {
 
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
 }
 
 fn parts(user: &str, pass: &str) -> Parts {
     let n = UNIQ.fetch_add(1, Ordering::SeqCst);
-    let addr: std::net::SocketAddr = format!("10.61.{}.{}:1", (n >> 8) & 255, n & 255)
+    let addr: SocketAddr = format!("10.61.{}.{}:1", (n >> 8) & 255, n & 255)
         .parse()
         .unwrap();
     parts_at(user, pass, addr)
 }
 
-fn parts_at(user: &str, pass: &str, addr: std::net::SocketAddr) -> Parts {
+fn parts_at(user: &str, pass: &str, addr: SocketAddr) -> Parts {
     use base64::Engine as _;
     let creds = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
     Request::builder()
@@ -58,10 +63,9 @@ fn parts_at(user: &str, pass: &str, addr: std::net::SocketAddr) -> Parts {
 }
 
 async fn seed(pool: &Pool, name: &str) -> User {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = name.to_owned();
-    u.password_hash =
-        rustango::auth::passwords::hash(&secrets::password("right-pass-123")).unwrap();
+    u.password_hash = passwords::hash(&secrets::password("right-pass-123")).unwrap();
     u.insert(pool).await.expect("seed user");
     u
 }
@@ -89,13 +93,13 @@ async fn a_hit_skips_argon2_until_the_password_changes(pool: &Pool) {
     seed(pool, &name).await;
     assert!(ok(pool, &name, &secrets::password("right-pass-123")).await);
 
-    let held = rustango::auth::passwords::hold_all_hash_slots().await;
+    let held = passwords::hold_all_hash_slots().await;
     let hit = ok(pool, &name, &secrets::password("right-pass-123")).await;
     drop(held);
     assert!(hit, "a verified credential ran argon2 again");
 
     let mut u = reload(pool, &name).await;
-    u.password_hash = rustango::auth::passwords::hash(&secrets::password("new-pass-456")).unwrap();
+    u.password_hash = passwords::hash(&secrets::password("new-pass-456")).unwrap();
     u.save(pool).await.unwrap();
     assert!(
         !ok(pool, &name, &secrets::password("right-pass-123")).await,
@@ -124,7 +128,7 @@ async fn parallel_cold_logins_all_pass(pool: &Pool) {
     let _g = SUITE.lock().await;
     let name = unique(pool, "parallel");
     seed(pool, &name).await;
-    let addr: std::net::SocketAddr = "10.60.0.1:1".parse().unwrap();
+    let addr: SocketAddr = "10.60.0.1:1".parse().unwrap();
     let runs = (0..8).map(|_| {
         let parts = parts_at(&name, &secrets::password("right-pass-123"), addr);
         async move { ModelBackend.authenticate(&parts, pool).await }
@@ -161,7 +165,7 @@ async fn a_password_login_switch_off_is_not_masked(pool: &Pool) {
         let name = unique(pool, "sso-off");
         seed(pool, &name).await;
         assert!(ok(pool, &name, &secrets::password("right-pass-123")).await);
-        rustango::testkit::matrix::fresh_table::<SsoTenantPolicy>(pool).await;
+        matrix::fresh_table::<SsoTenantPolicy>(pool).await;
         SsoTenantPolicy {
             id: rustango::sql::Auto::default(),
             name: "default".into(),
@@ -175,7 +179,7 @@ async fn a_password_login_switch_off_is_not_masked(pool: &Pool) {
         .await
         .unwrap();
         let masked = ok(pool, &name, &secrets::password("right-pass-123")).await;
-        rustango::testkit::matrix::drop_table(pool, "rustango_sso_tenant_policy").await;
+        matrix::drop_table(pool, "rustango_sso_tenant_policy").await;
         assert!(!masked, "the cache masked a password-login switch-off");
     }
     #[cfg(not(feature = "sso"))]

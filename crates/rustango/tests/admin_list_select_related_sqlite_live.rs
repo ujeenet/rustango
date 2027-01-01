@@ -9,7 +9,7 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::{ListSelectRelated, Model as _};
 use rustango::sql::{ForeignKey, Pool};
-use rustango::Model;
+use rustango::{sql, Auto, Model};
 use tower::ServiceExt;
 
 // Plain target table the parent FK points at.
@@ -18,7 +18,7 @@ use tower::ServiceExt;
 #[allow(dead_code)]
 pub struct LsrAuthor {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     name: String,
 }
@@ -29,7 +29,7 @@ pub struct LsrAuthor {
 #[allow(dead_code)]
 pub struct LsrDefaultPost {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
     author_id: ForeignKey<LsrAuthor, i64>,
@@ -44,7 +44,7 @@ pub struct LsrDefaultPost {
 #[allow(dead_code)]
 pub struct LsrOffPost {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
     author_id: ForeignKey<LsrAuthor, i64>,
@@ -59,7 +59,7 @@ pub struct LsrOffPost {
 #[allow(dead_code)]
 pub struct LsrOnlyPost {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
     author_id: ForeignKey<LsrAuthor, i64>,
@@ -104,22 +104,22 @@ async fn build_pool() -> Pool {
             "author_id" INTEGER NOT NULL REFERENCES "lsr_author"("id")
         )"#,
     ] {
-        rustango::sql::raw_execute_pool(ddl, Vec::new(), &pool)
+        sql::raw_execute_pool(ddl, Vec::new(), &pool)
             .await
             .expect("create");
     }
     // Seed one author + one post in each table; author's name should
     // appear in the JOIN-on cells but NOT when joins are off.
-    rustango::sql::raw_execute_pool(
-        r#"INSERT INTO "lsr_author" ("name") VALUES ('Asimov')"#,
+    sql::raw_execute_pool(
+        r#"INSERT INTO "lsr_author" ("id", "name") VALUES (7, 'Asimov')"#,
         Vec::new(),
         &pool,
     )
     .await
     .expect("seed author");
     for table in ["lsr_default_post", "lsr_off_post"] {
-        let sql = format!(r#"INSERT INTO "{table}" ("title", "author_id") VALUES ('Hello', 1)"#);
-        rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+        let sql = format!(r#"INSERT INTO "{table}" ("title", "author_id") VALUES ('Hello', 7)"#);
+        sql::raw_execute_pool(&sql, Vec::new(), &pool)
             .await
             .expect("seed");
     }
@@ -141,6 +141,15 @@ async fn body_of(pool: Pool, uri: &str) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
+/// The HTML of every data cell of the list, row by row.
+fn cells(body: &str) -> Vec<&str> {
+    body.split("<td data-label=")
+        .skip(1)
+        .filter_map(|td| td.split_once('>')?.1.split_once("</td>"))
+        .map(|(cell, _)| cell)
+        .collect()
+}
+
 #[tokio::test]
 async fn default_renders_joined_display_value() {
     let pool = build_pool().await;
@@ -156,7 +165,8 @@ async fn default_renders_joined_display_value() {
 async fn none_renders_raw_pk() {
     let pool = build_pool().await;
     let body = body_of(pool, "/lsr_off_post").await;
-    // Opt-out → no JOIN, the cell shows the raw author_id (1), not "Asimov".
+    // Opt-out → no JOIN, the cell shows the raw author_id, not "Asimov".
+    assert_eq!(cells(&body), ["Hello", "7"], "{body}");
     assert!(
         !body.contains("Asimov"),
         "list_select_related=none should NOT render joined display value: {body}"

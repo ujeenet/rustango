@@ -2,17 +2,25 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "sso"))]
 
+use axum::response::Response;
+use chrono::{DateTime, Utc};
+#[cfg(feature = "totp")]
+use rustango::admin::totp_store;
+use rustango::auth::{passwords, signed_cookie};
+use rustango::core::tenant::TenantSlug;
 use rustango::tenancy::operator_console::OperatorConsole;
+use rustango::testkit::matrix::Backend;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
 use std::sync::Arc;
+use tokio::sync::Mutex;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use axum::Router;
+use axum::{body, Router};
 use base64::Engine as _;
-use rustango::admin::AdminUser;
+use rustango::admin::{AdminUser, Builder};
 use rustango::auth::user::User;
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
 
@@ -31,21 +39,19 @@ use rustango::tenancy::{
     SubdomainResolver, TenantPools,
 };
 use rustango::testkit::two_tenants::{Side, TwoTenants};
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 use tower::ServiceExt;
 
-type Ts = chrono::DateTime<chrono::Utc>;
+type Ts = DateTime<Utc>;
 
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
     // The login reads the TOTP device table when `totp` is on.
     #[cfg(feature = "totp")]
-    rustango::admin::totp_store::ensure_table(pool)
-        .await
-        .expect("totp table");
+    totp_store::ensure_table(pool).await.expect("totp table");
 }
 
 /// Unique per run: the shared tables keep earlier runs' rows.
@@ -59,11 +65,11 @@ fn unique(prefix: &str) -> String {
 
 /// A whole-second cut-off a minute ahead, so no login can land after it by luck.
 fn future_cutoff() -> Ts {
-    chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp() + 60, 0).unwrap()
+    DateTime::from_timestamp(Utc::now().timestamp() + 60, 0).unwrap()
 }
 
 /// The `name=value` part of the response's `Set-Cookie` for `name`.
-fn set_cookie(res: &axum::response::Response, name: &str) -> String {
+fn set_cookie(res: &Response, name: &str) -> String {
     res.headers()
         .get_all(header::SET_COOKIE)
         .iter()
@@ -88,7 +94,7 @@ async fn send(
     host: &str,
     body: String,
     cookie: &str,
-) -> axum::response::Response {
+) -> Response {
     app.clone()
         .oneshot(
             Request::builder()
@@ -123,7 +129,7 @@ async fn bare(pool: &Pool) -> Bare {
     )
     .unwrap();
     admin.insert(pool).await.expect("seed admin");
-    let app = rustango::admin::Builder::new(pool.clone())
+    let app = Builder::new(pool.clone())
         .admin_prefix("")
         .with_session_auth(SessionSecret::from_bytes(vec![7u8; 32]))
         .build();
@@ -254,7 +260,7 @@ async fn a_bare_admin_password_edit_applies_the_policy(pool: &Pool) {
     let res = send(&env.app, "POST", &uri, "admin.test", edit("a"), &editor).await;
     assert!(!res.status().is_redirection(), "{}", res.status());
     let html = String::from_utf8(
-        axum::body::to_bytes(res.into_body(), usize::MAX)
+        body::to_bytes(res.into_body(), usize::MAX)
             .await
             .unwrap()
             .to_vec(),
@@ -332,11 +338,9 @@ async fn the_deactivate_helper_ends_sessions(pool: &Pool) {
     let env = bare(pool).await;
     let cookie = env.login().await;
     let pk = env.admin.id.get().copied().unwrap();
-    assert!(
-        rustango::auth::signed_cookie::deactivate::<AdminUser>(pool, pk)
-            .await
-            .unwrap()
-    );
+    assert!(signed_cookie::deactivate::<AdminUser>(pool, pk)
+        .await
+        .unwrap());
     let mut row = env.row().await;
     assert!(!row.active);
     assert!(
@@ -349,11 +353,9 @@ async fn the_deactivate_helper_ends_sessions(pool: &Pool) {
         env.status(&cookie).await.is_redirection(),
         "a cookie from before the deactivation came back"
     );
-    assert!(
-        !rustango::auth::signed_cookie::deactivate::<AdminUser>(pool, i64::MAX)
-            .await
-            .unwrap()
-    );
+    assert!(!signed_cookie::deactivate::<AdminUser>(pool, i64::MAX)
+        .await
+        .unwrap());
 }
 
 /// A signed but stale cookie logs this browser out and revokes nothing.
@@ -379,17 +381,13 @@ async fn a_bare_admin_logout_that_cannot_read_fails(pool: &Pool) {
 /// A login whose lookup fails is a 503 and never counts toward the lockout.
 async fn a_bare_admin_login_db_error_is_503_and_not_a_failure(pool: &Pool) {
     let env = bare(pool).await;
-    let backend = [
-        rustango::testkit::matrix::Backend::Postgres,
-        rustango::testkit::matrix::Backend::MySql,
-        rustango::testkit::matrix::Backend::Sqlite,
-    ]
-    .into_iter()
-    .find(|b| b.kind() == pool.dialect().kind())
-    .unwrap();
+    let backend = [Backend::Postgres, Backend::MySql, Backend::Sqlite]
+        .into_iter()
+        .find(|b| b.kind() == pool.dialect().kind())
+        .unwrap();
     let broken_pool = backend.pool().await.unwrap();
     broken_pool.close().await;
-    let broken = rustango::admin::Builder::new(broken_pool)
+    let broken = Builder::new(broken_pool)
         .admin_prefix("")
         .with_session_auth(SessionSecret::from_bytes(vec![7u8; 32]))
         .build();
@@ -427,7 +425,7 @@ struct Tenancy {
     op_secret: SessionSecret,
     slug: String,
     /// Slug and org id, as tenant cookies bind them.
-    bound: rustango::core::tenant::TenantSlug,
+    bound: TenantSlug,
     host: String,
     _dir: tempfile::TempDir,
     /// Keeps the fixture's databases alive.
@@ -458,9 +456,7 @@ async fn tenancy_on<DB: TenantDb>() -> Tenancy {
     let registry = tt.registry();
     #[cfg(feature = "totp")]
     for p in [registry.clone(), tt.pool(Side::A).await.unwrap()] {
-        rustango::admin::totp_store::ensure_table(&p)
-            .await
-            .expect("totp table");
+        totp_store::ensure_table(&p).await.expect("totp table");
     }
     let url = tt.registry_url().to_owned();
     let org = tt.org(Side::A).clone();
@@ -511,32 +507,19 @@ async fn tenancy_on<DB: TenantDb>() -> Tenancy {
 }
 
 impl Tenancy {
-    async fn admin_req(
-        &self,
-        method: &str,
-        uri: &str,
-        body: String,
-        cookie: &str,
-    ) -> axum::response::Response {
+    async fn admin_req(&self, method: &str, uri: &str, body: String, cookie: &str) -> Response {
         send(&self.admin, method, uri, &self.host, body, cookie).await
     }
 
-    async fn console_req(
-        &self,
-        method: &str,
-        uri: &str,
-        body: String,
-        cookie: &str,
-    ) -> axum::response::Response {
+    async fn console_req(&self, method: &str, uri: &str, body: String, cookie: &str) -> Response {
         send(&self.console, method, uri, "console.test", body, cookie).await
     }
 
     async fn user(&self) -> User {
-        let mut user = rustango::testkit::user();
+        let mut user = testkit::user();
         user.username = unique("u");
         user.is_superuser = true;
-        user.password_hash =
-            rustango::auth::passwords::hash(&secrets::password("tenant-password-1855")).unwrap();
+        user.password_hash = passwords::hash(&secrets::password("tenant-password-1855")).unwrap();
         user.insert(&self.tenant_pool).await.expect("seed user");
         user
     }
@@ -587,7 +570,7 @@ impl Tenancy {
     async fn operator(&self) -> Operator {
         let mut op = Operator::new(
             unique("op"),
-            rustango::auth::passwords::hash(&secrets::password("operator-password-1855")).unwrap(),
+            passwords::hash(&secrets::password("operator-password-1855")).unwrap(),
         );
         op.insert(&self.registry).await.expect("seed operator");
         op
@@ -655,7 +638,7 @@ impl Tenancy {
             .to_owned()
     }
 
-    async fn redeem(&self, handoff: &str) -> axum::response::Response {
+    async fn redeem(&self, handoff: &str) -> Response {
         self.admin_req("GET", handoff, String::new(), "").await
     }
 }
@@ -676,6 +659,76 @@ async fn a_tenant_admin_logout_ends_every_session(pool: &Pool) {
             "the {device} cookie from before logout must be refused"
         );
     }
+}
+
+/// What the auth signals of these tests said: username, path.
+static SIGNALLED: Mutex<Vec<(Option<String>, Option<String>)>> = Mutex::const_new(Vec::new());
+
+/// The paths signalled for `name`, in order.
+async fn signalled(name: &str) -> Vec<String> {
+    let seen = SIGNALLED.lock().await;
+    let of = seen.iter().filter(|(n, _)| n.as_deref() == Some(name));
+    of.map(|(_, path)| path.clone().unwrap()).collect()
+}
+
+/// Sign-in and logout signals name the user and the path the client called,
+/// on all three consoles and under a mount prefix.
+async fn auth_signals_name_the_user_and_the_real_path(pool: &Pool) {
+    use rustango::orm::signals::auth::{connect_user_logged_in, connect_user_logged_out};
+    connect_user_logged_in(|ctx| async move {
+        let said = (Some(ctx.username), ctx.request.path);
+        SIGNALLED.lock().await.push(said);
+    });
+    connect_user_logged_out(|ctx| async move {
+        SIGNALLED
+            .lock()
+            .await
+            .push((ctx.username, ctx.request.path));
+    });
+
+    let mut env = tenancy(pool).await;
+    let user = env.user().await;
+    let cookie = env.login(&user).await;
+    assert!(env.tenant_logout(&cookie).await.is_redirection());
+    assert_eq!(signalled(&user.username).await, ["/__login", "/__logout"]);
+
+    let op = env.operator().await;
+    let cookie = env.console_login(&op).await;
+    assert!(env.console_logout(&cookie).await.is_redirection());
+    assert_eq!(signalled(&op.username).await, ["/login", "/logout"]);
+
+    env.console = Router::new().nest("/ops", env.console);
+    let op = env.operator().await;
+    let form = format!(
+        "username={}&password={}",
+        op.username,
+        secrets::password("operator-password-1855")
+    );
+    let res = send(&env.console, "POST", "/ops/login", "console.test", form, "").await;
+    let cookie = set_cookie(&res, OP_COOKIE);
+    let out = "/ops/logout";
+    send(
+        &env.console,
+        "POST",
+        out,
+        "console.test",
+        String::new(),
+        &cookie,
+    )
+    .await;
+    assert_eq!(signalled(&op.username).await, ["/ops/login", out]);
+
+    let bare = bare(pool).await;
+    let app = Router::new().nest("/back", bare.app);
+    let form = format!(
+        "username={}&password={}&_csrf=t",
+        bare.admin.username,
+        secrets::password("admin-password-1855")
+    );
+    let res = send(&app, "POST", "/back/login", "admin.test", form, "").await;
+    let (cookie, out) = (set_cookie(&res, ADMIN_COOKIE), "/back/logout");
+    send(&app, "POST", out, "admin.test", "_csrf=t".into(), &cookie).await;
+    assert_eq!(signalled(&bare.admin.username).await, ["/back/login", out]);
 }
 
 /// A tenant login gets `iat` = cut-off + 1.
@@ -743,9 +796,7 @@ async fn a_tenant_page_during_an_outage_is_a_503(pool: &Pool) {
             "{method} {uri}"
         );
         assert!(res.headers().contains_key(header::RETRY_AFTER), "{uri}");
-        let body = axum::body::to_bytes(res.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let body = body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
         let text = String::from_utf8_lossy(&body);
         assert!(!text.contains("closed pool"), "{uri}: {text}");
     }
@@ -931,14 +982,12 @@ fn change_form(current: &str, new: &str) -> String {
     format!("current_password={current}&new_password={new}&confirm_password={new}&_csrf=t")
 }
 
-async fn body_text(res: axum::response::Response) -> String {
-    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap();
+async fn body_text(res: Response) -> String {
+    let bytes = body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn location(res: &axum::response::Response) -> String {
+fn location(res: &Response) -> String {
     res.headers()[header::LOCATION].to_str().unwrap().to_owned()
 }
 
@@ -984,7 +1033,7 @@ async fn a_tenant_password_change_refuses_a_weak_password(pool: &Pool) {
         .await;
     assert!(location(&res).contains("error="), "{}", location(&res));
     let row = env.user_row(&user).await;
-    assert!(rustango::auth::passwords::verify(
+    assert!(passwords::verify(
         &secrets::password("tenant-password-1855"),
         &row.password_hash
     )
@@ -1020,7 +1069,7 @@ async fn a_console_password_change_ends_only_the_other_sessions(pool: &Pool) {
 /// always before the next login's `iat`.
 async fn a_member_logout_cutoff_round_trips(pool: &Pool) {
     let secret = SessionSecret::from_bytes(vec![9u8; 32]);
-    let mut user = rustango::testkit::user();
+    let mut user = testkit::user();
     user.username = unique("m");
     user.insert(pool).await.expect("seed user");
     let reload = || async {
@@ -1040,34 +1089,18 @@ async fn a_member_logout_cutoff_round_trips(pool: &Pool) {
             .unwrap()
             .1
             .to_owned();
-        decode(
-            &secret,
-            &rustango::core::tenant::TenantSlug::new(1, "acme"),
-            &value,
-        )
-        .unwrap()
-        .iat
+        decode(&secret, &TenantSlug::new(1, "acme"), &value)
+            .unwrap()
+            .iat
     };
 
-    let before = iat(mint_cookie(
-        &secret,
-        &user,
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
-        3600,
-    )
-    .unwrap());
+    let before = iat(mint_cookie(&secret, &user, &TenantSlug::new(1, "acme"), 3600).unwrap());
     logout(pool, &user).await.expect("logout");
     let user = reload().await;
     let cut = user.sessions_revoked_at.expect("stamped").timestamp();
     assert!(before <= cut, "the earlier session is covered");
 
-    let next = iat(mint_cookie(
-        &secret,
-        &user,
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
-        3600,
-    )
-    .unwrap());
+    let next = iat(mint_cookie(&secret, &user, &TenantSlug::new(1, "acme"), 3600).unwrap());
     assert!(next > cut, "the next login lands after the cut-off");
 
     // A second logout in the same second still covers that login.
@@ -1094,6 +1127,7 @@ tri_dialect_test! {
         a_bare_admin_logout_that_cannot_read_fails,
         a_bare_admin_login_db_error_is_503_and_not_a_failure,
         a_tenant_admin_logout_ends_every_session,
+        auth_signals_name_the_user_and_the_real_path,
         a_tenant_admin_login_lands_after_the_cutoff,
         a_tenant_admin_logout_ends_a_cookie_from_a_faster_clock,
         a_stale_tenant_admin_cookie_cannot_revoke,

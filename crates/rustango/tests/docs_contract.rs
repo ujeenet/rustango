@@ -57,6 +57,7 @@
 //! Run: `cargo test -p rustango --test docs_contract`
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Published pages with no backing test, and the number of Rust fences each
@@ -114,7 +115,7 @@ fn repo_root() -> PathBuf {
 /// Pages listed in `docs/index.toml`, i.e. the ones readers actually see.
 fn published_pages(root: &Path) -> BTreeSet<String> {
     let toml =
-        std::fs::read_to_string(root.join("docs/index.toml")).expect("docs/index.toml is readable");
+        fs::read_to_string(root.join("docs/index.toml")).expect("docs/index.toml is readable");
     let mut pages = BTreeSet::new();
     let mut in_list = false;
 
@@ -149,7 +150,7 @@ fn published_pages(root: &Path) -> BTreeSet<String> {
 
 /// Walk every `.rs` under `crates/`, skipping build output.
 fn rust_sources(root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(root) else {
+    let Ok(entries) = fs::read_dir(root) else {
         return;
     };
     for entry in entries.flatten() {
@@ -173,7 +174,7 @@ fn backing_tests(root: &Path) -> BTreeMap<String, Vec<String>> {
 
     let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for file in files {
-        let Ok(text) = std::fs::read_to_string(&file) else {
+        let Ok(text) = fs::read_to_string(&file) else {
             continue;
         };
         // The declaration lives in the module header; don't scan whole files.
@@ -249,7 +250,7 @@ fn every_published_page_is_backed_or_declared_unbacked() {
     let rows: Vec<String> = undeclared
         .iter()
         .map(|page| {
-            let fences = std::fs::read_to_string(root.join("docs").join(page))
+            let fences = fs::read_to_string(root.join("docs").join(page))
                 .map(|t| rust_fences(&t))
                 .unwrap_or(0);
             format!("    (\"{page}\", {fences}),")
@@ -313,7 +314,7 @@ fn unbacked_pages_gain_no_new_examples() {
 
     for (page, budget) in UNBACKED {
         let path = root.join("docs").join(page);
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = fs::read_to_string(&path) else {
             panic!("UNBACKED names a page that does not exist: docs/{page}");
         };
         let actual = rust_fences(&text);
@@ -346,7 +347,7 @@ fn budgets_match_reality_when_lower() {
 
     for (page, budget) in UNBACKED {
         let path = root.join("docs").join(page);
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = fs::read_to_string(&path) else {
             continue;
         };
         let actual = rust_fences(&text);
@@ -370,8 +371,7 @@ fn budgets_match_reality_when_lower() {
 #[test]
 fn temporary_tables_docs_match_the_code() {
     let root = repo_root();
-    let read =
-        |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let read = |p: &str| fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
     let orm = read("docs/orm.md");
     let start = orm
         .find("### Temporary tables")
@@ -413,8 +413,7 @@ fn temporary_tables_docs_match_the_code() {
 #[test]
 fn tenancy_and_auth_docs_match_the_code() {
     let root = repo_root();
-    let read =
-        |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let read = |p: &str| fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
     let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
 
     // A struct literal for a `#[non_exhaustive]` config does not compile.
@@ -509,8 +508,7 @@ fn tenancy_and_auth_docs_match_the_code() {
 #[test]
 fn the_exec_error_helpers_the_docs_name_exist() {
     let root = repo_root();
-    let read =
-        |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let read = |p: &str| fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
     let error = read("crates/rustango/src/sql/error.rs");
     let conventions = read("docs/api-conventions.md");
     for helper in ["is_not_found", "is_unique_violation", "db_code"] {

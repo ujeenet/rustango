@@ -20,10 +20,13 @@
     feature = "sqlite"
 ))]
 
+use rustango::core::tenant::BackendKind;
+use rustango::testkit::matrix;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
+use std::{env, fs};
 
 use rustango::sql::{raw_execute_pool, raw_query_pool, Pool};
 
@@ -41,7 +44,7 @@ const LAB_ARGS: &str = "RUSTANGO_TEST_K8S_LAB_ARGS";
 #[test]
 #[ignore = "a lab replica the scenarios start"]
 fn lab_replica() {
-    let Ok(args) = std::env::var(LAB_ARGS) else {
+    let Ok(args) = env::var(LAB_ARGS) else {
         return;
     };
     let args: Vec<String> = args.lines().map(str::to_owned).collect();
@@ -109,8 +112,8 @@ struct Db {
 /// `None` skips the arm: its server's URL is unset (and not required).
 async fn database(b: B, root: &Path, name: &str) -> Option<Db> {
     let admin = match b {
-        B::Pg => rustango::testkit::matrix::live_url("DATABASE_URL", "postgres")?,
-        B::My => rustango::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql")?,
+        B::Pg => matrix::live_url("DATABASE_URL", "postgres")?,
+        B::My => matrix::live_url("MYSQL_TEST_URL", "mysql")?,
         B::Lite => {
             let file = root.join(format!("{name}.db"));
             return Some(Db {
@@ -145,25 +148,25 @@ impl Work {
     }
 
     fn put(&self, ids: &[&str]) {
-        std::fs::create_dir_all(self.dir()).unwrap();
+        fs::create_dir_all(self.dir()).unwrap();
         for (id, text) in FIXTURES.iter().filter(|(id, _)| ids.contains(id)) {
-            std::fs::write(self.dir().join(format!("{id}.json")), text).unwrap();
+            fs::write(self.dir().join(format!("{id}.json")), text).unwrap();
         }
     }
 
     /// `config/default.toml`, as a deploy ships it.
     fn config(&self, toml: &str) {
         let dir = self.root.path().join("config");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("default.toml"), toml).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("default.toml"), toml).unwrap();
     }
 
     fn spawn(&self, args: &[&str]) -> Proc {
         let port = free_port();
-        let n = std::fs::read_dir(self.root.path()).unwrap().count();
+        let n = fs::read_dir(self.root.path()).unwrap().count();
         let log = self.root.path().join(format!("{}-{n}.log", args.join("-")));
         let out = std::fs::File::create(&log).unwrap();
-        let mut c = Command::new(std::env::current_exe().unwrap());
+        let mut c = Command::new(env::current_exe().unwrap());
         c.args(["--ignored", "--exact", "lab_replica", "--nocapture"])
             .current_dir(self.root.path())
             .env(LAB_ARGS, args.join("\n"))
@@ -202,7 +205,7 @@ impl Work {
     async fn paused(&self, procs: &mut [Proc]) -> u32 {
         let started = Instant::now();
         loop {
-            if let Ok(pid) = std::fs::read_to_string(self.marker()) {
+            if let Ok(pid) = fs::read_to_string(self.marker()) {
                 return pid.trim().parse().unwrap();
             }
             for p in procs.iter_mut() {
@@ -216,7 +219,7 @@ impl Work {
     }
 
     fn release(&self) {
-        std::fs::remove_file(self.marker()).unwrap();
+        fs::remove_file(self.marker()).unwrap();
     }
 
     async fn pool(&self) -> Pool {
@@ -245,7 +248,7 @@ impl Proc {
     }
 
     fn log(&self) -> String {
-        std::fs::read_to_string(&self.log).unwrap_or_default()
+        fs::read_to_string(&self.log).unwrap_or_default()
     }
 
     fn signal(&self, sig: &str) {
@@ -570,11 +573,11 @@ async fn exit_codes_tell_retry_from_fix(b: B) {
     );
     // A v2 database and no migrations dir: refused, never booted as v1.
     let away = work.root.path().join("away");
-    std::fs::rename(work.dir(), &away).unwrap();
+    fs::rename(work.dir(), &away).unwrap();
     let mut p = work.spawn(&["runserver"]);
     let s = p.exit(WAIT).await;
     assert_eq!(code(&s, &p), 65, "{b:?}:\n{}", p.log());
-    std::fs::rename(&away, work.dir()).unwrap();
+    fs::rename(&away, work.dir()).unwrap();
     // A frozen holder stops beating: a booting waiter gives up with 69.
     work.pause = Some("mid_batch:1".into());
     let mut procs = vec![work.spawn(&["runserver"])];
@@ -618,9 +621,9 @@ async fn fleet_holder_killed_mid_fleet(b: B) {
     work.put(&["0001_initial", "0002_expand"]);
     assert_eq!(work.dbmigrate(&["apply"]).await, 0, "{b:?}: the registry");
     let kind = match b {
-        B::Pg => rustango::core::tenant::BackendKind::Postgres,
-        B::My => rustango::core::tenant::BackendKind::MySql,
-        B::Lite => rustango::core::tenant::BackendKind::Sqlite,
+        B::Pg => BackendKind::Postgres,
+        B::My => BackendKind::MySql,
+        B::Lite => BackendKind::Sqlite,
     };
     let registry = work.pool().await;
     for i in 0..TENANTS {

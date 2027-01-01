@@ -11,22 +11,28 @@
     feature = "runtime"
 ))]
 
+#[cfg(feature = "tenancy")]
+use rustango::auth::signed_cookie;
+#[cfg(feature = "tenancy")]
+use rustango::tenancy::Operator;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use tokio::sync::Barrier;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
 use axum::http::{header, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use axum::Router;
+use axum::{body, Router};
 use rustango::middleware::atomic_request::AtomicRequestLayer;
 use rustango::sql::{
     atomic, atomic_with, in_atomic, on_commit, outside_atomic, raw_execute_pool, AtomicOptions,
-    DialectKind, ExecError, FetcherPool as _, Pool, SqlError,
+    DialectKind, ExecError, FetcherPool as _, Isolation, Pool, SqlError,
 };
 use rustango::testkit::CaptureWriter;
-use rustango::{tri_dialect_test, Model};
+use rustango::{sql, tri_dialect_test, Model};
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -165,28 +171,20 @@ async fn handler(State(c): State<Ctx>, Query(op): Query<Op>) -> Response {
             // The block locks the row, then the logout stamps it.
             use rustango::sql::UpdaterPool as _;
             let id = op.base;
-            rustango::tenancy::Operator::objects()
+            Operator::objects()
                 .filter("id", id)
                 .update()
                 .set("password_hash", "changed")
                 .execute(p)
                 .await
                 .unwrap();
-            assert!(
-                rustango::auth::signed_cookie::deactivate::<rustango::tenancy::Operator>(p, id)
-                    .await
-                    .unwrap()
-            );
+            assert!(signed_cookie::deactivate::<Operator>(p, id).await.unwrap());
         }
         #[cfg(feature = "tenancy")]
         "logout" => {
             // Stamps outside the block, then deactivates inside it.
             let id = op.base;
-            assert!(
-                rustango::auth::signed_cookie::deactivate::<rustango::tenancy::Operator>(p, id)
-                    .await
-                    .unwrap()
-            );
+            assert!(signed_cookie::deactivate::<Operator>(p, id).await.unwrap());
         }
         _ => {
             put(p, b + 1).await.unwrap();
@@ -278,7 +276,7 @@ async fn logged<F: std::future::Future>(f: F) -> (F::Output, String) {
 async fn a_safe_method_sends_no_begin(pool: &Pool) {
     let app = app(ctx(pool));
     let (resp, get_sql) = logged(send(&app, Method::GET, "mode=in_atomic&base=0")).await;
-    let body = axum::body::to_bytes(resp.into_body(), 64).await.unwrap();
+    let body = body::to_bytes(resp.into_body(), 64).await.unwrap();
     assert_eq!(&body[..], b"false", "GET ran in a block");
     assert!(
         get_sql.contains("INSERT"),
@@ -288,7 +286,7 @@ async fn a_safe_method_sends_no_begin(pool: &Pool) {
         assert!(!get_sql.contains(word), "GET sent {word}: {get_sql}");
     }
     let (resp, post_sql) = logged(send(&app, Method::POST, "mode=in_atomic&base=10")).await;
-    let body = axum::body::to_bytes(resp.into_body(), 64).await.unwrap();
+    let body = body::to_bytes(resp.into_body(), 64).await.unwrap();
     assert_eq!(&body[..], b"true", "POST ran outside a block");
     // sqlx logs no BEGIN / COMMIT; the block shows as the write's savepoint.
     assert!(post_sql.contains("SAVEPOINT"), "{post_sql}");
@@ -350,11 +348,9 @@ async fn a_lock_timeout_at_commit_is_a_503(pool: &Pool) {
     raw_execute_pool("INSERT INTO areq_parent (id) VALUES (1)", vec![], pool)
         .await
         .unwrap();
-    let mut held = rustango::sql::transaction_pool(pool).await.unwrap();
+    let mut held = sql::transaction_pool(pool).await.unwrap();
     let lock = "SELECT id FROM areq_parent WHERE id = 1 FOR UPDATE";
-    rustango::sql::raw_execute_tx(lock, vec![], &mut held)
-        .await
-        .unwrap();
+    sql::raw_execute_tx(lock, vec![], &mut held).await.unwrap();
     let resp = send(&app(ctx(pool)), Method::POST, "mode=short_lock_wait").await;
     held.rollback().await.unwrap();
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -395,7 +391,7 @@ async fn a_failed_commit_is_never_replayed(pool: &Pool) {
         if status != StatusCode::CONFLICT {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -439,9 +435,9 @@ async fn a_serialization_failure_is_a_503(pool: &Pool) {
     if kind(pool) != DialectKind::Postgres {
         return;
     }
-    let barrier = Arc::new(tokio::sync::Barrier::new(2));
-    let skew = move |pool: Pool, id: i64, barrier: Arc<tokio::sync::Barrier>| {
-        let opts = AtomicOptions::new().isolation(rustango::sql::Isolation::Serializable);
+    let barrier = Arc::new(Barrier::new(2));
+    let skew = move |pool: Pool, id: i64, barrier: Arc<Barrier>| {
+        let opts = AtomicOptions::new().isolation(Isolation::Serializable);
         let routes = Router::new()
             .route(
                 "/w",
@@ -512,7 +508,7 @@ fn checked_out(pool: &Pool) -> usize {
 }
 
 /// Stores the id the body names.
-async fn put_body(State(c): State<Ctx>, body: axum::body::Bytes) -> StatusCode {
+async fn put_body(State(c): State<Ctx>, body: Bytes) -> StatusCode {
     let id = if body.len() > 64 {
         body.len() as i64
     } else {
@@ -533,7 +529,7 @@ fn body_app(pool: &Pool) -> Router {
 /// A client still sending its body holds no pool connection: the block
 /// begins once the body is in.
 async fn a_slow_body_holds_no_connection(pool: &Pool) {
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(1);
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(1);
     let chunks =
         futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|c| (c, rx)) });
     let req = Request::post("/b")
@@ -544,7 +540,7 @@ async fn a_slow_body_holds_no_connection(pool: &Pool) {
     let call = tokio::spawn(body_app(pool).oneshot(req));
     tx.send(Ok("4".into())).await.unwrap();
     for _ in 0..30 {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
         assert_eq!(
             checked_out(pool),
             before,
@@ -598,15 +594,14 @@ async fn an_outside_write_survives_a_500(pool: &Pool) {
 /// An operator row for the logout scenarios.
 #[cfg(feature = "tenancy")]
 async fn operator(pool: &Pool) -> i64 {
-    use rustango::tenancy::Operator;
     let mut op = Operator::new(format!("areq-{}", uuid::Uuid::new_v4().simple()), "x");
     op.insert(pool).await.unwrap();
     *op.id.get().unwrap()
 }
 
 #[cfg(feature = "tenancy")]
-async fn operator_row(pool: &Pool, id: i64) -> rustango::tenancy::Operator {
-    rustango::tenancy::Operator::objects()
+async fn operator_row(pool: &Pool, id: i64) -> Operator {
+    Operator::objects()
         .filter("id", id)
         .fetch(pool)
         .await
@@ -644,12 +639,9 @@ async fn a_password_change_then_logout_completes(pool: &Pool) {
     let id = operator(pool).await;
     let app = app(ctx(pool));
     let query = format!("mode=password_logout&status=200&base={id}");
-    let resp = tokio::time::timeout(
-        std::time::Duration::from_secs(15),
-        send(&app, Method::POST, &query),
-    )
-    .await
-    .expect("the logout waited on the request's own row lock");
+    let resp = tokio::time::timeout(Duration::from_secs(15), send(&app, Method::POST, &query))
+        .await
+        .expect("the logout waited on the request's own row lock");
     assert_eq!(resp.status(), StatusCode::OK);
     let got = operator_row(pool, id).await;
     assert_eq!(got.password_hash, "changed");
@@ -667,7 +659,7 @@ async fn a_password_change_then_logout_completes(_: &Pool) {}
 async fn single_connection(pool: &Pool) -> (Pool, Option<tempfile::TempDir>) {
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     use rustango::testkit::matrix::Backend;
-    let wait = std::time::Duration::from_secs(3);
+    let wait = Duration::from_secs(3);
     match kind(pool) {
         #[cfg(feature = "postgres")]
         DialectKind::Postgres => {
@@ -728,12 +720,9 @@ async fn an_escape_write_needs_no_second_connection(pool: &Pool) {
         )
         .with_state(one.clone())
         .layer(AtomicRequestLayer::new(one.clone()));
-    let resp = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        send(&routes, Method::POST, ""),
-    )
-    .await
-    .expect("the request hung");
+    let resp = tokio::time::timeout(Duration::from_secs(20), send(&routes, Method::POST, ""))
+        .await
+        .expect("the request hung");
     assert_eq!(resp.status(), StatusCode::CREATED);
     assert_eq!(items(&one).await, vec![1, 2]);
 }
@@ -757,8 +746,8 @@ async fn a_statement_deadlock_is_a_503(pool: &Pool) {
     }
     put(pool, 1).await.unwrap();
     put(pool, 2).await.unwrap();
-    let barrier = Arc::new(tokio::sync::Barrier::new(2));
-    let request = move |pool: Pool, first: i64, second: i64, barrier: Arc<tokio::sync::Barrier>| {
+    let barrier = Arc::new(Barrier::new(2));
+    let request = move |pool: Pool, first: i64, second: i64, barrier: Arc<Barrier>| {
         let routes = Router::new()
             .route(
                 "/w",
@@ -800,7 +789,7 @@ async fn a_statement_deadlock_is_a_503(pool: &Pool) {
 async fn deferred_still_sets_the_level(pool: &Pool) {
     let opts = AtomicOptions::new()
         .deferred()
-        .isolation(rustango::sql::Isolation::Serializable);
+        .isolation(Isolation::Serializable);
     let q = pool.clone();
     let level = atomic_with(pool, opts, move |_tx| {
         Box::pin(async move {
@@ -809,7 +798,7 @@ async fn deferred_still_sets_the_level(pool: &Pool) {
                 DialectKind::Mysql => "SELECT @@transaction_isolation",
                 _ => return Ok::<_, ExecError>(String::new()),
             };
-            let rows: Vec<(String,)> = rustango::sql::raw_query_pool(sql, vec![], &q).await?;
+            let rows: Vec<(String,)> = sql::raw_query_pool(sql, vec![], &q).await?;
             Ok(rows[0].0.to_lowercase())
         })
     })
@@ -865,11 +854,12 @@ tri_dialect_test! {
 #[cfg(feature = "sqlite")]
 mod sqlite_only {
     use super::*;
-    use rustango::sql::sqlx;
     use rustango::sql::SqlitePoolOptions;
+    use rustango::sql::{sqlx, DbConn};
     use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
     use std::str::FromStr as _;
     use std::time::Duration;
+    use tokio::time::Instant;
 
     fn file(dir: &tempfile::TempDir) -> String {
         format!("sqlite://{}", dir.path().join("areq.db").display())
@@ -891,7 +881,7 @@ mod sqlite_only {
 
     /// A read transaction held open on its own connection: its SHARED lock
     /// keeps a writer's COMMIT waiting.
-    async fn reader(url: &str) -> rustango::sql::DbConn<sqlx::Sqlite> {
+    async fn reader(url: &str) -> DbConn<sqlx::Sqlite> {
         let pool = journal_pool(url, Duration::ZERO).await;
         let mut conn = pool.as_sqlite().unwrap().acquire().await.unwrap();
         use sqlx::Executor as _;
@@ -904,13 +894,13 @@ mod sqlite_only {
 
     /// A connection for [`commit_waiting`], opened while no lock is held:
     /// opening runs a PRAGMA that a writer's PENDING lock refuses.
-    async fn prober(url: &str) -> rustango::sql::DbConn<sqlx::Sqlite> {
+    async fn prober(url: &str) -> DbConn<sqlx::Sqlite> {
         let pool = journal_pool(url, Duration::ZERO).await;
         pool.as_sqlite().unwrap().acquire().await.unwrap()
     }
 
     /// Whether a writer holds PENDING, i.e. its COMMIT waits: a new reader is refused.
-    async fn commit_waiting(conn: &mut rustango::sql::DbConn<sqlx::Sqlite>) -> bool {
+    async fn commit_waiting(conn: &mut DbConn<sqlx::Sqlite>) -> bool {
         use sqlx::Executor as _;
         let refused = conn
             .execute("BEGIN; SELECT COUNT(*) FROM areq_item")
@@ -941,12 +931,9 @@ mod sqlite_only {
         let _ = task.await;
         use sqlx::Executor as _;
         held.execute("ROLLBACK").await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while !committed.load(Ordering::SeqCst) {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "on_commit never ran"
-            );
+            assert!(Instant::now() < deadline, "on_commit never ran");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(items(&pool).await, vec![1]);

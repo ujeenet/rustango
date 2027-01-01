@@ -1,7 +1,8 @@
 <!doctype html>
 <html lang="en" data-theme="auto">
 <head>
-  <meta charset="utf-8"><meta name="csrf-token" content="">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="csrf-token" content="">
   <meta name="console-prefix" content="/op">
   <script nonce="NONCE">
     function csrfToken() {
@@ -59,6 +60,23 @@
         }
       }
       out.replaceChildren(el);
+    }
+    // Posts one probe and shows its result in `out`; `button` waits for it.
+    async function runProbe(button, out, path, body) {
+      button.disabled = true;
+      out.textContent = "checking…";
+      try {
+        const res = await fetch(consoleUrl(path), {
+          method: "POST",
+          headers: { "X-CSRF-Token": csrfToken() },
+          body,
+        });
+        await showProbe(out, res);
+      } catch (err) {
+        out.textContent = "could not reach the console: " + err;
+      } finally {
+        button.disabled = false;
+      }
     }
 // Delegated handlers: a strict CSP blocks inline on* attributes.
 document.addEventListener('submit',function(e){var m=e.target.getAttribute('data-confirm');if(m&&!confirm(m))e.preventDefault();});
@@ -207,10 +225,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
 <p class="lead">Registry-scoped administrators. Every operator can
 reach every tenant, so this list is the console's access control.</p>
 
-
 <div class="alert alert-error">e</div>
-
-
 <div class="alert alert-notice">n</div>
 
 <div class="alert alert-secret">
@@ -295,8 +310,10 @@ reach every tenant, so this list is the console's access control.</p>
           <input type="hidden" name="csrf_token" value="TOKEN">
           <strong>Reset <code>bob</code>:</strong>
           <input type="password" name="password" placeholder="new password"
+                 aria-label="New password for bob"
                  minlength="12" autocomplete="new-password">
           <input type="password" name="confirm_password" placeholder="confirm"
+                 aria-label="Confirm the new password for bob"
                  minlength="12" autocomplete="new-password">
           <button type="submit" class="btn btn-secondary">Set</button>
           <button type="submit" name="generate" value="on" class="btn btn-secondary">Generate one</button>
@@ -365,17 +382,17 @@ reach every tenant, so this list is the console's access control.</p>
         </td>
       </tr>
       <tr>
-        <th><label for="password">password</label></th>
+        <th><label for="password">Password</label></th>
         <td>
           <input type="password" id="password" name="password"
-                 minlength="12" autocomplete="new-password"
-                 placeholder="12+ characters, a digit or symbol">
-          <div class="field-helper">Leave blank to have one generated
+                 minlength="12" autocomplete="new-password">
+          <div class="field-helper">At least 12 characters,
+          with a digit or a symbol. Leave blank to have one generated
           instead — it is then shown once, here, and never again.</div>
         </td>
       </tr>
       <tr>
-        <th><label for="confirm_password">confirm</label></th>
+        <th><label for="confirm_password">Confirm password</label></th>
         <td>
           <input type="password" id="confirm_password" name="confirm_password"
                  minlength="12" autocomplete="new-password">

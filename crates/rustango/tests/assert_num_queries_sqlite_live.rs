@@ -13,9 +13,10 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
+use rustango::core::SqlValue;
 use rustango::sql::{sqlx, Auto, CounterPool as _, FetcherPool as _, Pool};
 use rustango::testkit::assertions::{assert_num_queries, QueryCounter};
-use rustango::Model;
+use rustango::{sql, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "assert_nq_post")]
@@ -93,17 +94,17 @@ async fn assert_num_queries_counts_update_delete() {
 
     assert_num_queries(2, async {
         // 1: UPDATE
-        rustango::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             "UPDATE assert_nq_post SET title = 'after' WHERE id = ?",
-            vec![rustango::core::SqlValue::I64(id)],
+            vec![SqlValue::I64(id)],
             &pool,
         )
         .await
         .unwrap();
         // 2: DELETE
-        rustango::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             "DELETE FROM assert_nq_post WHERE id = ?",
-            vec![rustango::core::SqlValue::I64(id)],
+            vec![SqlValue::I64(id)],
             &pool,
         )
         .await
@@ -202,13 +203,10 @@ async fn a_raw_read_is_counted() {
     p.insert(&pool).await.unwrap();
 
     assert_num_queries(1, async {
-        let rows: Vec<(i64, String)> = rustango::sql::raw_query_pool(
-            "SELECT id, title FROM assert_nq_post",
-            Vec::new(),
-            &pool,
-        )
-        .await
-        .unwrap();
+        let rows: Vec<(i64, String)> =
+            sql::raw_query_pool("SELECT id, title FROM assert_nq_post", Vec::new(), &pool)
+                .await
+                .unwrap();
         assert_eq!(rows.len(), 1);
     })
     .await;
@@ -231,13 +229,13 @@ async fn a_raw_read_per_row_is_visible_as_an_n_plus_1() {
 
     assert_num_queries(1, async {
         let rows: Vec<(i64,)> =
-            rustango::sql::raw_query_pool("SELECT id FROM assert_nq_post", Vec::new(), &pool)
+            sql::raw_query_pool("SELECT id FROM assert_nq_post", Vec::new(), &pool)
                 .await
                 .unwrap();
         for (id,) in rows {
-            let _: Vec<(String,)> = rustango::sql::raw_query_pool(
+            let _: Vec<(String,)> = sql::raw_query_pool(
                 "SELECT title FROM assert_nq_post WHERE id = ?",
-                vec![rustango::core::SqlValue::I64(id)],
+                vec![SqlValue::I64(id)],
                 &pool,
             )
             .await
@@ -280,10 +278,9 @@ async fn a_paginated_fetch_is_counted_once() {
     }
 
     assert_num_queries(1, async {
-        let page =
-            rustango::sql::fetch_paginated_pool::<Post>(Post::objects().limit(2).offset(0), &pool)
-                .await
-                .unwrap();
+        let page = sql::fetch_paginated_pool::<Post>(Post::objects().limit(2).offset(0), &pool)
+            .await
+            .unwrap();
         assert_eq!(page.rows.len(), 2);
     })
     .await;
@@ -330,9 +327,7 @@ async fn a_plain_typed_read_is_counted() {
 
     assert_num_queries(1, async {
         let select = Post::objects().compile().unwrap();
-        let rows: Vec<Post> = rustango::sql::select_rows_pool(&select, &pool)
-            .await
-            .unwrap();
+        let rows: Vec<Post> = sql::select_rows_pool(&select, &pool).await.unwrap();
         assert_eq!(rows.len(), 1);
     })
     .await;
@@ -348,9 +343,9 @@ async fn statements_inside_a_transaction_are_counted() {
     let pool = fresh_pool().await;
 
     assert_num_queries(3, async {
-        let mut tx = rustango::sql::transaction_pool(&pool).await.unwrap();
+        let mut tx = sql::transaction_pool(&pool).await.unwrap();
         // 1: raw insert
-        rustango::sql::raw_execute_tx(
+        sql::raw_execute_tx(
             "INSERT INTO assert_nq_post (title) VALUES ('tx')",
             Vec::new(),
             &mut tx,
@@ -359,13 +354,13 @@ async fn statements_inside_a_transaction_are_counted() {
         .unwrap();
         // 2: raw read back
         let rows: Vec<(i64,)> =
-            rustango::sql::raw_query_tx("SELECT id FROM assert_nq_post", Vec::new(), &mut tx)
+            sql::raw_query_tx("SELECT id FROM assert_nq_post", Vec::new(), &mut tx)
                 .await
                 .unwrap();
         assert_eq!(rows.len(), 1);
         // 3: typed read through the tx path that was not counted
         let select = Post::objects().compile().unwrap();
-        let typed: Vec<Post> = rustango::sql::select_rows_tx_with_related(&select, &mut tx)
+        let typed: Vec<Post> = sql::select_rows_tx_with_related(&select, &mut tx)
             .await
             .unwrap();
         assert_eq!(typed.len(), 1);

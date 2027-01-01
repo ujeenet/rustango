@@ -10,7 +10,7 @@ use rustango::config::Settings;
 use rustango::orm::signals::setting::{
     clear_all, connect_setting_changed, receiver_count, SettingChangedContext,
 };
-use rustango::testkit::settings::with_overridden;
+use rustango::testkit::settings::{has_overlay, with_overridden};
 use tokio::sync::Mutex;
 
 /// Suite-wide lock — `clear_all` touches a global registry.
@@ -77,6 +77,30 @@ async fn nested_scopes_fire_signal_pairs() {
     let got = trace.lock().await;
     // Sequence: outer enter, inner enter, inner exit, outer exit.
     assert_eq!(*got, vec![true, true, false, false]);
+}
+
+/// A failed test does not leave a receiver on the overlay's config.
+#[tokio::test]
+async fn a_panic_in_the_scope_still_fires_the_exit() {
+    let _g = suite_lock().lock().await;
+    clear_all();
+
+    let trace: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = trace.clone();
+    connect_setting_changed(move |ctx| {
+        let sink = sink.clone();
+        async move {
+            sink.lock().await.push(ctx.enter);
+        }
+    });
+
+    let scope = with_overridden(Settings::default(), async {
+        assert!(!has_overlay(), "failed on purpose");
+    });
+    let failed = tokio::spawn(scope).await.expect_err("the panic goes on");
+    let panic = failed.into_panic();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"failed on purpose"));
+    assert_eq!(*trace.lock().await, vec![true, false]);
 }
 
 #[tokio::test]

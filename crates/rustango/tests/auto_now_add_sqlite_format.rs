@@ -38,7 +38,7 @@
 use chrono::{DateTime, Duration, Utc};
 use rustango::core::SqlValue;
 use rustango::sql::{Auto, Pool};
-use rustango::Model;
+use rustango::{sql, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "auto_now_add_fmt", display = "label")]
@@ -62,7 +62,7 @@ async fn seeded() -> Pool {
         .expect("create table from the model's own schema");
 
     for label in ["a", "b", "c"] {
-        rustango::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             "INSERT INTO auto_now_add_fmt (label) VALUES (?)",
             vec![SqlValue::String(label.to_owned())],
             &pool,
@@ -76,7 +76,7 @@ async fn seeded() -> Pool {
 /// Read the column as raw text, bypassing any decode that would hide
 /// the stored shape.
 async fn stored_text(pool: &Pool) -> Vec<String> {
-    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(String,)> = sql::raw_query_pool(
         "SELECT CAST(created_at AS TEXT) FROM auto_now_add_fmt ORDER BY id",
         Vec::new(),
         pool,
@@ -147,7 +147,7 @@ async fn a_stored_timestamp_equals_itself_after_a_round_trip() {
     let pool = seeded().await;
 
     // Decode what the database wrote...
-    let decoded: Vec<(DateTime<Utc>,)> = rustango::sql::raw_query_pool(
+    let decoded: Vec<(DateTime<Utc>,)> = sql::raw_query_pool(
         "SELECT created_at FROM auto_now_add_fmt ORDER BY id",
         Vec::new(),
         &pool,
@@ -158,7 +158,7 @@ async fn a_stored_timestamp_equals_itself_after_a_round_trip() {
 
     // ...and bind it straight back, unchanged.
     for (i, (d,)) in decoded.iter().enumerate() {
-        let hits: Vec<(i64,)> = rustango::sql::raw_query_pool(
+        let hits: Vec<(i64,)> = sql::raw_query_pool(
             "SELECT COUNT(*) FROM auto_now_add_fmt WHERE created_at = ?",
             vec![SqlValue::DateTime(*d)],
             &pool,
@@ -185,7 +185,7 @@ async fn a_stored_timestamp_equals_itself_after_a_round_trip() {
 async fn a_cursor_does_not_re_emit_its_own_last_row() {
     let pool = seeded().await;
 
-    let last: Vec<(i64, DateTime<Utc>)> = rustango::sql::raw_query_pool(
+    let last: Vec<(i64, DateTime<Utc>)> = sql::raw_query_pool(
         "SELECT id, created_at FROM auto_now_add_fmt ORDER BY created_at DESC, id DESC LIMIT 1",
         Vec::new(),
         &pool,
@@ -194,7 +194,7 @@ async fn a_cursor_does_not_re_emit_its_own_last_row() {
     .expect("last row");
     let (last_id, cursor) = last[0];
 
-    let after: Vec<(i64,)> = rustango::sql::raw_query_pool(
+    let after: Vec<(i64,)> = sql::raw_query_pool(
         "SELECT id FROM auto_now_add_fmt WHERE created_at > ? ORDER BY created_at, id",
         vec![SqlValue::DateTime(cursor)],
         &pool,
@@ -212,7 +212,7 @@ async fn a_cursor_does_not_re_emit_its_own_last_row() {
 }
 
 async fn count_before(pool: &Pool, cutoff: DateTime<Utc>) -> i64 {
-    let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(i64,)> = sql::raw_query_pool(
         "SELECT COUNT(*) FROM auto_now_add_fmt WHERE created_at < ?",
         vec![SqlValue::DateTime(cutoff)],
         pool,
@@ -236,7 +236,7 @@ async fn rows_written_by_the_db_and_by_rust_sort_together() {
     // A row written the way application code writes one: an explicit
     // Rust value, one hour older than the three the DEFAULT wrote.
     let older = Utc::now() - Duration::hours(1);
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "INSERT INTO auto_now_add_fmt (label, created_at) VALUES (?, ?)",
         vec![
             SqlValue::String("rust-written".to_owned()),
@@ -247,7 +247,7 @@ async fn rows_written_by_the_db_and_by_rust_sort_together() {
     .await
     .expect("insert with an explicit timestamp");
 
-    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(String,)> = sql::raw_query_pool(
         "SELECT label FROM auto_now_add_fmt ORDER BY created_at ASC",
         Vec::new(),
         &pool,
@@ -279,7 +279,7 @@ async fn a_value_written_by_now_compares_against_a_bound_timestamp() {
 
     // Overwrite one row's timestamp through the ORM's `now()` — the
     // `SET col = now()` path — using the dialect's own emission.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         &format!(
             "UPDATE auto_now_add_fmt SET created_at = strftime('{}','now') WHERE label = 'a'",
             "%Y-%m-%dT%H:%M:%f000+00:00"
@@ -291,14 +291,14 @@ async fn a_value_written_by_now_compares_against_a_bound_timestamp() {
     .expect("set via now()");
 
     // Read that row back and bind it straight to an equality.
-    let row: Vec<(DateTime<Utc>,)> = rustango::sql::raw_query_pool(
+    let row: Vec<(DateTime<Utc>,)> = sql::raw_query_pool(
         "SELECT created_at FROM auto_now_add_fmt WHERE label = 'a'",
         Vec::new(),
         &pool,
     )
     .await
     .expect("read back");
-    let hits: Vec<(i64,)> = rustango::sql::raw_query_pool(
+    let hits: Vec<(i64,)> = sql::raw_query_pool(
         "SELECT COUNT(*) FROM auto_now_add_fmt WHERE label = 'a' AND created_at = ?",
         vec![SqlValue::DateTime(row[0].0)],
         &pool,
@@ -334,7 +334,7 @@ async fn the_two_engines_render_the_same_bytes() {
     let d: DateTime<Utc> = "2027-01-15T08:00:00.869Z".parse().expect("parse");
 
     // The SQLite side: strftime rendering that instant.
-    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(String,)> = sql::raw_query_pool(
         "SELECT strftime('%Y-%m-%dT%H:%M:%f000+00:00', ?)",
         vec![SqlValue::String("2027-01-15 08:00:00.869".to_owned())],
         &pool,
@@ -346,17 +346,17 @@ async fn the_two_engines_render_the_same_bytes() {
     // The Rust side: whatever the bind path writes for the same
     // instant. Read back through a round-trip so this is the bytes
     // that actually land in a column, not a formatting call.
-    rustango::sql::raw_execute_pool("CREATE TABLE r (v TEXT)", Vec::new(), &pool)
+    sql::raw_execute_pool("CREATE TABLE r (v TEXT)", Vec::new(), &pool)
         .await
         .expect("create");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "INSERT INTO r (v) VALUES (?)",
         vec![SqlValue::DateTime(d)],
         &pool,
     )
     .await
     .expect("insert");
-    let back: Vec<(String,)> = rustango::sql::raw_query_pool("SELECT v FROM r", Vec::new(), &pool)
+    let back: Vec<(String,)> = sql::raw_query_pool("SELECT v FROM r", Vec::new(), &pool)
         .await
         .expect("read");
     let rust_side = &back[0].0;
@@ -390,7 +390,7 @@ async fn an_upgraded_table_with_the_old_default_still_gets_canonical_rows() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
 
     // The legacy shape, exactly as an upgraded database holds it.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TABLE auto_now_add_fmt (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             label TEXT NOT NULL,
@@ -420,7 +420,7 @@ async fn an_upgraded_table_with_the_old_default_still_gets_canonical_rows() {
     );
 
     // And it compares, which is the property the shape exists for.
-    let hits: Vec<(i64,)> = rustango::sql::raw_query_pool(
+    let hits: Vec<(i64,)> = sql::raw_query_pool(
         "SELECT COUNT(*) FROM auto_now_add_fmt WHERE created_at < ?",
         vec![SqlValue::DateTime(Utc::now() + Duration::hours(1))],
         &pool,

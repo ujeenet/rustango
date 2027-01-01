@@ -7,6 +7,9 @@
     feature = "template_views"
 ))]
 
+use axum::Router;
+use rustango::api::viewset::ViewSet;
+use rustango::forms::ModelForm;
 use rustango::prelude::*;
 use std::sync::Arc;
 
@@ -69,13 +72,7 @@ async fn seed(pool: &Pool) -> Vec<i64> {
     pks
 }
 
-async fn send(
-    app: axum::Router,
-    method: Method,
-    uri: &str,
-    body: String,
-    form: bool,
-) -> StatusCode {
+async fn send(app: Router, method: Method, uri: &str, body: String, form: bool) -> StatusCode {
     let mut req = Request::builder().method(method).uri(uri);
     req = if form {
         req.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -95,7 +92,7 @@ async fn send(
 }
 
 /// POST a JSON body; the status and the parsed response body.
-async fn post_json(app: axum::Router, uri: &str, body: &str) -> (StatusCode, serde_json::Value) {
+async fn post_json(app: Router, uri: &str, body: &str) -> (StatusCode, serde_json::Value) {
     let req = Request::builder()
         .method(Method::POST)
         .uri(uri)
@@ -126,7 +123,7 @@ async fn created_pks(pool: &Pool, table: &str) -> Vec<String> {
 async fn viewset_update_and_delete_are_audited(pool: &Pool) {
     let pks = seed(pool).await;
     let app = || {
-        rustango::api::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
+        ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
             .allow_anonymous()
             .router("/docs", pool.clone())
     };
@@ -144,7 +141,7 @@ async fn viewset_update_and_delete_are_audited(pool: &Pool) {
 /// Single and bulk create each write one `create` row.
 async fn viewset_create_is_audited(pool: &Pool) {
     let app = || {
-        rustango::api::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
+        ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
             .allow_anonymous()
             .router("/docs", pool.clone())
     };
@@ -216,12 +213,12 @@ async fn template_create_and_model_form_are_audited(pool: &Pool) {
     assert_eq!(audited, pks);
 
     let data = |t: &str| [("title".to_owned(), t.to_owned())].into_iter().collect();
-    let form = rustango::forms::ModelForm::new(Doc::SCHEMA, data("f"));
+    let form = ModelForm::new(Doc::SCHEMA, data("f"));
     let pk = form.save(pool).await.expect("form insert");
     assert!(created_pks(pool, DOC)
         .await
         .contains(&pk.to_display_string()));
-    let form = rustango::forms::ModelForm::for_update(Doc::SCHEMA, data("g"), pk);
+    let form = ModelForm::for_update(Doc::SCHEMA, data("g"), pk);
     form.save(pool).await.expect("form update");
     assert_eq!(ops(pool, "update").await, 1);
 }
@@ -261,6 +258,7 @@ async fn soft_delete_restore_and_purge_are_audited(pool: &Pool) {
 #[cfg(feature = "sqlite")]
 mod sqlite_create {
     use super::*;
+    use rustango::testkit::matrix;
 
     /// A DB-generated UUID PK.
     #[derive(Model, Debug, Clone)]
@@ -275,8 +273,8 @@ mod sqlite_create {
 
     #[tokio::test]
     async fn viewset_create_audits_a_db_generated_uuid_pk() {
-        let pool = rustango::testkit::matrix::sqlite_file_pool().await;
-        rustango::testkit::matrix::fresh_table::<Tok>(&pool).await;
+        let pool = matrix::sqlite_file_pool().await;
+        matrix::fresh_table::<Tok>(&pool).await;
         audit::ensure_table(&pool).await.expect("audit table");
         let app = ViewSet::for_model(Tok::SCHEMA, &["id", "name"])
             .allow_anonymous()
@@ -292,8 +290,8 @@ mod sqlite_create {
     /// A failed audit write is a server fault that rolls the create back.
     #[tokio::test]
     async fn viewset_create_audit_failure_is_a_500() {
-        let pool = rustango::testkit::matrix::sqlite_file_pool().await;
-        rustango::testkit::matrix::fresh_table::<Doc>(&pool).await;
+        let pool = matrix::sqlite_file_pool().await;
+        matrix::fresh_table::<Doc>(&pool).await;
         let app = || {
             ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
                 .allow_anonymous()
@@ -335,11 +333,10 @@ mod serialized {
 
     async fn serializer_patch_is_audited(pool: &Pool) {
         let pks = seed(pool).await;
-        let app =
-            rustango::api::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
-                .allow_anonymous()
-                .serializer::<DocSerializer>()
-                .router("/docs", pool.clone());
+        let app = ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
+            .allow_anonymous()
+            .serializer::<DocSerializer>()
+            .router("/docs", pool.clone());
         let uri = format!("/docs/{}", pks[0]);
         let status = send(app, Method::PATCH, &uri, r#"{"title":"x"}"#.into(), false).await;
         assert_eq!(status, StatusCode::OK);
@@ -356,7 +353,13 @@ mod serialized {
 /// marked since the read write no audit row.
 mod admin_views {
     use super::*;
+    use chrono::{DateTime, Utc};
+    use rustango::admin::Builder;
     use rustango::orm::signals::admin as sig;
+    use rustango::orm::soft_delete;
+    use rustango::sql;
+    use rustango::testkit::matrix;
+    use tokio::sync::Mutex;
 
     #[derive(Model, Debug, Clone)]
     #[rustango(
@@ -372,13 +375,13 @@ mod admin_views {
         #[rustango(max_length = 64)]
         pub title: String,
         #[rustango(soft_delete)]
-        pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+        pub deleted_at: Option<DateTime<Utc>>,
     }
 
     const TABLE: &str = "audit1929_admin_doc";
 
     /// Admin signals are process-global.
-    static SIGNALS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static SIGNALS: Mutex<()> = Mutex::const_new(());
 
     /// Held for every admin request: a racing receiver fires on any test's request.
     struct Signals(#[allow(dead_code)] tokio::sync::MutexGuard<'static, ()>);
@@ -387,11 +390,10 @@ mod admin_views {
         Signals(SIGNALS.lock().await)
     }
     /// The stamp the racing receiver wrote.
-    static RACED: std::sync::Mutex<Option<chrono::DateTime<chrono::Utc>>> =
-        std::sync::Mutex::new(None);
+    static RACED: std::sync::Mutex<Option<DateTime<Utc>>> = std::sync::Mutex::new(None);
 
     async fn setup(pool: &Pool) {
-        rustango::testkit::matrix::fresh_table::<AdminDoc>(pool).await;
+        matrix::fresh_table::<AdminDoc>(pool).await;
         audit::ensure_table(pool).await.expect("audit table");
         AuditLog::delete_where("entity_table", TABLE, pool)
             .await
@@ -422,13 +424,11 @@ mod admin_views {
     }
 
     async fn post(_: &Signals, pool: &Pool, uri: &str, form: String) -> StatusCode {
-        let app = rustango::admin::Builder::new(pool.clone())
-            .admin_prefix("")
-            .build();
+        let app = Builder::new(pool.clone()).admin_prefix("").build();
         send(app, Method::POST, uri, form, true).await
     }
 
-    async fn stamp(pool: &Pool, pk: i64) -> Option<chrono::DateTime<chrono::Utc>> {
+    async fn stamp(pool: &Pool, pk: i64) -> Option<DateTime<Utc>> {
         AdminDoc::objects()
             .with_trashed()
             .filter("id", pk)
@@ -452,9 +452,9 @@ mod admin_views {
                 let id: i64 = ctx_pk.parse().unwrap();
                 let pk = SqlValue::I64(id);
                 let n = if restore {
-                    rustango::orm::soft_delete::restore(&pool, AdminDoc::SCHEMA, "id", pk).await
+                    soft_delete::restore(&pool, AdminDoc::SCHEMA, "id", pk).await
                 } else {
-                    rustango::orm::soft_delete::soft_delete(&pool, AdminDoc::SCHEMA, "id", pk).await
+                    soft_delete::soft_delete(&pool, AdminDoc::SCHEMA, "id", pk).await
                 };
                 assert_eq!(n.unwrap(), 1);
                 let raced = stamp(&pool, id).await;
@@ -509,7 +509,7 @@ mod admin_views {
                         SqlValue::I64(c.pk.parse().unwrap()),
                     )),
                 );
-                rustango::sql::update_pool(&q, &p).await.expect("race");
+                sql::update_pool(&q, &p).await.expect("race");
             }
         });
         let status = post(&g, pool, &format!("/{TABLE}/{}", pks[0]), "title=a".into()).await;
@@ -584,9 +584,7 @@ mod admin_views {
     /// POST a form to the admin; the status and the page body.
     #[cfg(feature = "sqlite")]
     async fn post_page(_: &Signals, pool: &Pool, uri: &str, form: &str) -> (StatusCode, String) {
-        let app = rustango::admin::Builder::new(pool.clone())
-            .admin_prefix("")
-            .build();
+        let app = Builder::new(pool.clone()).admin_prefix("").build();
         let req = Request::builder()
             .method(Method::POST)
             .uri(uri)
@@ -606,8 +604,8 @@ mod admin_views {
     #[cfg(feature = "sqlite")]
     async fn seed_one(pool: &Pool, schema: &'static rustango::core::ModelSchema) -> i64 {
         let q = rustango::core::InsertQuery::new(schema, vec!["title"], vec!["a".into()]);
-        rustango::sql::insert_pool(&q, pool).await.expect("seed");
-        let rows = rustango::sql::select_rows_as_json(
+        sql::insert_pool(&q, pool).await.expect("seed");
+        let rows = sql::select_rows_as_json(
             &rustango::core::SelectQuery::new(schema),
             &schema.scalar_fields().collect::<Vec<_>>(),
             pool,
@@ -623,8 +621,8 @@ mod admin_views {
     async fn admin_edit_rolls_back_when_its_audit_fails() {
         let g = signals().await;
         // No audit table here, so the emit fails.
-        let pool = rustango::testkit::matrix::sqlite_file_pool().await;
-        rustango::testkit::matrix::fresh_table::<AdminDoc>(&pool).await;
+        let pool = matrix::sqlite_file_pool().await;
+        matrix::fresh_table::<AdminDoc>(&pool).await;
         let pk = seed_one(&pool, AdminDoc::SCHEMA).await;
         let uri = format!("/{TABLE}/{pk}");
         let (status, body) = post_page(&g, &pool, &uri, "title=z").await;
@@ -656,8 +654,8 @@ mod admin_views {
     async fn admin_create_rolls_back_when_its_audit_fails() {
         let g = signals().await;
         // No audit table here, so the emit fails.
-        let pool = rustango::testkit::matrix::sqlite_file_pool().await;
-        rustango::testkit::matrix::fresh_table::<AdminDoc>(&pool).await;
+        let pool = matrix::sqlite_file_pool().await;
+        matrix::fresh_table::<AdminDoc>(&pool).await;
         let uri = format!("/{TABLE}");
         let (status, body) = post_page(&g, &pool, &uri, "title=z").await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -694,8 +692,8 @@ mod admin_views {
     #[tokio::test]
     async fn unaudited_admin_edit_saves_without_the_audit_table() {
         let g = signals().await;
-        let pool = rustango::testkit::matrix::sqlite_file_pool().await;
-        rustango::testkit::matrix::fresh_table::<PlainDoc>(&pool).await;
+        let pool = matrix::sqlite_file_pool().await;
+        matrix::fresh_table::<PlainDoc>(&pool).await;
         let pk = seed_one(&pool, PlainDoc::SCHEMA).await;
         let uri = format!("/audit2060_plain_doc/{pk}");
         let (status, body) = post_page(&g, &pool, &uri, "title=z").await;

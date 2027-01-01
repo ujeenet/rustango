@@ -15,6 +15,7 @@ use rustango::migrate::file::{list_dir, Migration};
 use rustango::migrate::make::make_merge_migration;
 use rustango::migrate::snapshot::SchemaSnapshot;
 use rustango::migrate::MigrationScope;
+use std::fs;
 
 fn empty_snap() -> SchemaSnapshot {
     SchemaSnapshot::new(vec![])
@@ -41,13 +42,13 @@ fn tempdir() -> std::path::PathBuf {
     let pid = std::process::id();
     let mut p = std::env::temp_dir();
     p.push(format!("rustango_merge_live_{pid}_{n}"));
-    let _ = std::fs::remove_dir_all(&p);
-    std::fs::create_dir_all(&p).unwrap();
+    let _ = fs::remove_dir_all(&p);
+    fs::create_dir_all(&p).unwrap();
     p
 }
 
 fn write(dir: &std::path::Path, mig: &Migration) {
-    std::fs::write(
+    fs::write(
         dir.join(format!("{}.json", mig.name)),
         serde_json::to_string_pretty(mig).unwrap(),
     )
@@ -90,7 +91,7 @@ fn merge_round_trips_through_list_dir() {
 
     // The merge file fully validates against the existing chain
     // checker — every `prev` link resolves inside the dir.
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -105,5 +106,5 @@ fn merge_against_single_leaf_writes_nothing() {
     // Directory contents unchanged.
     let after = list_dir(&dir).expect("list");
     assert_eq!(after.len(), 2);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }

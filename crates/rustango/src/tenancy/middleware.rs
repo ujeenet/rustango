@@ -26,26 +26,30 @@
 //! }
 //! ```
 
+use crate::auth::bearer::Sent;
+#[cfg(feature = "sso")]
+use crate::tenancy::impersonation_handoff::JtiBlacklist;
+use crate::tenancy::session::SessionSecret;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::request::Parts;
-use axum::http::Request;
+use axum::http::{Extensions, Request};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::Router;
+use axum::{middleware, Router};
 
 use crate::http::api_errors::ApiError;
-use crate::sql::Pool;
+use crate::sql::{schema_alias, Pool};
 use crate::tenancy::extractors::{MountedTenantContext, TenantRejection};
 
 pub use crate::auth::principal::{AuthenticatedUser, CurrentUser};
 
 use super::auth_backends::{AuthError, BoxedBackend};
 use super::TenancyError;
-use crate::auth::permissions;
-use crate::core::tenant::Org;
+use crate::auth::{bearer, permissions, SubjectResolver};
+use crate::core::tenant::{Org, TenantSlug};
 
 // ------------------------------------------------------------------ Tenant pool resolution
 
@@ -53,7 +57,7 @@ use crate::core::tenant::Org;
 /// `None` when no context is mounted; `Some(Ok(None))` for an unknown tenant.
 pub(crate) async fn request_org(
     parts: &Parts,
-    ext: &axum::http::Extensions,
+    ext: &Extensions,
 ) -> Option<Result<Option<Arc<Org>>, TenancyError>> {
     Some(MountedTenantContext::of(ext)?.resolve(parts).await)
 }
@@ -70,7 +74,7 @@ impl crate::core::tenant::MountedLookup for crate::core::tenant::Mounted {
         }))
     }
 
-    fn mounted(ext: &axum::http::Extensions) -> bool {
+    fn mounted(ext: &Extensions) -> bool {
         MountedTenantContext::of(ext).is_some()
     }
 
@@ -87,20 +91,31 @@ impl crate::core::tenant::MountedLookup for crate::core::tenant::Mounted {
 
 /// Signing keys and registry pool of the mounted tenant context.
 pub(crate) struct SessionKeys<'a> {
-    pub session: &'a crate::tenancy::session::SessionSecret,
-    pub operator: &'a crate::tenancy::session::SessionSecret,
+    pub session: &'a SessionSecret,
+    pub operator: &'a SessionSecret,
     pub registry: Pool,
+    /// The context's store of spent handoff ids.
+    #[cfg(feature = "sso")]
+    pub jti: &'a Arc<dyn crate::auth::jti_store::JtiStore>,
+}
+
+#[cfg(feature = "sso")]
+impl SessionKeys<'_> {
+    /// Where this context's SSO hand-offs are spent.
+    pub(crate) fn spent(&self) -> JtiBlacklist {
+        JtiBlacklist::with_store(Arc::clone(self.jti))
+    }
 }
 
 /// The mounted context's [`SessionKeys`]. `None` when no context is mounted.
-pub(crate) fn session_keys(ext: &axum::http::Extensions) -> Option<SessionKeys<'_>> {
+pub(crate) fn session_keys(ext: &Extensions) -> Option<SessionKeys<'_>> {
     Some(MountedTenantContext::of(ext)?.session_keys())
 }
 
 /// `org`'s data pool, from the same context as `request_org`.
 /// `None` when no context is mounted.
 pub(crate) async fn request_pool(
-    ext: &axum::http::Extensions,
+    ext: &Extensions,
     org: &Org,
 ) -> Option<Result<Pool, TenancyError>> {
     Some(MountedTenantContext::of(ext)?.pool_for(ext, org).await)
@@ -113,11 +128,7 @@ pub(crate) async fn request_pool(
 /// **Fails closed.** No context, no tenant, or a resolver error all
 /// reject — an unresolvable tenant is exactly the case where guessing
 /// is what the vulnerability was.
-async fn tenant_pool(
-    parts: &Parts,
-    ext: &axum::http::Extensions,
-) -> Result<(Arc<Org>, Pool), Response> {
-    use crate::tenancy::extractors::TenantRejection;
+async fn tenant_pool(parts: &Parts, ext: &Extensions) -> Result<(Arc<Org>, Pool), Response> {
     let resolved = async {
         let org = request_org(parts, ext)
             .await
@@ -141,14 +152,8 @@ pub(crate) async fn mounted_tenant_pool(parts: &Parts) -> Option<Result<Pool, Re
 
 /// `403` when an outer layer already bound another tenant than `tenant`:
 /// an auth layer never mixes the two.
-pub(crate) fn refuse_other_binding(
-    ext: &axum::http::Extensions,
-    tenant: &crate::core::tenant::TenantSlug,
-) -> Result<(), Response> {
-    if ext
-        .get::<crate::core::tenant::TenantSlug>()
-        .is_some_and(|t| t != tenant)
-    {
+pub(crate) fn refuse_other_binding(ext: &Extensions, tenant: &TenantSlug) -> Result<(), Response> {
+    if ext.get::<TenantSlug>().is_some_and(|t| t != tenant) {
         return Err(ApiError::forbidden("tenant mismatch").into_response());
     }
     Ok(())
@@ -183,7 +188,7 @@ async fn auth_middleware(
         Err(resp) => return resp,
     };
     // Tokens bind to the org id, so an org without one cannot authenticate.
-    let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) else {
+    let Some(tenant) = TenantSlug::of(&org) else {
         tracing::error!(target: "rustango::tenancy::middleware", slug = %org.slug, "require_auth: resolved org has no id");
         return ApiError::internal("tenant has no id").into_response();
     };
@@ -229,11 +234,11 @@ async fn auth_middleware(
     }
     restore(&mut parts.extensions, outer_tenant);
     restore(&mut parts.extensions, outer_ip);
-    let sent = crate::auth::bearer::Sent::of(&parts.headers);
+    let sent = Sent::of(&parts.headers);
     let mut req = Request::from_parts(parts, body);
 
     if let Some(resp) = error_response {
-        return crate::auth::bearer::challenge(resp, sent);
+        return bearer::challenge(resp, sent);
     }
 
     match authenticated {
@@ -244,18 +249,18 @@ async fn auth_middleware(
             req.extensions_mut().insert(user);
             req.extensions_mut().insert(tenant);
             // A bare connection in the handler names this tenant's schemas.
-            crate::sql::schema_alias::with_pool_schema_names(&pool, next.run(req)).await
+            schema_alias::with_pool_schema_names(&pool, next.run(req)).await
         }
-        None if state.required => crate::auth::bearer::challenge(
+        None if state.required => bearer::challenge(
             ApiError::unauthorized("authentication required").into_response(),
             sent,
         ),
-        None => crate::sql::schema_alias::with_pool_schema_names(&pool, next.run(req)).await,
+        None => schema_alias::with_pool_schema_names(&pool, next.run(req)).await,
     }
 }
 
 /// Put back what `ext` held of `T` before a temporary insert.
-fn restore<T: Clone + Send + Sync + 'static>(ext: &mut axum::http::Extensions, prev: Option<T>) {
+fn restore<T: Clone + Send + Sync + 'static>(ext: &mut Extensions, prev: Option<T>) {
     match prev {
         Some(v) => ext.insert(v),
         None => ext.remove::<T>(),
@@ -288,16 +293,16 @@ async fn caller_perms(parts: &mut Parts) -> Result<permissions::CallerPerms, Res
     // a permission read against the wrong database is how tenant A's
     // admin became tenant B's admin.
     let (org, pool) = tenant_pool(parts, &parts.extensions).await?;
-    if let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) {
+    if let Some(tenant) = TenantSlug::of(&org) {
         refuse_other_binding(&parts.extensions, &tenant)?;
     }
     read_perms(parts, user.id(), &pool).await
 }
 
 fn unauthenticated(parts: &Parts) -> Response {
-    crate::auth::bearer::challenge(
+    bearer::challenge(
         ApiError::unauthorized("authentication required").into_response(),
-        crate::auth::bearer::Sent::of(&parts.headers),
+        Sent::of(&parts.headers),
     )
 }
 
@@ -319,7 +324,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for permissions::CallerP
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
         let (org, pool) = tenant_pool(parts, &parts.extensions).await?;
-        if let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) {
+        if let Some(tenant) = TenantSlug::of(&org) {
             refuse_other_binding(&parts.extensions, &tenant)?;
         }
         let uid = match crate::auth::access::Caller::signed_in(parts, &org).await {
@@ -397,7 +402,7 @@ pub trait RouterAuthExt<S>: sealed::Sealed {
     /// Publish the [`ActingSubject`](crate::auth::ActingSubject) `resolver`
     /// decides for each signed-in request. Must be placed inside (closer to
     /// handlers than) the auth layer; outside it sees no principal and sets none.
-    fn resolve_subject<R: crate::auth::SubjectResolver>(self, resolver: R) -> Self;
+    fn resolve_subject<R: SubjectResolver>(self, resolver: R) -> Self;
 }
 
 impl<S: Clone + Send + Sync + 'static> RouterAuthExt<S> for Router<S> {
@@ -406,7 +411,7 @@ impl<S: Clone + Send + Sync + 'static> RouterAuthExt<S> for Router<S> {
             backends: Arc::new(backends),
             required: true,
         };
-        self.layer(axum::middleware::from_fn_with_state(state, auth_middleware))
+        self.layer(middleware::from_fn_with_state(state, auth_middleware))
     }
 
     fn optional_auth(self, backends: Vec<BoxedBackend>) -> Self {
@@ -414,18 +419,18 @@ impl<S: Clone + Send + Sync + 'static> RouterAuthExt<S> for Router<S> {
             backends: Arc::new(backends),
             required: false,
         };
-        self.layer(axum::middleware::from_fn_with_state(state, auth_middleware))
+        self.layer(middleware::from_fn_with_state(state, auth_middleware))
     }
 
     fn require_perm(self, rule: impl Into<permissions::PermRule>) -> Self {
         let state = PermState {
             rule: Arc::new(rule.into()),
         };
-        self.layer(axum::middleware::from_fn_with_state(state, perm_middleware))
+        self.layer(middleware::from_fn_with_state(state, perm_middleware))
     }
 
-    fn resolve_subject<R: crate::auth::SubjectResolver>(self, resolver: R) -> Self {
-        self.layer(axum::middleware::from_fn_with_state(
+    fn resolve_subject<R: SubjectResolver>(self, resolver: R) -> Self {
+        self.layer(middleware::from_fn_with_state(
             Arc::new(resolver),
             subject_middleware::<R>,
         ))
@@ -438,7 +443,7 @@ mod sealed {
     impl<S> Sealed for axum::Router<S> {}
 }
 
-async fn subject_middleware<R: crate::auth::SubjectResolver>(
+async fn subject_middleware<R: SubjectResolver>(
     State(resolver): State<Arc<R>>,
     req: Request<Body>,
     next: Next,

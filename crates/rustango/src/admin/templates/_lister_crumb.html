@@ -1,0 +1,2 @@
+{# The page that lists the runtime tables, above each of them. #}
+{% if lister is defined and lister %}<li><a href="{{ admin_prefix }}/{{ lister.table }}">{{ lister.label }}</a></li>{% endif %}

@@ -14,6 +14,7 @@
 //! [`Media`]: crate::media::Media
 
 use crate::sql::Auto;
+use chrono::{DateTime, Utc};
 
 /// One folder. Cheap to clone.
 #[derive(crate::Model, Debug, Clone)]
@@ -50,8 +51,8 @@ pub struct MediaCollection {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     #[rustango(help_text = "Set when the folder is soft-deleted.")]
     #[rustango(verbose_name = "Deleted at")]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }

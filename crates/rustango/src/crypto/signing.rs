@@ -35,6 +35,10 @@
 //!
 //! The separator defaults to `:` and can be changed per signer.
 
+use crate::core::clock;
+use crate::http::url_codec;
+use crate::text::base62;
+use std::fmt;
 use std::time::Duration;
 
 use crate::crypto::internal::{constant_time_compare, salted_hmac};
@@ -70,8 +74,8 @@ pub struct Signer {
 }
 
 /// The key is redacted.
-impl std::fmt::Debug for Signer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Signer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Signer")
             .field("secret", &"<redacted>")
             .field("salt", &String::from_utf8_lossy(&self.salt))
@@ -142,8 +146,8 @@ impl Signer {
             .ok_or(SignError::Malformed)?;
         let value = &signed[..idx];
         let tag_b64 = &signed[idx + self.sep.len_utf8()..];
-        let supplied_tag = crate::http::url_codec::urlsafe_base64_decode(tag_b64)
-            .ok_or(SignError::BadSignature)?;
+        let supplied_tag =
+            url_codec::urlsafe_base64_decode(tag_b64).ok_or(SignError::BadSignature)?;
         let expected_tag = self.compute_tag(value.as_bytes());
         if !constant_time_compare(&supplied_tag, &expected_tag) {
             return Err(SignError::BadSignature);
@@ -190,14 +194,14 @@ impl TimestampSigner {
     /// stamps 1970, so the value fails any `max_age` check.
     #[must_use]
     pub fn sign(&self, value: &str) -> String {
-        self.sign_at(value, crate::core::clock::unix_now_or(0))
+        self.sign_at(value, clock::unix_now_or(0))
     }
 
     /// [`Self::sign`] with an explicit `unix_seconds`. Used by tests
     /// and replay protection.
     #[must_use]
     pub fn sign_at(&self, value: &str, unix_seconds: u64) -> String {
-        let ts = crate::text::base62::int_to_base62(unix_seconds);
+        let ts = base62::int_to_base62(unix_seconds);
         let payload = format!("{}{}{}", value, self.inner.sep, ts);
         let tag = self.inner.compute_tag(payload.as_bytes());
         format!(
@@ -223,7 +227,7 @@ impl TimestampSigner {
     /// * [`SignError::Expired`] — value older than `max_age`.
     pub fn unsign(&self, signed: &str, max_age: Option<Duration>) -> Result<String, SignError> {
         // A clock that cannot be read makes every value too old.
-        self.unsign_at(signed, max_age, crate::core::clock::unix_now_or(u64::MAX))
+        self.unsign_at(signed, max_age, clock::unix_now_or(u64::MAX))
     }
 
     /// [`Self::unsign`] with an explicit `now_secs`. Used by tests
@@ -246,7 +250,7 @@ impl TimestampSigner {
             .ok_or(SignError::Malformed)?;
         let value = &payload[..idx];
         let ts_str = &payload[idx + self.inner.sep.len_utf8()..];
-        let ts = crate::text::base62::base62_to_int(ts_str).map_err(|_| SignError::BadTimestamp)?;
+        let ts = base62::base62_to_int(ts_str).map_err(|_| SignError::BadTimestamp)?;
         if let Some(max) = max_age {
             let age = now_secs.saturating_sub(ts);
             let max_secs = max.as_secs();
@@ -295,7 +299,7 @@ pub fn dumps<T: serde::Serialize>(
     secret: &[u8],
 ) -> Result<String, serde_json::Error> {
     let json = serde_json::to_vec(value)?;
-    let payload = crate::http::url_codec::urlsafe_base64_encode(&json);
+    let payload = url_codec::urlsafe_base64_encode(&json);
     let signer = TimestampSigner::new(secret.to_vec()).with_salt(salt);
     Ok(signer.sign(&payload))
 }
@@ -319,8 +323,7 @@ pub fn loads<T: serde::de::DeserializeOwned>(
 ) -> Result<T, LoadsError> {
     let signer = TimestampSigner::new(secret.to_vec()).with_salt(salt);
     let payload = signer.unsign(signed, max_age).map_err(LoadsError::Sign)?;
-    let bytes =
-        crate::http::url_codec::urlsafe_base64_decode(&payload).ok_or(LoadsError::Decode)?;
+    let bytes = url_codec::urlsafe_base64_decode(&payload).ok_or(LoadsError::Decode)?;
     serde_json::from_slice(&bytes).map_err(|e| LoadsError::Deserialize(e.to_string()))
 }
 
@@ -478,7 +481,7 @@ mod tests {
         let signed = s.sign("user=42");
         let max = Some(Duration::from_secs(3600));
         assert!(s.unsign(&signed, max).is_ok());
-        let refused = crate::core::clock::with_broken_clock(|| s.unsign(&signed, max));
+        let refused = clock::with_broken_clock(|| s.unsign(&signed, max));
         assert!(
             matches!(refused, Err(SignError::Expired { .. })),
             "{refused:?}"

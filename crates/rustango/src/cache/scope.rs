@@ -11,8 +11,16 @@
 //! ```
 
 use super::keyspace::{Area, KeySpace};
+use super::semaphore::Semaphore;
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+use super::StampedCache;
 use super::{BoxedCache, CacheError, ScopedCache};
+#[cfg(feature = "sessions")]
+use crate::auth::session_store::SessionStore;
+use crate::cache::distributed_lock::DistributedLock;
+use crate::cache::feature_flags::FeatureFlags;
 use crate::core::tenant::{RequestTenant, TenantSlug};
+use std::time::Duration;
 
 /// A root cache and the request's tenant. Cheap to clone.
 #[derive(Clone)]
@@ -75,11 +83,8 @@ impl CacheScope {
 
     /// Locks of this tenant; process-wide for a global scope.
     #[must_use]
-    pub fn locks(&self) -> crate::cache::distributed_lock::DistributedLock {
-        crate::cache::distributed_lock::DistributedLock::in_space(
-            self.root.clone(),
-            self.space.clone(),
-        )
+    pub fn locks(&self) -> DistributedLock {
+        DistributedLock::in_space(self.root.clone(), self.space.clone())
     }
 
     /// At most `permits` holders at once for this tenant, over every process;
@@ -92,10 +97,10 @@ impl CacheScope {
         &self,
         name: impl Into<String>,
         permits: std::num::NonZeroU32,
-        ttl: std::time::Duration,
-    ) -> Result<super::semaphore::Semaphore, super::semaphore::SemaphoreError> {
+        ttl: Duration,
+    ) -> Result<Semaphore, super::semaphore::SemaphoreError> {
         let (root, space) = self.parts();
-        super::semaphore::Semaphore::in_space(root, space, name.into(), permits, ttl)
+        Semaphore::in_space(root, space, name.into(), permits, ttl)
     }
 
     /// Values of this tenant kept in this process and checked against a shared
@@ -107,25 +112,23 @@ impl CacheScope {
         &self,
         name: impl Into<String>,
         capacity: usize,
-        max_age: std::time::Duration,
-    ) -> super::StampedCache<V> {
+        max_age: Duration,
+    ) -> StampedCache<V> {
         let (root, space) = self.parts();
-        super::StampedCache::in_space(root, space, name.into(), capacity, max_age)
+        StampedCache::in_space(root, space, name.into(), capacity, max_age)
     }
 
     /// Sessions of this tenant; unscoped for a global request.
     #[cfg(feature = "sessions")]
     #[must_use]
-    pub fn sessions(&self) -> crate::auth::session_store::SessionStore {
-        crate::auth::session_store::SessionStore::new(self.root.clone())
-            .in_space(self.space.clone())
+    pub fn sessions(&self) -> SessionStore {
+        SessionStore::new(self.root.clone()).in_space(self.space.clone())
     }
 
     /// Feature flags with this tenant's per-user overrides.
     #[must_use]
-    pub fn flags(&self) -> crate::cache::feature_flags::FeatureFlags {
-        crate::cache::feature_flags::FeatureFlags::new(self.root.clone())
-            .in_space(self.space.clone())
+    pub fn flags(&self) -> FeatureFlags {
+        FeatureFlags::new(self.root.clone()).in_space(self.space.clone())
     }
 
     /// The root cache and the key space, for a store built on this scope.
@@ -151,17 +154,16 @@ impl CacheScope {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache::InMemoryCache;
+    use std::sync::Arc;
 
     /// Two tenants on one root cache: each has its own permits and values.
     #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
     #[tokio::test]
     async fn tenants_on_one_cache_share_no_permit_and_no_value() {
-        let root: BoxedCache = std::sync::Arc::new(crate::cache::InMemoryCache::new());
+        let root: BoxedCache = Arc::new(InMemoryCache::new());
         let of = |id, slug| CacheScope::for_tenant(root.clone(), &TenantSlug::new(id, slug));
-        let (one, age) = (
-            std::num::NonZeroU32::MIN,
-            std::time::Duration::from_secs(30),
-        );
+        let (one, age) = (std::num::NonZeroU32::MIN, Duration::from_secs(30));
         let mut held = Vec::new();
         for (id, scope) in [(1, of(1, "acme")), (2, of(2, "globex"))] {
             let permit = scope
@@ -179,7 +181,7 @@ mod tests {
     /// No tenant context mounted: no scope, so a session cannot load across hosts.
     #[tokio::test]
     async fn no_context_gives_no_scope() {
-        let root: BoxedCache = std::sync::Arc::new(crate::cache::InMemoryCache::new());
+        let root: BoxedCache = Arc::new(InMemoryCache::new());
         let mut parts = axum::http::Request::new(()).into_parts().0;
         assert!(CacheScope::from_request(&root, &mut parts).await.is_none());
         parts.extensions.insert(RequestTenant::Global);

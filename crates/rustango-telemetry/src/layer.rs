@@ -2,7 +2,7 @@
 //! the caller.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use axum::body::HttpBody as _;
 use axum::extract::{MatchedPath, Request, State};
@@ -30,9 +30,7 @@ enum Export {
 static EXPORT: RwLock<Export> = RwLock::new(Export::Never);
 
 fn export(change: Export) {
-    *EXPORT
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = change;
+    *EXPORT.write().unwrap_or_else(PoisonError::into_inner) = change;
 }
 
 pub(crate) fn set_up(rules: Arc<Rules>) {
@@ -60,9 +58,7 @@ pub(crate) fn is_stopped() -> bool {
 }
 
 pub(crate) fn was_set_up() -> bool {
-    let export = EXPORT
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let export = EXPORT.read().unwrap_or_else(PoisonError::into_inner);
     !matches!(*export, Export::Never)
 }
 
@@ -76,10 +72,7 @@ pub fn trace<S>(router: Router<S>) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    let rules = match &*EXPORT
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-    {
+    let rules = match &*EXPORT.read().unwrap_or_else(PoisonError::into_inner) {
         Export::On(rules) => Arc::clone(rules),
         Export::Never => {
             return refuse(router, "call `rustango_telemetry::init()` before `trace()`")

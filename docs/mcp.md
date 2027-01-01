@@ -171,6 +171,25 @@ that `GET {prefix}` answers `429`. Set `RUSTANGO_MCP_SSE_PER_AGENT` /
 `RUSTANGO_MCP_SSE_PER_TENANT` to change them (`0` is no cap).
 With several replicas, see [Several processes](#several-processes).
 
+Some OAuth clients look for the authorization server's document at the root of
+the host, with the prefix at the end:
+`/.well-known/oauth-authorization-server/mcp`. A router nested under `/mcp`
+cannot answer there. If your client needs it, send that path to the document:
+
+```rust
+use axum::{response::Redirect, routing::get};
+use rustango::mcp;
+
+let api = axum::Router::new()
+    .nest("/mcp", mcp::secure_tenant_router_from_settings(&settings.mcp))
+    .route(
+        "/.well-known/oauth-authorization-server/mcp",
+        get(|| async { Redirect::temporary("/mcp/.well-known/oauth-authorization-server") }),
+    );
+```
+
+The document names the host of the request, so one route serves every tenant.
+
 ### Several processes
 
 A client's stream is open on one pod. A grant may happen on another, or in
@@ -236,7 +255,7 @@ gets `401`.
 // ← 200
 { "jsonrpc": "2.0", "id": 1, "result": {
     "protocolVersion": "2025-06-18",
-    "serverInfo": { "name": "rustango", "version": "0.99.4" },
+    "serverInfo": { "name": "rustango", "version": "0.99.5" },
     "capabilities": { "tools": { "listChanged": true }, "prompts": { "listChanged": true },
                       "resources": { "listChanged": true, "subscribe": false },
                       "logging": {}, "completions": {} } } }
@@ -270,7 +289,8 @@ create_skill(&pool, "calculator", "Calculator", "does arithmetic",
 grant_skill(&pool, &rustango::core::tenant::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
 ```
 
-**Add tools to a skill later.** `create_skill` makes a skill once. To give an
+**Add tools to a skill later.** `create_skill` makes a skill once, with all its
+tools or not at all. To give an
 existing skill more tools, call `add_skill_tools`. `tenant` is the request's
 `TenantSlug`.
 
@@ -388,7 +408,8 @@ claim; a tool handler reads it as `ctx.agent.user_id` to scope work to that
 member. Revoke fresh capabilities by changing the user's permissions (they
 re-resolve on the next request); revoke the key itself with
 `revoke_user_key(&pool, user_id, agent_id)`. List a member's keys with
-`list_user_keys(&pool, user_id)`.
+`list_user_keys(&pool, user_id)`. Deleting the user in the admin deletes the keys
+too; code that deletes users itself calls `delete_user_keys(&pool, user_id)`.
 
 **Per-key scope vs per-user entitlement.** Skills reach a key along two axes:
 the owner's **entitlement** (superuser → every skill; otherwise the skills

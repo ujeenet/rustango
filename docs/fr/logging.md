@@ -186,6 +186,7 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::errors` | Un template de page d'erreur dont le rendu a échoué, ou un répertoire de templates non chargé |
 | `rustango::http` | Un renouvellement échoué du jeton d'accès d'une API appelée |
 | `rustango::http::errors` | Une erreur du framework rendue dans le format d'erreur de l'app (`debug`) |
+| `rustango::auth` | Une ligne d'audit d'une action de compte, comme un changement de mot de passe, qui n'a pas été écrite |
 | `rustango::auth_flows` | Liens d'authentification à usage unique refusés par le cache |
 | `rustango::aead` | Une clé secrète précédente vide, ou une clé de dev impossible à enregistrer |
 | `rustango::hmac_auth` | Configuration de l'authentification HMAC des requêtes |
@@ -226,9 +227,11 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::sso::landing` | Règles d'arrivée SSO : une règle sautée (id et tenant seulement) ou une table de règles illisible |
 | `rustango::stamped_cache` | `StampedCache` : le cache partagé a échoué, ou une invalidation est perdue |
 | `rustango::static_files` | Montages de fichiers statiques |
+| `rustango::storage` | Disques des réglages : un disque S3 sans clés |
 | `rustango::template_views` | Vues adossées à des templates |
 | `rustango::tenancy` | Multi-tenancy, général |
 | `rustango::tenancy::admin` | Admin de locataire |
+| `rustango::tenancy::audit` | Changements de locataires qui n'ont pas pu être écrits dans le journal d'audit |
 | `rustango::tenancy::decommission` | Désactivation et purge de locataire |
 | `rustango::tenancy::first_admin` | Le premier admin d'un nouveau locataire et son lien |
 | `rustango::tenancy::login` | Champ de connexion des utilisateurs du locataire et contrôles d'e-mail |

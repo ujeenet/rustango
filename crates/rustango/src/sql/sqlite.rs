@@ -9,6 +9,7 @@
 //! do not translate, so a query using one gets
 //! [`SqlError::OpNotSupportedInDialect`].
 
+use serde_json::Value;
 use std::borrow::Cow;
 
 use crate::core::{
@@ -21,7 +22,7 @@ use super::writers::{
     write_aggregate, write_bulk_insert, write_bulk_update_sqlite, write_count, write_delete,
     write_insert, write_insert_select, write_select, write_update, Sql,
 };
-use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
+use super::{dialect, CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
 use crate::core::{DateKind, WeekStart};
 use crate::query::DateTimeKind;
 
@@ -135,10 +136,9 @@ pub static DIALECT: &Sqlite = &Sqlite;
 fn write_json_holds(
     sql: &mut String,
     depth: usize,
-    v: &serde_json::Value,
+    v: &Value,
     bind: &mut dyn FnMut(SqlValue) -> String,
 ) {
-    use serde_json::Value;
     let nests = |v: &Value| v.is_object() || v.is_array();
     let (is, plain, inner): (_, Option<Value>, Vec<(Option<&String>, &Value)>) = match v {
         Value::Object(map) => {
@@ -370,7 +370,7 @@ impl Dialect for Sqlite {
     }
 
     // A `Uuid` binds as a 16-byte BLOB here, which a JSON string never equals.
-    fn list_bind(&self, first: &crate::core::SqlValue) -> Option<ListBind> {
+    fn list_bind(&self, first: &SqlValue) -> Option<ListBind> {
         use crate::core::SqlValue as V;
         matches!(
             first,
@@ -411,26 +411,10 @@ impl Dialect for Sqlite {
         if is_now_expr(trimmed) {
             return format!("(strftime('{SQLITE_DATETIME_FORMAT}','now'))");
         }
-        if super::dialect::is_uuid_expr(trimmed) {
+        if dialect::is_uuid_expr(trimmed) {
             return SQLITE_UUID_V4.to_owned();
         }
-        // Strip a Postgres `::<type>` cast, so `'[]'::jsonb` becomes
-        // `'[]'`. `::` cannot appear inside a quoted literal, so
-        // searching from the right is safe for the defaults the
-        // derive emits.
-        if let Some(idx) = trimmed.rfind("::") {
-            // Only strip when what follows is a bare identifier, so
-            // an expression holding `::` elsewhere survives.
-            let suffix = &trimmed[idx + 2..];
-            if !suffix.is_empty()
-                && suffix
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
-            {
-                return trimmed[..idx].to_owned();
-            }
-        }
-        expr.to_owned()
+        dialect::strip_pg_cast(trimmed).to_owned()
     }
 
     /// SQLite has no `BOOLEAN`; it stores 1 and 0 as integers, so
@@ -487,7 +471,7 @@ impl Dialect for Sqlite {
         &self,
         sql: &mut String,
         qualified_col: &str,
-        value: &serde_json::Value,
+        value: &Value,
         bind: &mut dyn FnMut(SqlValue) -> String,
     ) {
         // The test sits in the ON: its binds must come behind the column's.
@@ -652,8 +636,8 @@ impl Dialect for Sqlite {
         _qualified_col: &str,
         _placeholder: &str,
         word: bool,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: if word {
                 "trigram_word_similar (%>) — pg_trgm is Postgres-only"
             } else {
@@ -672,8 +656,8 @@ impl Dialect for Sqlite {
         _sql: &mut String,
         _qualified_col: &str,
         _placeholder: &str,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: "search (__search) — full-text search shape is Postgres-only; \
                  use SQLite FTS5 `<fts5_table> MATCH ?` via a raw predicate",
             dialect: "sqlite",
@@ -687,8 +671,8 @@ impl Dialect for Sqlite {
         _qualified_col: &str,
         _placeholder: &str,
         _op: &'static str,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: "array operators (@>, <@, &&) — PG ArrayField is Postgres-only; \
                  use JSON-stored arrays + JSON1 functions on SQLite",
             dialect: "sqlite",
@@ -702,8 +686,8 @@ impl Dialect for Sqlite {
         _qualified_col: &str,
         _placeholder: &str,
         _op: &'static str,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: "range operators (@>, <@, &&, <<, >>, -|-) — PG RangeField is Postgres-only; \
                  store lo/hi as separate columns on SQLite",
             dialect: "sqlite",
@@ -733,36 +717,7 @@ impl Dialect for Sqlite {
         _columns: &[&str],
         conflict: &ConflictClause,
     ) -> Result<(), SqlError> {
-        match conflict {
-            ConflictClause::DoNothing => {
-                sql.push_str(" ON CONFLICT DO NOTHING");
-            }
-            ConflictClause::DoUpdate {
-                target,
-                update_columns,
-            } => {
-                sql.push_str(" ON CONFLICT (");
-                let mut first = true;
-                for col in target {
-                    if !first {
-                        sql.push_str(", ");
-                    }
-                    first = false;
-                    write_sqlite_ident(sql, col);
-                }
-                sql.push_str(") DO UPDATE SET ");
-                let mut first = true;
-                for col in update_columns {
-                    if !first {
-                        sql.push_str(", ");
-                    }
-                    first = false;
-                    write_sqlite_ident(sql, col);
-                    sql.push_str(" = excluded.");
-                    write_sqlite_ident(sql, col);
-                }
-            }
-        }
+        dialect::write_on_conflict(sql, conflict, "excluded");
         Ok(())
     }
 
@@ -837,23 +792,11 @@ impl Dialect for Sqlite {
     }
 }
 
-/// Write a quoted identifier, doubling any embedded quote. It writes
-/// in place so the conflict-clause writer allocates no string.
-fn write_sqlite_ident(sql: &mut String, name: &str) {
-    sql.push('"');
-    for c in name.chars() {
-        if c == '"' {
-            sql.push('"');
-        }
-        sql.push(c);
-    }
-    sql.push('"');
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::SqlValue;
+    use crate::core::{FieldSchema, SqlValue};
+    use chrono::Utc;
 
     #[test]
     fn name_is_sqlite() {
@@ -922,6 +865,14 @@ mod tests {
     }
 
     #[test]
+    fn a_postgres_default_loses_its_cast() {
+        let d = |e: &str| Sqlite.translate_default_expr(e, "string", Some(20));
+        assert_eq!(d("'x'::character varying"), "'x'");
+        assert_eq!(d("'[]'::jsonb"), "'[]'");
+        assert_eq!(d("'a::b'"), "'a::b'");
+    }
+
+    #[test]
     fn supports_op_rejects_postgres_jsonb_operators() {
         // Of the Postgres JSONB operators only `@>` is translated.
         assert!(Sqlite.supports_op(Op::JsonContains));
@@ -986,7 +937,7 @@ mod tests {
 
     use crate::core::{ModelScope, WhereExpr};
 
-    static FIELDS: &[crate::core::FieldSchema] = &[crate::core::FieldSchema {
+    static FIELDS: &[FieldSchema] = &[FieldSchema {
         name: "id",
         column: "id",
         ty: FieldType::I64,
@@ -1056,8 +1007,7 @@ mod tests {
     /// SQLite has no `DEFAULT` in VALUES; NULL fills an integer PK.
     #[test]
     fn bulk_insert_of_no_columns_fills_an_integer_pk_with_null() {
-        let q = crate::core::BulkInsertQuery::new(&MODEL, vec![], vec![vec![], vec![]])
-            .returning(vec!["id"]);
+        let q = BulkInsertQuery::new(&MODEL, vec![], vec![vec![], vec![]]).returning(vec!["id"]);
         let sql = Sqlite.compile_bulk_insert(&q).unwrap().sql;
         assert!(sql.contains(r#"("id") VALUES (NULL), (NULL)"#), "{sql}");
     }
@@ -1103,7 +1053,7 @@ mod tests {
     /// timestamp differ from its own re-bound form.
     #[test]
     fn the_encoder_is_fixed_width_at_every_precision() {
-        use chrono::{TimeZone as _, Utc};
+        use chrono::TimeZone as _;
         for ns in [0, 1_000, 123_000_000, 869_000_000, 413_181_000, 999_999_000] {
             let d = Utc.timestamp_opt(1_800_000_000, ns).unwrap();
             let s = encode_datetime(d);
@@ -1126,7 +1076,7 @@ mod tests {
     /// prove nothing.
     #[test]
     fn the_two_format_spellings_agree() {
-        use chrono::{TimeZone as _, Utc};
+        use chrono::TimeZone as _;
         // What chrono writes for a whole-millisecond instant, the
         // only precision SQLite's `%f` can express.
         let d = Utc.timestamp_opt(1_800_000_000, 869_000_000).unwrap();

@@ -63,7 +63,7 @@ async fn first_pool_returns_none_for_empty_table() {
 async fn first_or_fail_pool_errors_on_empty_table() {
     let pool = make_pool().await;
     match Post::first_or_fail(&pool).await {
-        Err(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound)) => {} // ok
+        Err(ExecError::Driver(sqlx::Error::RowNotFound)) => {} // ok
         other => panic!("expected RowNotFound, got: {other:?}"),
     }
 }

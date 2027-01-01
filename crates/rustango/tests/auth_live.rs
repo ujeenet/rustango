@@ -6,6 +6,10 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use rustango::auth::User;
+use rustango::sql::PgPool;
+use rustango::testkit;
+use std::env;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustango::auth::passwords as password;
@@ -31,17 +35,17 @@ fn live_lock() -> &'static Mutex<()> {
 /// Build `rustango_users` inside a per-tenant Postgres schema from
 /// `User::SCHEMA` (no hand-written DDL to drift). The schema-mode
 /// tenancy tests need the table under `"{schema}"."rustango_users"`.
-async fn create_users_in_schema(pool: &rustango::sql::PgPool, schema: &str) {
-    rustango::testkit::create_tables_in_schema(
+async fn create_users_in_schema(pool: &PgPool, schema: &str) {
+    testkit::create_tables_in_schema(
         &rustango::sql::Pool::Postgres(pool.clone()),
         schema,
-        &[<rustango::auth::User as rustango::core::Model>::SCHEMA],
+        &[<User as rustango::core::Model>::SCHEMA],
     )
     .await
     .expect("create rustango_users in schema");
 }
 
-async fn lookup_org(pool: &rustango::sql::PgPool, slug: &str) -> Org {
+async fn lookup_org(pool: &PgPool, slug: &str) -> Org {
     let mut rows: Vec<Org> = Org::objects()
         .where_(Org::slug.eq(slug.to_owned()))
         .fetch_on(pool)
@@ -61,9 +65,9 @@ fn unique(prefix: &str) -> String {
     format!("{prefix}-{pid}-{n}")
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
-    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
+async fn pool() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
+    Some(PgPool::connect(&url).await.unwrap())
 }
 
 async fn run(
@@ -72,19 +76,12 @@ async fn run(
     parts: &[&str],
 ) -> Result<(), rustango::tenancy::TenancyError> {
     let mut buf: Vec<u8> = Vec::new();
-    let dir = std::env::temp_dir().join("rustango_auth_dir");
+    let dir = env::temp_dir().join("rustango_auth_dir");
     let _ = std::fs::create_dir_all(&dir);
-    manage::run_with_writer(
-        pools,
-        url,
-        &dir,
-        rustango::testkit::routed_args(parts),
-        &mut buf,
-    )
-    .await
+    manage::run_with_writer(pools, url, &dir, testkit::routed_args(parts), &mut buf).await
 }
 
-async fn drop_schema(pool: &rustango::sql::PgPool, name: &str) {
+async fn drop_schema(pool: &PgPool, name: &str) {
     let sql = format!(r#"DROP SCHEMA IF EXISTS "{name}" CASCADE"#);
     rustango::testkit::sql::query(&sql)
         .execute(pool)
@@ -98,7 +95,7 @@ async fn create_operator_and_authenticate_round_trip() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
@@ -154,7 +151,7 @@ async fn create_operator_rejects_duplicate_username() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
@@ -198,7 +195,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
@@ -249,7 +246,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
     let org = lookup_org(pools.registry().as_postgres().unwrap(), &slug).await;
     let scoped = pools.scoped_pool(&org).await.unwrap();
     let tenant = TenantSlug::of(&org).unwrap();
-    let auth = rustango::testkit::password_verified(
+    let auth = testkit::password_verified(
         authenticate_user(&scoped, &tenant, &user, &secrets::password("hunter2"))
             .await
             .unwrap(),
@@ -269,7 +266,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
     let at = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp() + 60, 0).unwrap();
     {
         use rustango::sql::UpdaterPool as _;
-        rustango::auth::User::objects()
+        User::objects()
             .filter("username", user.clone())
             .update()
             .set("sessions_revoked_at", at)
@@ -278,7 +275,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
             .await
             .unwrap();
     }
-    let u = rustango::testkit::password_verified(
+    let u = testkit::password_verified(
         authenticate_user(&scoped, &tenant, &user, &secrets::password("hunter2"))
             .await
             .unwrap(),
@@ -300,7 +297,7 @@ async fn hard_wall_operator_credential_does_not_authenticate_against_tenant() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
@@ -364,7 +361,7 @@ async fn hard_wall_tenant_user_credential_does_not_authenticate_as_operator() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 

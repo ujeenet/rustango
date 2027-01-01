@@ -4,6 +4,7 @@
 //! whether the row's `#[rustango(soft_delete)]` column is currently
 //! set. Pure in-memory check, does not hit the DB.
 
+use chrono::Utc;
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
@@ -17,7 +18,7 @@ pub struct Post {
     #[rustango(max_length = 200)]
     pub title: String,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<chrono::DateTime<Utc>>,
 }
 
 async fn make_pool() -> Pool {
@@ -76,6 +77,6 @@ async fn trashed_flips_on_in_memory_field_set() {
         deleted_at: None,
     };
     assert!(!p.trashed());
-    p.deleted_at = Some(chrono::Utc::now());
+    p.deleted_at = Some(Utc::now());
     assert!(p.trashed());
 }

@@ -37,9 +37,10 @@
 //! ```
 
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock};
+use std::{fmt, iter};
 
 pub mod admin;
 pub mod db;
@@ -357,8 +358,8 @@ fn is_rtl_base(base: &str) -> bool {
     )
 }
 
-impl std::fmt::Display for Locale {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Locale {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
@@ -428,7 +429,7 @@ impl Translator {
     /// end of the chain).
     #[must_use]
     pub fn with_fallback_chain(mut self, chain: &[&str]) -> Self {
-        let mut seen: std::collections::HashSet<Locale> = std::collections::HashSet::new();
+        let mut seen: HashSet<Locale> = HashSet::new();
         seen.insert(self.default_locale.clone());
         self.fallback_chain = chain
             .iter()
@@ -503,7 +504,7 @@ impl Translator {
     pub fn translate(&self, locale: &str, key: &str, params: &[(&str, &str)]) -> String {
         self.resolve(
             &normalized(locale),
-            |_| (key, None),
+            |_| (std::slice::from_ref(&key), None),
             |t| substitute(t, params),
         )
         .unwrap_or_else(|| substitute(key, params))
@@ -512,14 +513,15 @@ impl Translator {
     /// The one lookup order: each locale of exact → base language →
     /// `fallback_chain` → default, and at each one the DB override, then the
     /// plural entry (when a category is set), then the flat file entry.
-    /// `lookup` names the key and plural category per locale, so a plural
-    /// form follows the rule of the locale the text comes from.
+    /// `lookup` names the keys, the wanted one first, and the plural category
+    /// per locale, so a plural form follows the rule of the locale the text
+    /// comes from.
     /// `render` runs on the template found, under the catalog locks, so
     /// nothing is copied on the way.
     fn resolve<'k, R>(
         &self,
         req: &str,
-        lookup: impl Fn(&str) -> (&'k str, Option<&'static str>),
+        lookup: impl Fn(&str) -> (&'k [&'k str], Option<&'static str>),
         render: impl FnOnce(&str) -> R,
     ) -> Option<R> {
         let ov = self
@@ -533,30 +535,32 @@ impl Translator {
             .unwrap_or_else(PoisonError::into_inner);
         // `zh-hant-tw`, then `zh-hant`, then `zh` (RFC 4647 lookup).
         let order = || {
-            std::iter::once(req)
+            iter::once(req)
                 .chain(truncations(req))
                 .chain(self.fallback_chain.iter().map(Locale::as_str))
-                .chain(std::iter::once(self.default_locale.as_str()))
+                .chain(iter::once(self.default_locale.as_str()))
         };
         let found = order().enumerate().find_map(|(i, loc)| {
             // A locale met earlier in the order was already asked.
             if order().take(i).any(|seen| seen == loc) {
                 return None;
             }
-            let (key, category) = lookup(loc);
-            if let Some(v) = ov.get(loc).and_then(|c| c.get(key)) {
-                return Some(v);
-            }
-            if let Some(category) = category {
-                if let Some(v) = pc
-                    .get(loc)
-                    .and_then(|c| c.get(key))
-                    .and_then(|e| plural_form(e, category))
-                {
+            let (keys, category) = lookup(loc);
+            keys.iter().find_map(|&key| {
+                if let Some(v) = ov.get(loc).and_then(|c| c.get(key)) {
                     return Some(v);
                 }
-            }
-            cats.get(loc).and_then(|c| c.get(key))
+                if let Some(category) = category {
+                    if let Some(v) = pc
+                        .get(loc)
+                        .and_then(|c| c.get(key))
+                        .and_then(|e| plural_form(e, category))
+                    {
+                        return Some(v);
+                    }
+                }
+                cats.get(loc).and_then(|c| c.get(key))
+            })
         });
         found.map(|v| render(v.as_str()))
     }
@@ -588,29 +592,32 @@ impl Translator {
     ) -> String {
         self.resolve(
             &normalized(locale),
-            |loc| (key, Some(plural_category(loc, n))),
+            |loc| (std::slice::from_ref(&key), Some(plural_category(loc, n))),
             |t| substitute(t, params),
         )
         .unwrap_or_else(|| substitute(key, params))
     }
 
-    /// `true` when strings are registered for `locale` (or its base
-    /// language) in **either** the file/programmatic catalogs or the DB
-    /// override layer — so a locale supplied only via
-    /// [`Self::load_overrides`] is reported as available too.
+    /// `true` when strings are registered for `locale`, or a shorter form of
+    /// it (`zh-hant` for `zh-hant-tw`), in the catalogs, the plural catalogs
+    /// or the DB overrides: wherever [`Self::translate`] looks before the
+    /// fallback chain.
     #[must_use]
     pub fn has_locale(&self, locale: &str) -> bool {
         let req = normalized(locale);
-        let base = base_of(&req);
-        let cats = self.catalogs.read().unwrap_or_else(PoisonError::into_inner);
-        if cats.contains_key(&*req) || cats.contains_key(base) {
-            return true;
-        }
         let ov = self
             .overrides
             .read()
             .unwrap_or_else(PoisonError::into_inner);
-        ov.contains_key(&*req) || ov.contains_key(base)
+        let cats = self.catalogs.read().unwrap_or_else(PoisonError::into_inner);
+        let plurals = self
+            .plural_catalogs
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let known =
+            |loc: &str| ov.contains_key(loc) || cats.contains_key(loc) || plurals.contains_key(loc);
+        let mut shorter = truncations(&req);
+        known(&req) || shorter.any(known)
     }
 
     /// All registered locale identifiers (for `negotiate_language`).
@@ -697,11 +704,24 @@ impl Translator {
             .sum()
     }
 
-    /// Insert one file's flat and plural entries for `locale`.
+    /// Add one file's flat and plural entries to `locale`. A key set before,
+    /// by an earlier directory, is replaced, whichever of the two it was.
     fn insert_catalog_file(&self, locale: Locale, path: &Path) -> Result<(), I18nError> {
-        let (flat, plural) = read_catalog(path)?;
-        self.insert_plural_locale(locale.clone(), plural);
-        self.insert_locale(locale, flat);
+        let (new_flat, new_plural) = read_catalog(path)?;
+        let mut flats = self
+            .catalogs
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut plurals = self
+            .plural_catalogs
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let flat = flats.entry(locale.clone()).or_default();
+        let plural = plurals.entry(locale).or_default();
+        flat.retain(|key, _| !new_plural.contains_key(key));
+        plural.retain(|key, _| !new_flat.contains_key(key));
+        flat.extend(new_flat);
+        plural.extend(new_plural);
         Ok(())
     }
 
@@ -726,12 +746,10 @@ impl Translator {
 
     /// Build a `Translator` from a [`crate::config::I18nSettings`].
     /// Reads each `locale_paths` entry as a directory of
-    ///
-    /// Gated behind the `config` feature since it consults the
-    /// loader's typed sections.
     /// `<lang>.json` catalogs, narrows the active set to
     /// `languages` (if non-empty), and pins the default locale +
-    /// fallback chain.
+    /// fallback chain. A later directory adds to the languages of an
+    /// earlier one; a key in both takes the later text.
     ///
     /// ```toml
     /// # config/default.toml
@@ -774,15 +792,14 @@ impl Translator {
         // means "no narrowing"; non-empty means we only insert
         // catalogs whose stem matches one of the entries. Both sides are
         // `Locale`s, so `pt-BR` admits `pt_BR.json`.
-        let allowlist: Option<std::collections::HashSet<Locale>> = if settings.languages.is_empty()
-        {
+        let allowlist: Option<HashSet<Locale>> = if settings.languages.is_empty() {
             None
         } else {
             Some(settings.languages.iter().map(Locale::new).collect())
         };
 
         for raw_path in &settings.locale_paths {
-            let path = std::path::Path::new(raw_path);
+            let path = Path::new(raw_path);
             for (locale, p) in catalog_files(path)? {
                 if let Some(allow) = &allowlist {
                     if !allow.contains(&locale) {
@@ -828,21 +845,15 @@ impl Translator {
     ///
     /// Catalog key format: `"<context>\u{4}<message>"` (the same
     /// `` (`EOT`) delimiter gettext uses internally). When
-    /// no context-prefixed entry exists, falls back to the bare
-    /// `message` lookup so the function degrades gracefully on
-    /// catalogs that haven't yet been authored with contexts.
+    /// a locale has no context-prefixed entry, its bare `message`
+    /// entry is used before the next locale is asked, so the text stays
+    /// in the reader's language.
     #[must_use]
     pub fn pgettext(&self, locale: &str, context: &str, key: &str) -> String {
         let composite = format!("{context}\u{0004}{key}");
-        let translated = self.translate(locale, &composite, &[]);
-        // `translate` returns the key itself on miss — detect that
-        // and fall through to the bare-key lookup so callers don't
-        // see the raw `contextmessage` string when the
-        // context-prefixed entry isn't in the catalog yet.
-        if translated == composite {
-            return self.translate(locale, key, &[]);
-        }
-        translated
+        let keys = [composite.as_str(), key];
+        self.resolve(&normalized(locale), |_| (&keys, None), str::to_owned)
+            .unwrap_or_else(|| key.to_owned())
     }
 
     /// gettext-shape `pgettext` with placeholder substitution.
@@ -904,19 +915,14 @@ impl Translator {
         all.extend_from_slice(params);
         // At each locale the key its own rule selects; with no entry
         // anywhere, the source pair by the default locale's rule.
-        let pick = |loc: &str| {
-            if plural_category(loc, count) == "one" {
-                singular
-            } else {
-                plural
-            }
-        };
+        let forms = [singular, plural];
+        let pick = |loc: &str| usize::from(plural_category(loc, count) != "one");
         self.resolve(
             &normalized(locale),
-            |loc| (pick(loc), None),
+            |loc| (&forms[pick(loc)..][..1], None),
             |t| substitute(t, &all),
         )
-        .unwrap_or_else(|| substitute(pick(self.default_locale.as_str()), &all))
+        .unwrap_or_else(|| substitute(forms[pick(self.default_locale.as_str())], &all))
     }
 }
 
@@ -1137,15 +1143,15 @@ pub fn plural_category_is_explicit(locale: &str) -> bool {
 
 /// `dir`'s `*.json` catalogs by locale, sorted by file name. A second
 /// spelling of one locale (`pt_BR` after `pt-BR`) is skipped with a warning.
-fn catalog_files(dir: &Path) -> Result<Vec<(Locale, std::path::PathBuf)>, I18nError> {
-    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+fn catalog_files(dir: &Path) -> Result<Vec<(Locale, PathBuf)>, I18nError> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| I18nError::Io(format!("{}: {e}", dir.display())))?
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
         .collect();
     files.sort();
-    let mut out: Vec<(Locale, std::path::PathBuf)> = Vec::new();
+    let mut out: Vec<(Locale, PathBuf)> = Vec::new();
     for p in files {
         let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
             continue;
@@ -1224,7 +1230,7 @@ pub fn negotiate_language<S: AsRef<str>>(accept_language: &str, available: &[S])
         // The tag, then one subtag less at a time (`zh-hant-tw` takes `zh-hant`
         // before `zh`): the bare base language beats a sibling region, `en-US`
         // takes `en` over `en-GB`.
-        if let Some(matched) = std::iter::once(lang_lower.as_str())
+        if let Some(matched) = iter::once(lang_lower.as_str())
             .chain(truncations(&lang_lower))
             .find_map(|cand| avail_lower.iter().find(|a| *a == cand))
         {
@@ -1241,7 +1247,7 @@ pub fn negotiate_language<S: AsRef<str>>(accept_language: &str, available: &[S])
 
 /// `tag` with its last subtag dropped, repeatedly, down to the base language.
 fn truncations(tag: &str) -> impl Iterator<Item = &str> {
-    std::iter::successors(tag.rsplit_once('-').map(|(head, _)| head), |rest| {
+    iter::successors(tag.rsplit_once('-').map(|(head, _)| head), |rest| {
         rest.rsplit_once('-').map(|(head, _)| head)
     })
 }
@@ -1256,16 +1262,7 @@ fn parse_accept_language(header: &str) -> Vec<(String, u16)> {
             if lang.is_empty() {
                 return None;
             }
-            let mut q = 1000;
-            for kv in parts {
-                if let Some(rest) = kv.strip_prefix("q=") {
-                    // A non-finite q is as unusable as an unparsable one.
-                    if let Some(parsed) = rest.parse::<f32>().ok().filter(|p| p.is_finite()) {
-                        q = (parsed.clamp(0.0, 1.0) * 1000.0).round() as u16;
-                    }
-                }
-            }
-            Some((lang, q))
+            Some((lang, crate::http::qvalue::q_thousandths(parts)))
         })
         .collect()
 }
@@ -1285,6 +1282,13 @@ mod tests {
         Translator::new(Locale::new("en"))
             .add_locale(Locale::new("en"), en)
             .add_locale(Locale::new("fr"), fr)
+    }
+
+    /// The weight is read in any case, as in `Accept`: a refused language stays so.
+    #[test]
+    fn a_language_weight_is_read_in_any_case() {
+        let prefs = parse_accept_language("de; Q=0, en;q=0.5");
+        assert_eq!(prefs, [("de".to_owned(), 0), ("en".to_owned(), 500)]);
     }
 
     #[test]
@@ -1356,6 +1360,16 @@ mod tests {
         assert!(t.has_locale("fr"));
         assert!(t.has_locale("en-US"));
         assert!(!t.has_locale("ja"));
+    }
+
+    /// The same shorter forms as `translate`.
+    #[test]
+    fn has_locale_drops_one_subtag_at_a_time() {
+        let hello = HashMap::from([("hello".to_owned(), "您好".to_owned())]);
+        let t = Translator::new(Locale::new("en")).add_locale(Locale::new("zh-Hant"), hello);
+        assert_eq!(t.translate("zh-Hant-TW", "hello", &[]), "您好");
+        assert!(t.has_locale("zh-Hant-TW"));
+        assert!(!t.has_locale("zh"));
     }
 
     /// Explicit fallback chain. Build a translator where
@@ -1603,7 +1617,7 @@ mod tests {
             Some("fr")
         );
         // A shape an unstable sort reorders (measured on rustc 1.88).
-        let header: Vec<String> = std::iter::once("fr".to_owned())
+        let header: Vec<String> = iter::once("fr".to_owned())
             .chain((0..34).map(|i| match i % 3 {
                 0 => format!("x{i}"),
                 _ => format!("x{i};q=0.5"),
@@ -1801,6 +1815,18 @@ mod tests {
         let t = translator_with_en_fr();
         // Unknown context → fall through to the bare-key entry.
         assert_eq!(t.pgettext("en", "adjective", "save"), "Save (bare)");
+    }
+
+    /// The reader's language without a context beats another one with it.
+    #[test]
+    fn pgettext_stays_in_the_readers_language() {
+        let one = |key: &str, text: &str| HashMap::from([(key.to_owned(), text.to_owned())]);
+        let t = Translator::new(Locale::new("en"))
+            .add_locale(Locale::new("en"), one("verb\u{0004}save", "Save"))
+            .add_locale(Locale::new("fr"), one("save", "Enregistrer"));
+        assert_eq!(t.pgettext("fr", "verb", "save"), "Enregistrer");
+        assert_eq!(t.pgettext("en", "verb", "save"), "Save");
+        assert_eq!(t.pgettext("fr", "verb", "other"), "other");
     }
 
     #[test]
@@ -2083,6 +2109,32 @@ mod tests {
             t.translate_plural("en", "pages", 2, &[("count", "2")]),
             "2 page(s)"
         );
+    }
+
+    /// A second folder adds to a language; a key in both is the later one's.
+    #[cfg(feature = "config")]
+    #[test]
+    fn two_folders_with_one_language_are_joined() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let write = |dir: &tempfile::TempDir, json: &str| {
+            std::fs::write(dir.path().join("en.json"), json).unwrap();
+        };
+        write(
+            &first,
+            r#"{"a": "A1", "b": "B1", "n": {"one": "one", "other": "many"}}"#,
+        );
+        write(&second, r#"{"b": "B2", "n": "flat", "c": "C2"}"#);
+        let mut s = crate::config::I18nSettings::default();
+        s.locale_paths = [&first, &second]
+            .map(|d| d.path().display().to_string())
+            .into();
+        let t = Translator::from_settings(&s).unwrap();
+        let get = |key: &str| t.translate("en", key, &[]);
+        assert_eq!(
+            (get("a"), get("b"), get("c")),
+            ("A1".into(), "B2".into(), "C2".into())
+        );
+        assert_eq!(t.translate_plural("en", "n", 1, &[]), "flat");
     }
 
     #[test]

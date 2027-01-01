@@ -5,6 +5,7 @@
 
 #![cfg(all(feature = "cache-page", feature = "tenancy", feature = "sqlite"))]
 
+use rustango::testkit;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use axum::{Extension, Router};
 use http_body_util::BodyExt as _;
 use rustango::cache::page::CachePageLayer;
 use rustango::cache::InMemoryCache;
-use rustango::core::tenant::Org;
+use rustango::core::tenant::{BackendKind, Org, TenantSlug};
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
@@ -30,14 +31,14 @@ async fn registry() -> Pool {
         .await
         .expect("connect")
         .into();
-    rustango::testkit::create_tables_for::<Org>(&pool)
+    testkit::create_tables_for::<Org>(&pool)
         .await
         .expect("orgs table");
     for slug in ["acme", "globex"] {
-        let mut org = rustango::testkit::org_with(|o| {
+        let mut org = testkit::org_with(|o| {
             o.slug = slug.to_owned();
             o.display_name = slug.to_owned();
-            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+            o.backend_kind = BackendKind::Sqlite;
         });
         org.insert(&pool).await.expect("insert org");
     }
@@ -212,7 +213,6 @@ async fn unresolved_tenant_gets_no_cached_page() {
 /// A `TenantSlug` already on the request is used; the resolver is not asked.
 #[tokio::test]
 async fn tenant_slug_extension_skips_resolution() {
-    use rustango::core::tenant::TenantSlug;
     let calls = Arc::new(AtomicU32::new(0));
     let resolver = ChainResolver::new().push(TestResolver(calls.clone()));
     let ctx = context_with(resolver).await;
@@ -263,14 +263,14 @@ async fn server_builder_keys_the_page_on_the_tenant() {
         .await
         .expect("connect");
     let pool = Pool::Sqlite(sq.clone());
-    rustango::testkit::create_tables_for::<Org>(&pool)
+    testkit::create_tables_for::<Org>(&pool)
         .await
         .expect("orgs");
     for slug in ["acme", "globex"] {
-        let mut org = rustango::testkit::org_with(|o| {
+        let mut org = testkit::org_with(|o| {
             o.slug = slug.to_owned();
             o.display_name = slug.to_owned();
-            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+            o.backend_kind = BackendKind::Sqlite;
         });
         org.insert(&pool).await.expect("insert org");
     }
@@ -309,8 +309,7 @@ async fn invalidate_purges_one_tenants_page() {
     fetch(&app, "globex").await;
     assert_eq!(hits.load(Ordering::SeqCst), 2);
 
-    let page = PageKey::new("/page", "app.test")
-        .tenant(&rustango::core::tenant::TenantSlug::new(1, "acme"));
+    let page = PageKey::new("/page", "app.test").tenant(&TenantSlug::new(1, "acme"));
     layer.invalidate([&page]).await.unwrap();
     fetch(&app, "globex").await;
     assert_eq!(hits.load(Ordering::SeqCst), 2, "globex was purged");
@@ -340,10 +339,10 @@ async fn a_reused_slug_does_not_get_the_purged_tenants_page() {
         .unwrap()
         .remove(0);
     old.delete(&registry).await.unwrap();
-    let mut heir = rustango::testkit::org_with(|o| {
+    let mut heir = testkit::org_with(|o| {
         o.slug = "acme".into();
         o.display_name = "acme".into();
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.backend_kind = BackendKind::Sqlite;
     });
     heir.insert(&registry).await.unwrap();
     assert_ne!(heir.id.get(), old.id.get());
@@ -360,7 +359,6 @@ async fn a_reused_slug_does_not_get_the_purged_tenants_page() {
 /// Hand-built `TenantSlug`s that share an id keep their own pages by slug.
 #[tokio::test]
 async fn one_org_id_under_two_slugs_does_not_share_a_page() {
-    use rustango::core::tenant::TenantSlug;
     let hits = Arc::new(AtomicU32::new(0));
     let layer = CachePageLayer::new(Arc::new(InMemoryCache::new()));
     let ctx = context().await;
@@ -379,7 +377,7 @@ async fn one_org_id_under_two_slugs_does_not_share_a_page() {
 
 /// Stands in for the Builder's dispatcher: marks the request from `x-org`.
 fn marked(app: Router) -> Router {
-    use rustango::core::tenant::{RequestTenant, TenantSlug};
+    use rustango::core::tenant::RequestTenant;
     app.layer(axum::middleware::from_fn(
         |mut req: Request<Body>, next: axum::middleware::Next| async move {
             let tenant = match req.headers().get("x-org").and_then(|v| v.to_str().ok()) {

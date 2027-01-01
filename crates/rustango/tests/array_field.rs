@@ -4,7 +4,7 @@
 //! emission (`text[]` / `integer[]` / `bigint[]` on PG; degraded `TEXT`
 //! on MySQL / SQLite, where arrays are unsupported by language).
 
-use rustango::core::{ArrayElem, FieldType, Model as _};
+use rustango::core::{ArrayElem, FieldType, Model as _, SqlValue};
 use rustango::sql::{Array, Dialect, MySql, Postgres, Sqlite};
 use rustango::Model;
 
@@ -33,7 +33,6 @@ fn field(name: &str) -> &'static rustango::core::FieldSchema {
 #[cfg(feature = "forms")]
 #[test]
 fn form_value_reads_a_json_array_whole() {
-    use rustango::core::SqlValue;
     use rustango::forms::parse_form_value;
     let s = |v: &str| SqlValue::String(v.to_owned());
     assert_eq!(
@@ -111,7 +110,6 @@ fn array_element_type_tokens() {
 
 #[test]
 fn array_into_sqlvalue_is_single_param_array() {
-    use rustango::core::SqlValue;
     let v: SqlValue = Array(vec!["rust".to_owned(), "orm".to_owned()]).into();
     match v {
         SqlValue::Array(items) => assert_eq!(items.len(), 2),

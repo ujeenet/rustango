@@ -26,8 +26,16 @@
 //! per-operator permission to check here and none is coming. What a
 //! console can do is decided when it is assembled, not per request.
 
+use crate::auth::User;
+use crate::core::Model;
 use crate::core::TextEnum as _;
-use std::collections::HashMap;
+use crate::http::Form;
+use crate::serve_core;
+use crate::sql::{DialectKind, Pool};
+use axum::Json;
+use serde_json::{json, Map};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -37,16 +45,18 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use tera::Context;
 
-use super::{inject_op_brand, withheld, withheld_in, ConsoleState};
-use crate::core::tenant::{BackendKind, StorageMode};
+use super::{
+    db_servers, emit_op_audit, explained, inject_op_brand, withheld, withheld_in, ConsoleState,
+};
+use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::sql::connect_diagnosis::redact;
-use crate::tenancy::auth;
 use crate::tenancy::first_admin::{FirstAdmin, Handover};
 use crate::tenancy::form_once;
 use crate::tenancy::preflight::{self, Preflight};
 use crate::tenancy::provision::{self, DatabaseSource, ProvisionRequest, TenantStorage};
 use crate::tenancy::provision_hooks::{HostFrom, PickedSlug};
 use crate::tenancy::provision_store::{self as store, RunState};
+use crate::tenancy::{auth, StatusLine, TenancyError};
 
 /// How often the stream looks for new events.
 ///
@@ -90,13 +100,13 @@ async fn render_form(
     ctx.insert("form_token", &form_once::token());
     ctx.insert("error", &error);
     ctx.insert("resume_run", &resume_run);
-    ctx.insert("key_warning", &super::db_servers::key_warning());
+    ctx.insert("key_warning", &db_servers::key_warning());
     // Schema-mode is Postgres-only by language. Offering it on a
     // SQLite or MySQL registry would be offering a choice that can
     // only fail, so the form does not.
     ctx.insert(
         "schema_mode_available",
-        &(state.registry.dialect().kind() == crate::sql::DialectKind::Postgres),
+        &(state.registry.dialect().kind() == DialectKind::Postgres),
     );
     // A tenant always uses the registry's backend.
     ctx.insert("backend", BackendKind::of(&state.registry).as_str());
@@ -149,20 +159,14 @@ async fn render_form(
             })
             .map(|u| redact(&u)),
     );
-    super::insert_field_text(
-        &mut ctx,
-        <crate::core::tenant::Org as crate::core::Model>::SCHEMA,
-    );
+    ctx.insert("slug_folds", &crate::text::latin_folds());
+    super::insert_field_text(&mut ctx, <Org as Model>::SCHEMA);
     super::insert_field_text_as(
         &mut ctx,
         "tdb",
-        <crate::tenancy::TenantDatabase as crate::core::Model>::SCHEMA,
+        <crate::tenancy::TenantDatabase as Model>::SCHEMA,
     );
-    super::insert_field_text_as(
-        &mut ctx,
-        "user",
-        <crate::auth::User as crate::core::Model>::SCHEMA,
-    );
+    super::insert_field_text_as(&mut ctx, "user", <User as Model>::SCHEMA);
     render(state, "op_orgs_new.html", &ctx)
 }
 
@@ -323,7 +327,7 @@ fn existing_database_url<'a>(
 /// The form with a slug: the operator's, or one made from the name
 /// that no tenant uses yet, returned too.
 async fn with_slug(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     form: &HashMap<String, String>,
 ) -> Result<(HashMap<String, String>, Option<PickedSlug>), String> {
     let field = |k: &str| form.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
@@ -349,7 +353,7 @@ pub(super) async fn org_new_submit(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     headers: HeaderMap,
-    crate::http::Form(form): crate::http::Form,
+    Form(form): Form,
 ) -> Response<Body> {
     let provisioner = state
         .provisioner
@@ -394,7 +398,7 @@ pub(super) async fn org_new_submit(
             return Redirect::to(&format!("provision/{run_id}")).into_response();
         }
     }
-    let mut extra = serde_json::Map::new();
+    let mut extra = Map::new();
     // A failure can come after the Org row lands, so it is audited too.
     let verb = match &outcome {
         Ok((run, _)) => {
@@ -402,7 +406,7 @@ pub(super) async fn org_new_submit(
                 Ok(id) => id,
                 Err(e) => return super::unsaved_response(e),
             };
-            extra.insert("run_id".into(), serde_json::json!(run_id));
+            extra.insert("run_id".into(), json!(run_id));
             "create"
         }
         Err(_) => "create_failed",
@@ -422,17 +426,15 @@ pub(super) async fn org_new_submit(
             show_outcome(&state, &op, &headers, run_id, outcome, "provision/").await
         }
         Err(e) => {
-            let msg = e.user_facing().unwrap_or_else(|| {
-                withheld(
-                    "operator_console::provision",
-                    &request.slug,
-                    "Could not create the tenant",
-                    &e,
-                )
-            });
+            let msg = explained(
+                "operator_console::provision",
+                &request.slug,
+                "Could not create the tenant",
+                &e,
+            );
             // A taken name is another create's: its run is not this one's to show.
             let resume = match &e {
-                crate::tenancy::TenancyError::Taken(_) if resumable_before.is_none() => None,
+                TenancyError::Taken(_) if resumable_before.is_none() => None,
                 _ => resumable(&state.registry, &request.slug).await,
             };
             match (resumable_before, resume) {
@@ -487,6 +489,7 @@ async fn show_outcome(
             .and_then(Handover::link)
             .map(|l| l.expose().to_owned()),
         hours: handover.ttl_hours(),
+        valid_for: handover.valid_for(),
     });
     let mut resp = render_run(state, op, run_id, shown.as_ref(), None).await;
     crate::tenancy::first_admin::guard_link_page(resp.headers_mut());
@@ -495,11 +498,11 @@ async fn show_outcome(
 
 /// The failed create run that left `slug` inactive, if a resume can
 /// finish it.
-pub(super) async fn resumable(registry: &crate::sql::Pool, slug: &str) -> Option<i64> {
+pub(super) async fn resumable(registry: &Pool, slug: &str) -> Option<i64> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    let org = crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.to_owned()))
+    let org = Org::objects()
+        .where_(Org::slug.eq(slug.to_owned()))
         .fetch(registry)
         .await
         .ok()?
@@ -517,17 +520,14 @@ pub(super) async fn resumable(registry: &crate::sql::Pool, slug: &str) -> Option
 /// Slugs with a resume in flight in this process: the old failed run stays
 /// the latest until the new one is linked, so a second click would pass
 /// [`resumable`] too.
-static RESUMING: std::sync::Mutex<std::collections::BTreeSet<String>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
+static RESUMING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Holds `slug` in [`RESUMING`] until dropped; `None` when already held.
 struct ResumeSlot(String);
 
 impl ResumeSlot {
     fn take(slug: &str) -> Option<Self> {
-        let mut busy = RESUMING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut busy = RESUMING.lock().unwrap_or_else(PoisonError::into_inner);
         busy.insert(slug.to_owned()).then(|| Self(slug.to_owned()))
     }
 }
@@ -536,7 +536,7 @@ impl Drop for ResumeSlot {
     fn drop(&mut self) {
         RESUMING
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.0);
     }
 }
@@ -547,7 +547,7 @@ pub(super) async fn provision_resume(
     Extension(op): Extension<auth::Operator>,
     Path(run_id): Path<i64>,
     headers: HeaderMap,
-    crate::http::Form(form): crate::http::Form,
+    Form(form): Form,
 ) -> Response<Body> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
@@ -571,8 +571,8 @@ pub(super) async fn provision_resume(
     if resumable(&state.registry, &run.slug).await != Some(run_id) {
         return back("This run's tenant cannot be resumed any more.").await;
     }
-    let org = match crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(run.slug.clone()))
+    let org = match Org::objects()
+        .where_(Org::slug.eq(run.slug.clone()))
         .fetch(&state.registry)
         .await
     {
@@ -605,18 +605,18 @@ pub(super) async fn provision_resume(
     // The slot lives in the task, which outlives a dropped request: the
     // resume keeps running, so a second click must still be refused.
     let (provisioner, by) = (provisioner.clone(), op.username.clone());
-    let outcome = crate::serve_core::spawn_on_main(crate::migrate::carry_timeouts(async move {
+    let outcome = serve_core::spawn_on_main(crate::migrate::carry_timeouts(async move {
         let _slot = slot;
         provisioner.resume(&request, Some(&by)).await
     }))
     .await
     .unwrap_or_else(|e| {
-        Err(crate::tenancy::TenancyError::Validation(format!(
+        Err(TenancyError::Validation(format!(
             "the resume task stopped: {e}"
         )))
     });
-    let mut extra = serde_json::Map::new();
-    extra.insert("resumed_run_id".into(), serde_json::json!(run_id));
+    let mut extra = Map::new();
+    extra.insert("resumed_run_id".into(), json!(run_id));
     let verb = if outcome.is_ok() {
         "resume"
     } else {
@@ -637,14 +637,12 @@ pub(super) async fn provision_resume(
                 Redirect::to(&format!("/orgs/provision/{new_id}")).into_response()
             }
             _ => {
-                let msg = e.user_facing().unwrap_or_else(|| {
-                    withheld(
-                        "operator_console::provision",
-                        &run.slug,
-                        "Could not resume the tenant",
-                        &e,
-                    )
-                });
+                let msg = explained(
+                    "operator_console::provision",
+                    &run.slug,
+                    "Could not resume the tenant",
+                    &e,
+                );
                 back(&msg).await
             }
         },
@@ -660,13 +658,13 @@ pub(super) async fn provision_resume(
 pub(super) async fn test_connection(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Form(form): crate::http::Form,
+    Form(form): Form,
 ) -> Response<Body> {
     let field = |k: &str| form.get(k).map(|s| s.trim()).filter(|s| !s.is_empty());
 
     // Schema mode: the registry's own login creates the schema.
     if field("storage_mode") == Some("schema") {
-        if state.registry.dialect().kind() != crate::sql::DialectKind::Postgres {
+        if state.registry.dialect().kind() != DialectKind::Postgres {
             return probe_bad("Schema mode needs a Postgres registry; choose database mode.");
         }
         let rights = crate::tenancy::rights::RightsReport::for_new_schema(&state.registry).await;
@@ -674,7 +672,7 @@ pub(super) async fn test_connection(
             &rights,
             "Schema mode uses the registry's login (DB_USER or DATABASE_URL).".to_owned(),
         );
-        return axum::Json(probe).into_response();
+        return Json(probe).into_response();
     }
 
     // A new database on a saved server: report its admin's rights.
@@ -688,9 +686,9 @@ pub(super) async fn test_connection(
             },
         };
         // The rights first, listed; a refused server needs no dry run.
-        let probe = super::db_servers::server_probe(&state, &op, &name).await;
+        let probe = db_servers::server_probe(&state, &op, &name).await;
         if !probe.is_ok() {
-            return axum::Json(probe).into_response();
+            return Json(probe).into_response();
         }
         // With a name or a slug, everything a submit checks before DDL, dry.
         if field("slug").is_some() || field("display_name").is_some() {
@@ -704,18 +702,16 @@ pub(super) async fn test_connection(
                 Err(msg) => return probe_bad(&msg),
             };
             return match p.dry_run(&request).await {
-                Ok(dry) => axum::Json(probe.with_note(&would_use(&dry))).into_response(),
-                Err(e) => probe_bad(&e.user_facing().unwrap_or_else(|| {
-                    withheld(
-                        "operator_console::test_connection",
-                        &name,
-                        "Could not check",
-                        &e,
-                    )
-                })),
+                Ok(dry) => Json(probe.with_note(&would_use(&dry))).into_response(),
+                Err(e) => probe_bad(&explained(
+                    "operator_console::test_connection",
+                    &name,
+                    "Could not check",
+                    &e,
+                )),
             };
         }
-        return axum::Json(probe).into_response();
+        return Json(probe).into_response();
     }
 
     // Probe exactly what a submit would use, read from the same fields.
@@ -759,13 +755,19 @@ pub(super) async fn test_connection(
     let url = match resolved {
         Ok(Some(u)) => u,
         Ok(None) => return probe_bad("Choose where the tenant's database comes from."),
-        Err(crate::tenancy::TenancyError::Validation(msg)) => return probe_bad(&msg),
-        Err(_) => return probe_bad("Could not check this database URL."),
+        Err(e) => {
+            return probe_bad(&explained(
+                "operator_console::test_connection",
+                field("slug").unwrap_or_default(),
+                "Could not check this database URL",
+                &e,
+            ))
+        }
     };
 
     match preflight::check(&url, &Preflight::default()).await {
         Ok(ok) => match provision::registry_alias(&url, &state.registry).await {
-            Err(crate::tenancy::TenancyError::Validation(msg)) => probe_bad(&msg),
+            Err(TenancyError::Validation(msg)) => probe_bad(&msg),
             _ => Probe::Ok {
                 endpoint: Some(ok.endpoint),
                 message: "This role can create tables, so migrations will run.",
@@ -791,21 +793,14 @@ pub(super) async fn test_connection(
 /// create a different tenant and borrowing that button.
 pub(super) async fn test_tenant_connection(
     State(state): State<ConsoleState>,
-    Extension(_op): Extension<auth::Operator>,
+    Extension(op): Extension<auth::Operator>,
     crate::http::Path(slug): crate::http::Path<String>,
 ) -> Response<Body> {
-    use crate::core::Column as _;
-    use crate::sql::FetcherPool as _;
-
     let Some(pools) = state.pools.clone() else {
         return probe_bad("This console is read-only.");
     };
-    let rows: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
-        .fetch(&state.registry)
-        .await
-    {
-        Ok(r) => r,
+    let found = match Org::by_slug(&state.registry, &slug).await {
+        Ok(org) => org,
         Err(e) => {
             return probe_bad(&withheld(
                 "operator_console::test_tenant_connection",
@@ -815,7 +810,7 @@ pub(super) async fn test_tenant_connection(
             ));
         }
     };
-    let Some(org) = rows.into_iter().next() else {
+    let Some(org) = found else {
         return probe_bad(&format!("No tenant `{slug}`."));
     };
 
@@ -828,6 +823,10 @@ pub(super) async fn test_tenant_connection(
         .into_response();
     }
 
+    // It logs in with the tenant's password, so it is on the trail, as a
+    // saved server's test is.
+    let none = Map::new();
+    emit_op_audit(&state.registry, &slug, &op, "test_connection", none).await;
     // A derived login falls back to the previous secret, as its pools do.
     match pools.probe_tenant(&org).await {
         Ok(Ok(ok)) => Probe::Ok {
@@ -836,7 +835,7 @@ pub(super) async fn test_tenant_connection(
         }
         .into_response(),
         Ok(Err(why)) => probe_bad(&why),
-        Err(e) => probe_bad(&withheld(
+        Err(e) => probe_bad(&explained(
             "operator_console::test_tenant_connection",
             &slug,
             "Could not resolve the tenant's database URL",
@@ -861,7 +860,7 @@ enum Probe {
 
 impl IntoResponse for Probe {
     fn into_response(self) -> Response<Body> {
-        axum::Json(self).into_response()
+        Json(self).into_response()
     }
 }
 
@@ -920,7 +919,7 @@ pub(super) async fn provision_runs_index(
         .map(|r| {
             let state_str = r.state.clone();
             let kind = store::RunKind::parse(&r.kind);
-            Ok(serde_json::json!({
+            Ok(json!({
                 "id": r.id.require()?,
                 "kind": kind.as_str(),
                 "is_migrate": kind == store::RunKind::Migrate,
@@ -997,7 +996,9 @@ struct HandoverView {
     mail_failed: bool,
     link: Option<String>,
     by_app: bool,
+    /// For an app's own copy of the template.
     hours: u64,
+    valid_for: String,
 }
 
 async fn render_run(
@@ -1051,7 +1052,7 @@ async fn render_run(
         &step_rows(&events)
             .iter()
             .map(|r| {
-                serde_json::json!({
+                json!({
                     "seq": r.seq,
                     "step": r.step,
                     "status": r.status,
@@ -1076,11 +1077,7 @@ async fn render_run(
         "first_admin",
         &handover_mode.map(|h| if h.mails() { "mail" } else { "link" }),
     );
-    super::insert_field_text_as(
-        &mut ctx,
-        "user",
-        <crate::auth::User as crate::core::Model>::SCHEMA,
-    );
+    super::insert_field_text_as(&mut ctx, "user", <User as Model>::SCHEMA);
     render(state, "op_provision_run.html", &ctx)
 }
 
@@ -1130,13 +1127,13 @@ fn message_parts(message: &str) -> Vec<serde_json::Value> {
     let pieces: Vec<&str> = message.split('`').collect();
     // An odd number of backticks is not markup: show it as written.
     if pieces.len().is_multiple_of(2) {
-        return vec![serde_json::json!({ "text": message, "code": false })];
+        return vec![json!({ "text": message, "code": false })];
     }
     pieces
         .iter()
         .enumerate()
         .filter(|(_, p)| !p.is_empty())
-        .map(|(i, p)| serde_json::json!({ "text": p, "code": i % 2 == 1 }))
+        .map(|(i, p)| json!({ "text": p, "code": i % 2 == 1 }))
         .collect()
 }
 
@@ -1215,7 +1212,7 @@ pub(super) async fn provision_run_stream(
                         if !event.is_step() {
                             continue;
                         }
-                        let data = serde_json::json!({
+                        let data = json!({
                             "seq": event.seq,
                             "step": event.step,
                             "status": event.status,
@@ -1269,65 +1266,44 @@ pub(super) async fn rerun_setup(
     Extension(op): Extension<auth::Operator>,
     Path(slug): Path<String>,
 ) -> Response<Body> {
-    use crate::core::Column as _;
     let Some(provisioner) = state.provisioner.clone() else {
         return (StatusCode::NOT_FOUND, "this console cannot run setup").into_response();
     };
     if !provisioner.has_setup() {
         return (StatusCode::NOT_FOUND, "the app has no setup hooks").into_response();
     }
-    let org = match crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
-        .first(&state.registry)
-        .await
-    {
-        Ok(Some(o)) => o,
-        Ok(None) => return (StatusCode::NOT_FOUND, format!("no tenant `{slug}`")).into_response(),
-        Err(e) => return super::registry_fault("could not read the tenant", &e),
-    };
-    let run = match store::open_operation_run(
-        &state.registry,
+    let run_id = match super::decommission::open_run(
+        &state,
+        &op,
+        &slug,
         store::RunKind::Setup,
-        &org,
-        Some(&op.username),
+        "rerun_setup",
     )
     .await
     {
-        Ok(r) => r,
-        Err(e) => return super::registry_fault("could not open a run", &e),
-    };
-    let run_id = match run.id.require() {
         Ok(id) => id,
-        Err(e) => return super::unsaved_response(e),
+        Err(resp) => return resp,
     };
-    let mut extra = serde_json::Map::new();
-    extra.insert("run_id".into(), serde_json::json!(run_id));
-    super::emit_op_audit(&state.registry, &slug, &op, "rerun_setup", extra).await;
     // Detached: the run records the outcome.
-    crate::serve_core::spawn_on_main(async move {
+    serve_core::spawn_on_main(async move {
         let _ = provisioner.setup_in_run(run_id, &slug).await;
     });
     Redirect::to(&format!("/orgs/provision/{run_id}")).into_response()
 }
 
 /// The app's status lines for `slug`, or a line saying why there are none.
-pub(super) async fn status_lines(
-    state: &ConsoleState,
-    slug: &str,
-) -> Option<Vec<crate::tenancy::StatusLine>> {
+pub(super) async fn status_lines(state: &ConsoleState, slug: &str) -> Option<Vec<StatusLine>> {
     let p = state.provisioner.as_ref()?;
     match p.tenant_status(slug).await {
         Ok(lines) => lines,
-        Err(e) => Some(vec![crate::tenancy::StatusLine::new(
+        Err(e) => Some(vec![StatusLine::new(
             "status",
-            e.user_facing().unwrap_or_else(|| {
-                withheld(
-                    "operator_console::status",
-                    slug,
-                    "Could not read the status",
-                    &e,
-                )
-            }),
+            explained(
+                "operator_console::status",
+                slug,
+                "Could not read the status",
+                &e,
+            ),
         )]),
     }
 }
@@ -1335,6 +1311,7 @@ pub(super) async fn status_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sql::Auto;
 
     /// Stands in for a deployment's registry connection.
     const TEST_REGISTRY: &str = "postgres://app:pw@db.internal:5432/registry_db";
@@ -1348,13 +1325,13 @@ mod tests {
 
     fn ev(seq: i64, step: &str, status: &str, message: &str) -> store::ProvisioningEvent {
         store::ProvisioningEvent {
-            id: crate::sql::Auto::default(),
+            id: Auto::default(),
             run_id: 1,
             seq,
             step: step.into(),
             status: status.into(),
             message: message.into(),
-            at: crate::sql::Auto::default(),
+            at: Auto::default(),
         }
     }
 
@@ -1389,10 +1366,10 @@ mod tests {
         assert_eq!(
             parts,
             [
-                serde_json::json!({"text": "database ", "code": false}),
-                serde_json::json!({"text": "<b>", "code": true}),
-                serde_json::json!({"text": ", login ", "code": false}),
-                serde_json::json!({"text": "x", "code": true}),
+                json!({"text": "database ", "code": false}),
+                json!({"text": "<b>", "code": true}),
+                json!({"text": ", login ", "code": false}),
+                json!({"text": "x", "code": true}),
             ]
         );
         // Unbalanced: shown as written.

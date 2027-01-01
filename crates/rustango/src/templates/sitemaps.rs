@@ -219,28 +219,8 @@ pub fn render_sitemap_index(entries: &[SitemapIndexEntry]) -> String {
 
 // ------------------------------------------------------------------ helpers
 
-/// Emit `  <name>escaped-text</name>\n` with `indent` leading spaces.
-fn push_text_element(out: &mut String, name: &str, text: &str, indent: usize) {
-    for _ in 0..indent {
-        out.push(' ');
-    }
-    out.push('<');
-    out.push_str(name);
-    out.push('>');
-    escape_xml_text(out, text);
-    out.push_str("</");
-    out.push_str(name);
-    out.push_str(">\n");
-}
-
 // Keeps a URL with `&` or a quote in it well-formed.
-use crate::text::xml_escape_into as escape_xml_text;
-
-/// `YYYY-MM-DDTHH:MM:SSZ`, the full W3C datetime sitemaps.org asks
-/// for.
-fn format_iso8601(ts: DateTime<Utc>) -> String {
-    ts.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-}
+use crate::text::{format_iso8601, push_text_element};
 
 // ------------------------------------------------------------------ tests
 

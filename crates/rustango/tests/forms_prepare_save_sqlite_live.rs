@@ -15,7 +15,7 @@ use rustango::core::Model as _;
 use rustango::core::SqlValue;
 use rustango::forms::ModelForm;
 use rustango::sql::{Auto, Pool};
-use rustango::Model;
+use rustango::{sql, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "ps_post")]
@@ -46,7 +46,7 @@ fn sqlite_pool(pool: &Pool) -> &rustango::sql::SqlitePool {
 
 async fn fresh_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE "ps_post" (
             "id"        INTEGER PRIMARY KEY AUTOINCREMENT,
             "title"     TEXT NOT NULL,
@@ -121,7 +121,7 @@ async fn prepare_save_updates_existing_row_with_overridden_value() {
     let pool = fresh_pool().await;
 
     // Seed a row to update.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"INSERT INTO ps_post (id, title, author_id) VALUES (1, 'original', 7)"#,
         Vec::new(),
         &pool,
@@ -171,7 +171,7 @@ pub struct Stamped {
 
 async fn stamped_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE "ps_stamped" (
             "id"         INTEGER PRIMARY KEY AUTOINCREMENT,
             "title"      TEXT NOT NULL,
@@ -191,7 +191,7 @@ async fn stamped_pool() -> Pool {
 #[tokio::test]
 async fn model_form_update_restamps_auto_now() {
     let pool = stamped_pool().await;
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"INSERT INTO ps_stamped (id, title, status, updated_at)
            VALUES (1, 'old', 'draft', '2000-01-01T00:00:00Z')"#,
         Vec::new(),

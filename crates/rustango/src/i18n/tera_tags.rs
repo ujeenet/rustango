@@ -56,6 +56,8 @@
 //! no block that switches locale for its body. Translate such text in
 //! handler code and pass the result through the context.
 
+use crate::text::tera_adapter;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -81,12 +83,10 @@ pub fn register_with(
     let t_fn = Arc::clone(&resolve);
     tera.register_function(
         "translate",
-        crate::text::tera_adapter::adapt_function(
-            move |args: &HashMap<String, Value>| -> crate::text::tera_adapter::Result<Value> {
+        tera_adapter::adapt_function(
+            move |args: &HashMap<String, Value>| -> tera_adapter::Result<Value> {
                 let key = args.get("key").and_then(Value::as_str).ok_or_else(|| {
-                    crate::text::tera_adapter::Error::msg(
-                        "translate(): missing required `key` argument",
-                    )
+                    tera_adapter::Error::msg("translate(): missing required `key` argument")
                 })?;
                 Ok(Value::String(do_translate(&t_fn(), key, args)))
             },
@@ -96,12 +96,10 @@ pub fn register_with(
     let t_filter = Arc::clone(&resolve);
     tera.register_filter(
         "translate",
-        crate::text::tera_adapter::adapt_filter(
-            move |value: &Value,
-                  args: &HashMap<String, Value>|
-                  -> crate::text::tera_adapter::Result<Value> {
+        tera_adapter::adapt_filter(
+            move |value: &Value, args: &HashMap<String, Value>| -> tera_adapter::Result<Value> {
                 let key = value.as_str().ok_or_else(|| {
-                    crate::text::tera_adapter::Error::msg(
+                    tera_adapter::Error::msg(
                         "translate filter: input must be a string (the translation key)",
                     )
                 })?;
@@ -123,15 +121,13 @@ pub fn register_with(
     let t_plural = resolve;
     tera.register_function(
         "translate_plural",
-        crate::text::tera_adapter::adapt_function(
-            move |args: &HashMap<String, Value>| -> crate::text::tera_adapter::Result<Value> {
+        tera_adapter::adapt_function(
+            move |args: &HashMap<String, Value>| -> tera_adapter::Result<Value> {
                 let key = args.get("key").and_then(Value::as_str).ok_or_else(|| {
-                    crate::text::tera_adapter::Error::msg(
-                        "translate_plural(): missing required `key` argument",
-                    )
+                    tera_adapter::Error::msg("translate_plural(): missing required `key` argument")
                 })?;
                 let n = args.get("n").and_then(Value::as_i64).ok_or_else(|| {
-                    crate::text::tera_adapter::Error::msg(
+                    tera_adapter::Error::msg(
                         "translate_plural(): missing required integer `n` argument",
                     )
                 })?;
@@ -164,8 +160,8 @@ pub fn register_with(
     //   {% if is_rtl(locale=LANG) %}<link rel="stylesheet" href="rtl.css">{% endif %}
     tera.register_function(
         "get_text_direction",
-        crate::text::tera_adapter::adapt_function(
-            |args: &HashMap<String, Value>| -> crate::text::tera_adapter::Result<Value> {
+        tera_adapter::adapt_function(
+            |args: &HashMap<String, Value>| -> tera_adapter::Result<Value> {
                 let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
                 Ok(Value::String(super::text_direction(locale).to_owned()))
             },
@@ -173,8 +169,8 @@ pub fn register_with(
     );
     tera.register_function(
         "is_rtl",
-        crate::text::tera_adapter::adapt_function(
-            |args: &HashMap<String, Value>| -> crate::text::tera_adapter::Result<Value> {
+        tera_adapter::adapt_function(
+            |args: &HashMap<String, Value>| -> tera_adapter::Result<Value> {
                 let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
                 Ok(Value::Bool(super::is_rtl_language(locale)))
             },
@@ -192,8 +188,8 @@ pub fn register_with(
     //   </option>
     tera.register_function(
         "language_display_name",
-        crate::text::tera_adapter::adapt_function(
-            |args: &HashMap<String, Value>| -> crate::text::tera_adapter::Result<Value> {
+        tera_adapter::adapt_function(
+            |args: &HashMap<String, Value>| -> tera_adapter::Result<Value> {
                 let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
                 Ok(Value::String(
                     super::language_display_name(locale).to_owned(),
@@ -203,8 +199,8 @@ pub fn register_with(
     );
     tera.register_function(
         "language_native_name",
-        crate::text::tera_adapter::adapt_function(
-            |args: &HashMap<String, Value>| -> crate::text::tera_adapter::Result<Value> {
+        tera_adapter::adapt_function(
+            |args: &HashMap<String, Value>| -> tera_adapter::Result<Value> {
                 let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
                 Ok(Value::String(
                     super::language_native_name(locale).to_owned(),
@@ -290,8 +286,7 @@ fn do_translate(translator: &Translator, key: &str, args: &HashMap<String, Value
 fn collect_interp<'a>(
     args: &'a HashMap<String, Value>,
     exclude: &[&str],
-) -> Vec<(&'a str, std::borrow::Cow<'a, str>)> {
-    use std::borrow::Cow;
+) -> Vec<(&'a str, Cow<'a, str>)> {
     args.iter()
         .filter(|(k, _)| !exclude.contains(&k.as_str()))
         .filter_map(|(k, v)| {
@@ -309,6 +304,7 @@ fn collect_interp<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::error;
     use tera::Context;
 
     fn make_translator() -> Arc<Translator> {
@@ -538,7 +534,7 @@ mod tests {
         // Tera wraps the function error in a "Failed to render" outer.
         // Walk the source chain to find our message about `key`.
         let mut chain: Vec<String> = vec![format!("{err}")];
-        let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&err);
+        let mut src: Option<&(dyn error::Error + 'static)> = error::Error::source(&err);
         while let Some(e) = src {
             chain.push(format!("{e}"));
             src = e.source();

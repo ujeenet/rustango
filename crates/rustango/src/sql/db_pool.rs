@@ -25,11 +25,13 @@
 //! # }
 //! ```
 
-use std::fmt;
+#[cfg(feature = "sqlite")]
+use std::any::Any;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
+use std::{fmt, mem};
 
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
@@ -281,9 +283,7 @@ impl<DB: Database> DbPoolOptions<DB> {
 /// gone once its last connection closes.
 fn in_memory<O: 'static>(options: &O) -> bool {
     #[cfg(feature = "sqlite")]
-    if let Some(o) =
-        (options as &dyn std::any::Any).downcast_ref::<sqlx::sqlite::SqliteConnectOptions>()
-    {
+    if let Some(o) = (options as &dyn Any).downcast_ref::<sqlx::sqlite::SqliteConnectOptions>() {
         // sqlx has no getter, and `to_url_lossy` panics on in-memory options.
         return format!("{o:?}").contains("in_memory: true");
     }
@@ -294,8 +294,7 @@ fn in_memory<O: 'static>(options: &O) -> bool {
 /// `true` for SQLite options naming a file, which can have a WAL.
 #[cfg(feature = "sqlite")]
 fn sqlite_file<O: 'static>(options: &O) -> bool {
-    (options as &dyn std::any::Any).is::<sqlx::sqlite::SqliteConnectOptions>()
-        && !in_memory(options)
+    (options as &dyn Any).is::<sqlx::sqlite::SqliteConnectOptions>() && !in_memory(options)
 }
 
 /// A file-backed SQLite pool's WAL checkpointer, started on first use.
@@ -316,7 +315,7 @@ impl<DB: Database> PoolLife for Shared<DB> {
 
     fn sqlite_options(&self) -> Option<sqlx::sqlite::SqliteConnectOptions> {
         let options = self.connect_options();
-        (&*options as &dyn std::any::Any)
+        (&*options as &dyn Any)
             .downcast_ref::<sqlx::sqlite::SqliteConnectOptions>()
             .cloned()
     }
@@ -409,6 +408,12 @@ impl<DB: Database> Slice<DB> {
     }
 }
 
+/// The least connections a pool needs to be cut into slices: two for each
+/// core and for the main runtime.
+pub(crate) const fn smallest_split_pool(cores: usize) -> usize {
+    2 * (cores + 1)
+}
+
 /// The slices of the serve cores. They start without slots and take them
 /// from the main slice as they need them, so no slot is ever made or lost.
 struct Cores<DB: Database> {
@@ -426,7 +431,7 @@ struct Cores<DB: Database> {
 const MAIN: usize = 0;
 
 struct Shared<DB: Database> {
-    connect_options: std::sync::RwLock<Arc<ConnOptions<DB>>>,
+    connect_options: RwLock<Arc<ConnOptions<DB>>>,
     options: DbPoolOptions<DB>,
     main: Slice<DB>,
     /// Set by the first checkout on a serve core, if the pool is large enough.
@@ -541,7 +546,7 @@ impl<DB: Database> DbPool<DB> {
         let keep_one_open = in_memory(&connect_options);
         // Before the first connect, so every SQLite connection from here on is covered.
         #[cfg(feature = "sqlite")]
-        if (&connect_options as &dyn std::any::Any).is::<sqlx::sqlite::SqliteConnectOptions>() {
+        if (&connect_options as &dyn Any).is::<sqlx::sqlite::SqliteConnectOptions>() {
             crate::sql::sqlite_dqs::forbid_on_new_connections();
         }
         #[cfg(feature = "sqlite")]
@@ -564,7 +569,7 @@ impl<DB: Database> DbPool<DB> {
             });
         Self {
             shared: Arc::new(Shared {
-                connect_options: std::sync::RwLock::new(Arc::new(connect_options)),
+                connect_options: RwLock::new(Arc::new(connect_options)),
                 options,
                 main: Slice::new(max, max),
                 cores: OnceLock::new(),
@@ -634,6 +639,15 @@ impl<DB: Database> DbPool<DB> {
         self.shared.options.after_connect.clone()
     }
 
+    /// This pool's size and [`smallest_split_pool`] when it is below that;
+    /// `None` for an in-memory SQLite database, which no size splits.
+    #[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
+    pub(crate) fn too_small_for(&self, cores: usize) -> Option<(usize, usize)> {
+        let max = self.shared.options.max_connections as usize;
+        let split = self.shared.keep_one_open || self.shared.sliceable(cores);
+        (!split).then(|| (max, smallest_split_pool(cores)))
+    }
+
     /// The pool's sizing and timing.
     #[must_use]
     pub fn options(&self) -> &DbPoolOptions<DB> {
@@ -678,8 +692,6 @@ impl<DB: Database> DbPool<DB> {
     pub async fn acquire(&self) -> Result<DbConn<DB>, Error> {
         let shared = &self.shared;
         shared.start_reaper();
-        #[cfg(feature = "sqlite")]
-        shared.start_checkpointer();
         let deadline = tokio::time::Instant::now() + shared.options.acquire_timeout;
         // From here `conn` holds the permit and gives it back on drop.
         let mut conn = match shared.here() {
@@ -715,6 +727,9 @@ impl<DB: Database> DbPool<DB> {
                     _counted: counted,
                 });
                 conn.state = State::Clean;
+                // Only now: the first connection must switch the file to WAL alone.
+                #[cfg(feature = "sqlite")]
+                shared.start_checkpointer();
                 return Ok(conn);
             };
             if shared.expired(&idle) {
@@ -740,6 +755,8 @@ impl<DB: Database> DbPool<DB> {
                 }
             }
             conn.state = State::Clean;
+            #[cfg(feature = "sqlite")]
+            shared.start_checkpointer();
             return Ok(conn);
         }
     }
@@ -822,7 +839,7 @@ impl<DB: Database> DbPool<DB> {
             changed.as_mut().enable();
             // A release racing the flag may still have pushed one.
             for slice in shared.slices() {
-                let idle = std::mem::take(&mut *slice.lock_idle());
+                let idle = mem::take(&mut *slice.lock_idle());
                 for i in idle {
                     i.live.close().await;
                 }
@@ -890,10 +907,12 @@ impl<DB: Database> Shared<DB> {
         self.cores.get().is_some()
     }
 
-    /// Two connections per core and for the main runtime. An in-memory
-    /// SQLite database stays on one slice: its connections are the database.
+    /// An in-memory SQLite database stays on one slice: its connections are
+    /// the database.
     fn sliceable(&self, cores: usize) -> bool {
-        cores > 0 && !self.keep_one_open && self.options.max_connections as usize / (cores + 1) >= 2
+        cores > 0
+            && !self.keep_one_open
+            && self.options.max_connections as usize >= smallest_split_pool(cores)
     }
 
     fn cut(&self, count: usize) -> Cores<DB> {
@@ -1354,7 +1373,7 @@ impl<DB: Database> DbConn<DB> {
 
     /// Mark in flight; the returned state is restored by [`Self::settle`].
     fn start(&mut self) -> State {
-        std::mem::replace(&mut self.state, State::Busy)
+        mem::replace(&mut self.state, State::Busy)
     }
 
     /// The operation ended: a database error leaves the protocol in step,
@@ -1991,8 +2010,11 @@ mod cores_tests;
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
+    use crate::sql::{SqlitePool, SqlitePoolOptions};
+    use std::fs;
+    use std::path::Path;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use sqlx::sqlite::SqliteConnectOptions;
 
@@ -2025,9 +2047,9 @@ mod tests {
     }
 
     /// A WAL file pool with no reaper, so the checkpointer is its only task.
-    async fn file_pool(dir: &std::path::Path, plan: CheckpointPlan) -> crate::sql::SqlitePool {
+    async fn file_pool(dir: &Path, plan: CheckpointPlan) -> SqlitePool {
         let url = format!("sqlite://{}", dir.join("w.db").display());
-        let pool = crate::sql::SqlitePoolOptions::new()
+        let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .idle_timeout(None)
             .max_lifetime(None)
@@ -2042,7 +2064,7 @@ mod tests {
         pool
     }
 
-    fn stats(pool: &crate::sql::SqlitePool) -> &super::CheckpointStats {
+    fn stats(pool: &SqlitePool) -> &super::CheckpointStats {
         &pool
             .shared
             .wal
@@ -2051,7 +2073,7 @@ mod tests {
             .stats
     }
 
-    async fn write(pool: &crate::sql::SqlitePool, rows: usize) {
+    async fn write(pool: &SqlitePool, rows: usize) {
         for _ in 0..rows {
             sqlx::query("INSERT INTO t (v) VALUES (?)")
                 .bind("x".repeat(2000))
@@ -2062,7 +2084,7 @@ mod tests {
     }
 
     /// A reader holding its snapshot, so SQLite cannot reset the WAL.
-    async fn hold_snapshot(dir: &std::path::Path) -> sqlx::SqliteConnection {
+    async fn hold_snapshot(dir: &Path) -> sqlx::SqliteConnection {
         let mut c = SqliteConnectOptions::new()
             .filename(dir.join("w.db"))
             .connect()
@@ -2076,8 +2098,8 @@ mod tests {
         c
     }
 
-    fn wal_len(dir: &std::path::Path) -> u64 {
-        std::fs::metadata(dir.join("w.db-wal")).map_or(0, |m| m.len())
+    fn wal_len(dir: &Path) -> u64 {
+        fs::metadata(dir.join("w.db-wal")).map_or(0, |m| m.len())
     }
 
     /// Below the truncate threshold a tick is PASSIVE: it takes no write lock,
@@ -2088,9 +2110,9 @@ mod tests {
         let pool = file_pool(dir.path(), plan(20, 0, u64::MAX, 1000)).await;
         let reader = hold_snapshot(dir.path()).await;
         let (mut total, mut slow) = (0u32, 0u32);
-        let end = std::time::Instant::now() + Duration::from_millis(1500);
-        while std::time::Instant::now() < end {
-            let t = std::time::Instant::now();
+        let end = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < end {
+            let t = Instant::now();
             write(&pool, 1).await;
             total += 1;
             if t.elapsed() > Duration::from_millis(90) {
@@ -2147,6 +2169,28 @@ mod tests {
         pool.close().await;
     }
 
+    /// The first connection switches the file to WAL alone: a checkpoint
+    /// connection beside it makes that fail with "database is locked".
+    #[tokio::test]
+    async fn the_checkpointer_waits_for_the_first_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("later");
+        let url = format!("sqlite://{}", sub.join("w.db").display());
+        let pool = SqlitePoolOptions::new()
+            .checkpoint_plan(plan(20, 0, u64::MAX, 1000))
+            .connect_lazy_with(crate::sql::pool::sqlite_connect_options(&url).unwrap());
+        let started = || {
+            let wal = pool.shared.wal.as_ref().unwrap();
+            wal.started.load(Ordering::Relaxed)
+        };
+        assert!(pool.acquire().await.is_err(), "connected without a folder");
+        assert!(!started(), "started before any connection was open");
+        fs::create_dir(&sub).unwrap();
+        drop(pool.acquire().await.unwrap());
+        assert!(started(), "never started");
+        pool.close().await;
+    }
+
     /// `close` waits for the checkpointer, which closes its connection.
     #[tokio::test(flavor = "current_thread")]
     async fn close_waits_for_the_checkpointer() {
@@ -2199,7 +2243,7 @@ mod tests {
             // Windows refuses to delete a file a closing connection still holds.
             for _ in 0..100 {
                 for f in ["w.db", "w.db-wal", "w.db-shm"] {
-                    let _ = std::fs::remove_file(dir.path().join(f));
+                    let _ = fs::remove_file(dir.path().join(f));
                 }
                 if !dir.path().join("w.db").exists() {
                     break;
@@ -2249,7 +2293,7 @@ mod tests {
         let opts = SqliteConnectOptions::new()
             .filename(dir.path().join("w.db"))
             .create_if_missing(true);
-        let pool = crate::sql::SqlitePoolOptions::new()
+        let pool = SqlitePoolOptions::new()
             .idle_timeout(None)
             .max_lifetime(None)
             .checkpoint_plan(plan(20, 0, u64::MAX, 1000))

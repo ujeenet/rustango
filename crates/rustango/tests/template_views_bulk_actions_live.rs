@@ -15,13 +15,15 @@
 //!
 //! Run: `DATABASE_URL=... cargo test --test template_views_bulk_actions_live`
 
+use axum::Router;
+use rustango::core::SqlValue;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::Model as _;
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::{sqlx, Auto, PgPool, Pool};
 use rustango::templates::views::{BulkActionFn, ListView};
 use rustango::Model;
 use tera::Tera;
@@ -51,12 +53,12 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
+    Some(PgPool::connect(&url).await.unwrap())
 }
 
-async fn fresh_table(pool: &rustango::sql::PgPool) {
+async fn fresh_table(pool: &PgPool) {
     sqlx::query("DROP TABLE IF EXISTS tv_bulk_widget CASCADE")
         .execute(pool)
         .await
@@ -86,7 +88,7 @@ fn tera() -> Arc<Tera> {
     Arc::new(t)
 }
 
-async fn seed_three(pool: &rustango::sql::PgPool) -> Vec<i64> {
+async fn seed_three(pool: &PgPool) -> Vec<i64> {
     let mut ids = Vec::new();
     for label in ["alpha", "beta", "gamma"] {
         let id: i64 =
@@ -100,7 +102,7 @@ async fn seed_three(pool: &rustango::sql::PgPool) -> Vec<i64> {
     ids
 }
 
-fn build_app(pool: rustango::sql::PgPool) -> axum::Router {
+fn build_app(pool: PgPool) -> Router {
     let publish_handler: BulkActionFn = Arc::new(|pool, pks| {
         let pool = pool.clone();
         let pks = pks.to_vec();
@@ -118,7 +120,7 @@ fn build_app(pool: rustango::sql::PgPool) -> axum::Router {
             let ids: Vec<i64> = pks
                 .iter()
                 .filter_map(|v| match v {
-                    rustango::core::SqlValue::I64(n) => Some(*n),
+                    SqlValue::I64(n) => Some(*n),
                     _ => None,
                 })
                 .collect();
@@ -137,7 +139,7 @@ fn build_app(pool: rustango::sql::PgPool) -> axum::Router {
         .bulk_actions(true)
         .action("publish_selected", "Publish selected", publish_handler);
 
-    lv.router("/widgets", tera(), rustango::sql::Pool::Postgres(pool))
+    lv.router("/widgets", tera(), Pool::Postgres(pool))
 }
 
 const CSRF: &str = "bulk-actions-csrf-token-bulk-actions-csrf-t";
@@ -199,7 +201,7 @@ async fn a_nested_bulk_action_redirects_under_the_prefix() {
     let Some(pool) = pool().await else { return };
     fresh_table(&pool).await;
     let ids = seed_three(&pool).await;
-    let app = axum::Router::new().nest("/app", build_app(pool.clone()));
+    let app = Router::new().nest("/app", build_app(pool.clone()));
     let body = format!("action=delete_selected&_selected_action={}", ids[0]);
     let resp = app.oneshot(post_form("/app/widgets", &body)).await.unwrap();
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
@@ -296,11 +298,7 @@ async fn confirmation_renders_first_then_deletes_on_confirmed() {
         .allow_anonymous()
         .bulk_actions(true)
         .with_delete_confirmation(true);
-    let app = lv.router(
-        "/widgets",
-        tera,
-        rustango::sql::Pool::Postgres(pool.clone()),
-    );
+    let app = lv.router("/widgets", tera, Pool::Postgres(pool.clone()));
 
     // First POST — no `confirmed` field. Should render confirm
     // page (200), NOT redirect.
@@ -376,7 +374,7 @@ async fn confirmation_does_not_gate_custom_actions() {
             let ids: Vec<i64> = pks
                 .iter()
                 .filter_map(|v| match v {
-                    rustango::core::SqlValue::I64(n) => Some(*n),
+                    SqlValue::I64(n) => Some(*n),
                     _ => None,
                 })
                 .collect();
@@ -394,11 +392,7 @@ async fn confirmation_does_not_gate_custom_actions() {
         .bulk_actions(true)
         .with_delete_confirmation(true) // ON, but only gates delete_selected
         .action("publish_selected", "Publish", publish);
-    let app = lv.router(
-        "/widgets",
-        tera(),
-        rustango::sql::Pool::Postgres(pool.clone()),
-    );
+    let app = lv.router("/widgets", tera(), Pool::Postgres(pool.clone()));
 
     // POST with publish_selected — runs immediately, no confirm.
     let body = format!("action=publish_selected&_selected_action={}", ids[0]);
@@ -470,7 +464,7 @@ async fn list_get_stamps_csrf_token_into_context() {
     let lv = ListView::for_model(Widget::SCHEMA)
         .allow_anonymous()
         .bulk_actions(true);
-    let app = lv.router("/widgets", Arc::new(t), rustango::sql::Pool::Postgres(pool));
+    let app = lv.router("/widgets", Arc::new(t), Pool::Postgres(pool));
 
     // First GET: no cookie sent → handler mints + sets a fresh
     // token + Set-Cookie. Body and cookie value must agree.
@@ -487,7 +481,7 @@ async fn list_get_stamps_csrf_token_into_context() {
     assert_eq!(resp.status(), StatusCode::OK);
     let set_cookie = resp
         .headers()
-        .get(axum::http::header::SET_COOKIE)
+        .get(header::SET_COOKIE)
         .map(|v| v.to_str().unwrap().to_owned());
     let body = body_string(resp).await;
 
@@ -520,7 +514,7 @@ async fn list_get_stamps_csrf_token_into_context() {
         .oneshot(
             Request::builder()
                 .uri("/widgets")
-                .header(axum::http::header::COOKIE, format!("rustango_csrf={token}"))
+                .header(header::COOKIE, format!("rustango_csrf={token}"))
                 .body(Body::empty())
                 .unwrap(),
         )

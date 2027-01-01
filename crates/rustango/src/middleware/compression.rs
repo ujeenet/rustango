@@ -36,21 +36,25 @@
 //! - Bodies over `max_body_bytes`, since we buffer the whole body.
 //! - Bodies with no known size (streams), and `206 Partial Content`.
 
+use crate::http::vary;
+use std::cell::RefCell;
+use std::future::Future;
+use std::io;
 use std::io::Write;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::task::{ready, Context, Poll};
 
-use axum::body::{Body, HttpBody as _};
+use axum::body::{Body, Bytes, HttpBody as _};
 use axum::http::header::{
-    ACCEPT_ENCODING, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE,
-    ETAG,
+    ACCEPT_ENCODING, ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, ETAG,
 };
 use axum::http::{HeaderValue, Request, Response, StatusCode};
-use axum::middleware::Next;
 use axum::Router;
 use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::{Compress, Compression, Crc, FlushCompress, Status};
 
 use crate::http::body::collect_capped;
+use crate::http::content_negotiation::media_type;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -107,6 +111,13 @@ impl CompressionLayer {
         Self::default()
     }
 
+    /// `[server] compression_level`, or `None` when it is not set.
+    #[cfg(feature = "config")]
+    #[must_use]
+    pub fn from_settings(s: &crate::config::ServerSettings) -> Option<Self> {
+        s.compression_level.map(|n| Self::new().level(n))
+    }
+
     #[must_use]
     pub fn min_size_bytes(mut self, n: usize) -> Self {
         self.min_size_bytes = n;
@@ -140,55 +151,136 @@ pub trait CompressionRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> CompressionRouterExt for Router<S> {
     fn compression(self, layer: CompressionLayer) -> Self {
-        let cfg = Arc::new(layer);
-        self.layer(axum::middleware::from_fn(
-            move |req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                async move { handle(cfg, req, next).await }
-            },
-        ))
+        self.layer(Compressor::of(&layer))
     }
 }
 
-async fn handle(cfg: Arc<CompressionLayer>, req: Request<Body>, next: Next) -> Response<Body> {
-    // Pick the best encoding before consuming the request.
-    let chosen = req
-        .headers()
-        .get(ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|h| pick_encoding(h, &cfg.encodings));
+/// [`CompressionLayer`] as a plain copy: axum clones a layer's service per
+/// request, and a shared counter there slows every core.
+#[derive(Clone, Copy)]
+pub(crate) struct Compressor {
+    min_size_bytes: usize,
+    max_body_bytes: usize,
+    level: u32,
+    /// In preference order, each at most once.
+    encodings: [Option<Encoding>; 2],
+}
 
-    let response = next.run(req).await;
-
-    let Some(encoding) = chosen else {
-        return ensure_vary(response);
-    };
-    // A 206's `Content-Range` counts the raw bytes.
-    if !response.status().is_success() || response.status() == StatusCode::PARTIAL_CONTENT {
-        return ensure_vary(response);
-    }
-    if response.headers().get(CONTENT_ENCODING).is_some() {
-        return ensure_vary(response);
-    }
-    if cache_control_no_transform(&response) {
-        return ensure_vary(response);
-    }
-    if let Some(ct) = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-    {
-        if is_uncompressible(ct) {
-            return ensure_vary(response);
+impl Compressor {
+    pub(crate) fn of(layer: &CompressionLayer) -> Self {
+        let first = layer.encodings.first().copied();
+        let second = layer.encodings.iter().copied().find(|e| Some(*e) != first);
+        Self {
+            min_size_bytes: layer.min_size_bytes,
+            max_body_bytes: layer.max_body_bytes,
+            level: layer.level,
+            encodings: [first, second],
         }
     }
 
-    // A stream (no exact size) passes through live; buffering it would stall it.
-    let size = response.body().size_hint().exact();
-    if size.is_none_or(|n| n > cfg.max_body_bytes as u64) {
-        return ensure_vary(response);
+    /// Whether to compress `response`, from its head and size alone.
+    fn wants(&self, response: &Response<Body>) -> bool {
+        // A stream (no exact size) passes through live; buffering it would stall it.
+        let Some(size) = response.body().size_hint().exact() else {
+            return false;
+        };
+        let headers = response.headers();
+        size >= self.min_size_bytes as u64
+            && size <= self.max_body_bytes as u64
+            && response.status().is_success()
+            // A 206's `Content-Range` counts the raw bytes.
+            && response.status() != StatusCode::PARTIAL_CONTENT
+            && !headers.contains_key(CONTENT_ENCODING)
+            && !vary::has_directive(response.headers(), "no-transform")
+            && !headers
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(is_uncompressible)
+    }
+}
+
+impl<S> tower::Layer<S> for Compressor {
+    type Service = CompressService<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        CompressService {
+            inner,
+            settings: *self,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct CompressService<S> {
+    inner: S,
+    settings: Compressor,
+}
+
+impl<S> tower::Service<Request<Body>> for CompressService<S>
+where
+    S: tower::Service<Request<Body>, Response = Response<Body>>,
+{
+    type Response = Response<Body>;
+    type Error = S::Error;
+    type Future = CompressFuture<S::Future>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
+        self.inner.poll_ready(cx)
     }
 
+    fn call(&mut self, req: Request<Body>) -> Self::Future {
+        let encoding = req
+            .headers()
+            .get(ACCEPT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|h| pick_encoding(h, self.settings.encodings.iter().copied().flatten()));
+        CompressFuture::Handler {
+            fut: self.inner.call(req),
+            encoding,
+            settings: self.settings,
+        }
+    }
+}
+
+pin_project_lite::pin_project! {
+    /// Boxes only a response it compresses.
+    #[project = CompressProj]
+    pub(crate) enum CompressFuture<F> {
+        Handler { #[pin] fut: F, encoding: Option<Encoding>, settings: Compressor },
+        Packing { work: Pin<Box<dyn Future<Output = Response<Body>> + Send>> },
+    }
+}
+
+impl<F, E> Future for CompressFuture<F>
+where
+    F: Future<Output = Result<Response<Body>, E>>,
+{
+    type Output = Result<Response<Body>, E>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        loop {
+            let work = match self.as_mut().project() {
+                CompressProj::Handler {
+                    fut,
+                    encoding,
+                    settings,
+                } => {
+                    let response = ready!(fut.poll(cx))?;
+                    match *encoding {
+                        Some(encoding) if settings.wants(&response) => {
+                            Box::pin(pack(*settings, encoding, response))
+                        }
+                        _ => return Poll::Ready(Ok(ensure_vary(response))),
+                    }
+                }
+                CompressProj::Packing { work } => return work.as_mut().poll(cx).map(Ok),
+            };
+            self.set(Self::Packing { work });
+        }
+    }
+}
+
+/// Compress a response that [`Compressor::wants`] accepted.
+async fn pack(cfg: Compressor, encoding: Encoding, response: Response<Body>) -> Response<Body> {
     let (mut parts, body) = response.into_parts();
     let bytes = match collect_capped(body, cfg.max_body_bytes).await {
         Ok(Ok(b)) => b,
@@ -201,11 +293,6 @@ async fn handle(cfg: Arc<CompressionLayer>, req: Request<Body>, next: Next) -> R
             return ensure_vary(resp);
         }
     };
-    if bytes.len() < cfg.min_size_bytes {
-        let mut resp = Response::from_parts(parts, Body::from(bytes));
-        ensure_vary_in_place(resp.headers_mut());
-        return resp;
-    }
 
     let compressed = match encode_off_runtime(encoding, bytes.clone(), cfg.level).await {
         Ok(c) => c,
@@ -252,7 +339,7 @@ async fn handle(cfg: Arc<CompressionLayer>, req: Request<Body>, next: Next) -> R
 /// let restored = decompress_string(&compressed).unwrap();
 /// assert_eq!(restored, original);
 /// ```
-pub fn compress_string(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+pub fn compress_string(bytes: &[u8]) -> io::Result<Vec<u8>> {
     encode(Encoding::Gzip, bytes, 6)
 }
 
@@ -278,7 +365,7 @@ pub fn compress_string(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
 ///
 /// # Errors
 /// As [`compress_string`].
-pub fn compress_string_with_level(bytes: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
+pub fn compress_string_with_level(bytes: &[u8], level: u32) -> io::Result<Vec<u8>> {
     encode(Encoding::Gzip, bytes, level.min(9))
 }
 
@@ -287,7 +374,7 @@ pub fn compress_string_with_level(bytes: &[u8], level: u32) -> std::io::Result<V
 /// # Errors
 /// Returns `std::io::Error` for malformed gzip input: a truncated
 /// stream, bad magic bytes, or a checksum mismatch.
-pub fn decompress_string(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+pub fn decompress_string(bytes: &[u8]) -> io::Result<Vec<u8>> {
     use flate2::read::GzDecoder;
     use std::io::Read as _;
     let mut decoder = GzDecoder::new(bytes);
@@ -299,11 +386,7 @@ pub fn decompress_string(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
 /// Bodies from this size compress on the blocking pool, not the async worker.
 const BLOCKING_THRESHOLD: usize = 64 * 1024;
 
-async fn encode_off_runtime(
-    enc: Encoding,
-    bytes: axum::body::Bytes,
-    level: u32,
-) -> std::io::Result<Vec<u8>> {
+async fn encode_off_runtime(enc: Encoding, bytes: Bytes, level: u32) -> io::Result<Vec<u8>> {
     if matches!(enc, Encoding::Gzip) && bytes.len() < BLOCKING_THRESHOLD {
         return gzip_reused(&bytes, level);
     }
@@ -311,25 +394,25 @@ async fn encode_off_runtime(
 }
 
 /// Run `f` on `bytes`, on the blocking pool from [`BLOCKING_THRESHOLD`] up.
-async fn off_runtime<F>(bytes: axum::body::Bytes, f: F) -> std::io::Result<Vec<u8>>
+async fn off_runtime<F>(bytes: Bytes, f: F) -> io::Result<Vec<u8>>
 where
-    F: FnOnce(&[u8]) -> std::io::Result<Vec<u8>> + Send + 'static,
+    F: FnOnce(&[u8]) -> io::Result<Vec<u8>> + Send + 'static,
 {
     if bytes.len() < BLOCKING_THRESHOLD {
         return f(&bytes);
     }
     tokio::task::spawn_blocking(move || f(&bytes))
         .await
-        .map_err(std::io::Error::other)?
+        .map_err(io::Error::other)?
 }
 
 /// [`encode`] to gzip with this thread's compressor. Its state is about
 /// 300 KB, so making a new one costs more than compressing a small body. Not
 /// for the blocking pool, whose many threads would each keep one.
-fn gzip_reused(bytes: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
+fn gzip_reused(bytes: &[u8], level: u32) -> io::Result<Vec<u8>> {
     thread_local! {
-        static LAST: std::cell::RefCell<Option<(u32, Compress)>> =
-            const { std::cell::RefCell::new(None) };
+        static LAST: RefCell<Option<(u32, Compress)>> =
+            const { RefCell::new(None) };
     }
     /// Deflate, no optional fields, no time, unknown system.
     const HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
@@ -367,7 +450,7 @@ fn gzip_reused(bytes: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
     })
 }
 
-fn encode(enc: Encoding, bytes: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
+fn encode(enc: Encoding, bytes: &[u8], level: u32) -> io::Result<Vec<u8>> {
     let level = Compression::new(level);
     match enc {
         Encoding::Gzip => {
@@ -384,63 +467,32 @@ fn encode(enc: Encoding, bytes: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
     }
 }
 
-fn pick_encoding(accept_encoding: &str, supported: &[Encoding]) -> Option<Encoding> {
+fn pick_encoding(
+    accept_encoding: &str,
+    supported: impl IntoIterator<Item = Encoding>,
+) -> Option<Encoding> {
     // Pick the first encoding we support whose q > 0. This is not full
     // RFC 7231 q sorting: our own preference order wins.
-    let mut acceptable = Vec::new();
-    let mut refused = Vec::new();
-    for raw in accept_encoding.split(',') {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            continue;
-        }
-        let (token, q) = raw.split_once(';').map_or((raw, 1.0), |(t, params)| {
-            let q = params
-                .split(';')
-                .find_map(|p| {
-                    let p = p.trim();
-                    p.strip_prefix("q=").and_then(|v| v.parse::<f32>().ok())
-                })
-                .unwrap_or(1.0);
-            (t.trim(), q)
-        });
-        if q > 0.0 {
-            acceptable.push(token.to_ascii_lowercase());
-        } else {
-            refused.push(token.to_ascii_lowercase());
-        }
-    }
-    // `*` covers only the encodings not named with `q=0`.
-    if acceptable.iter().any(|t| t == "*") {
-        return supported
-            .iter()
-            .copied()
-            .find(|e| !refused.iter().any(|t| t == e.header_value()));
-    }
-    supported
-        .iter()
-        .copied()
-        .find(|e| acceptable.iter().any(|t| t == e.header_value()))
-}
-
-fn cache_control_no_transform(resp: &Response<Body>) -> bool {
-    resp.headers()
-        .get(CACHE_CONTROL)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| {
-            s.split(',')
-                .any(|d| d.trim().eq_ignore_ascii_case("no-transform"))
+    let named = |name: &str, accepted: bool| {
+        accept_encoding.split(',').any(|raw| {
+            let (token, params) = raw.split_once(';').unwrap_or((raw, ""));
+            let q = crate::http::qvalue::q_thousandths(params.split(';'));
+            (q > 0) == accepted && token.trim().eq_ignore_ascii_case(name)
         })
-        .unwrap_or(false)
+    };
+    let any = named("*", true);
+    supported.into_iter().find(|e| {
+        if any {
+            // `*` covers only the encodings not named with `q=0`.
+            !named(e.header_value(), false)
+        } else {
+            named(e.header_value(), true)
+        }
+    })
 }
 
 fn is_uncompressible(content_type: &str) -> bool {
-    let main = content_type
-        .split(';')
-        .next()
-        .map(str::trim)
-        .unwrap_or(content_type)
-        .to_ascii_lowercase();
+    let main = media_type(content_type);
 
     // SSE: the compressor buffers, which breaks streaming.
     if main == "text/event-stream" {
@@ -480,14 +532,15 @@ fn ensure_vary(mut response: Response<Body>) -> Response<Body> {
 fn ensure_vary_in_place(headers: &mut axum::http::HeaderMap) {
     // Vary on Accept-Encoding so caches keep compressed and
     // uncompressed responses apart.
-    crate::http::vary::add_vary(headers, "Accept-Encoding");
+    vary::add_vary(headers, "Accept-Encoding");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::body::Prefixed;
     use axum::body::to_bytes;
-    use axum::http::header::VARY;
+    use axum::http::header::{CACHE_CONTROL, VARY};
     use axum::response::IntoResponse;
     use axum::routing::get;
     use flate2::read::{GzDecoder, ZlibDecoder};
@@ -531,7 +584,7 @@ mod tests {
     }
 
     async fn req(app: Router, accept: Option<&str>, path: &str) -> Response<Body> {
-        let mut b = axum::http::Request::builder().uri(path);
+        let mut b = Request::builder().uri(path);
         if let Some(a) = accept {
             b = b.header(ACCEPT_ENCODING, a);
         }
@@ -570,6 +623,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_layers_order_and_exact_minimum_size_count() {
+        let app = |encodings: Vec<Encoding>, min: usize| {
+            Router::new()
+                .route("/", get(|| async { "x".repeat(100) }))
+                .compression(
+                    CompressionLayer::new()
+                        .encodings(encodings)
+                        .min_size_bytes(min),
+                )
+        };
+        let (gz, de) = (Encoding::Gzip, Encoding::Deflate);
+        for (encodings, min, want) in [
+            (vec![de, gz], 100, Some("deflate")),
+            (vec![gz, gz, de], 100, Some("gzip")),
+            (vec![de], 100, Some("deflate")),
+            (vec![], 100, None),
+            (vec![gz], 101, None),
+        ] {
+            let resp = req(app(encodings, min), Some("gzip, deflate"), "/").await;
+            let got = resp.headers().get(CONTENT_ENCODING);
+            assert_eq!(got.map(|v| v.to_str().unwrap()), want);
+        }
+        // A repeated encoding still leaves room for the second one.
+        let resp = req(app(vec![gz, gz, de], 1), Some("deflate"), "/").await;
+        assert_eq!(resp.headers()[CONTENT_ENCODING], "deflate");
+    }
+
+    #[tokio::test]
     async fn star_accept_picks_first_supported() {
         let resp = req(big_json_app(), Some("*"), "/big").await;
         assert_eq!(resp.headers().get(CONTENT_ENCODING).unwrap(), "gzip");
@@ -602,6 +683,22 @@ mod tests {
     #[tokio::test]
     async fn skips_already_compressed_content_type() {
         let resp = req(binary_app(), Some("gzip"), "/img").await;
+        assert!(resp.headers().get(CONTENT_ENCODING).is_none());
+    }
+
+    /// The opt-out counts on a second `Cache-Control` line too.
+    #[tokio::test]
+    async fn no_transform_on_a_second_line_is_honoured() {
+        let app = Router::new()
+            .route(
+                "/x",
+                get(|| async {
+                    let lines = [(CACHE_CONTROL, "private"), (CACHE_CONTROL, "no-transform")];
+                    (axum::response::AppendHeaders(lines), "x".repeat(2048))
+                }),
+            )
+            .compression(CompressionLayer::default());
+        let resp = req(app, Some("gzip"), "/x").await;
         assert!(resp.headers().get(CONTENT_ENCODING).is_none());
     }
 
@@ -726,28 +823,29 @@ mod tests {
 
     #[test]
     fn pick_encoding_respects_q_zero() {
-        let supported = vec![Encoding::Gzip, Encoding::Deflate];
+        let supported = [Encoding::Gzip, Encoding::Deflate];
         assert_eq!(
-            pick_encoding("gzip;q=0, deflate", &supported),
+            pick_encoding("gzip;q=0, deflate", supported),
             Some(Encoding::Deflate)
         );
-        assert_eq!(pick_encoding("gzip;q=0", &supported), None);
+        assert_eq!(pick_encoding("gzip;q=0", supported), None);
+        assert_eq!(pick_encoding("gzip; Q=0", supported), None);
     }
 
     #[test]
     fn pick_encoding_handles_star() {
-        let supported = vec![Encoding::Gzip, Encoding::Deflate];
-        assert_eq!(pick_encoding("*", &supported), Some(Encoding::Gzip));
+        let supported = [Encoding::Gzip, Encoding::Deflate];
+        assert_eq!(pick_encoding("*", supported), Some(Encoding::Gzip));
     }
 
     #[test]
     fn star_skips_an_encoding_refused_with_q_zero() {
-        let supported = vec![Encoding::Gzip, Encoding::Deflate];
+        let supported = [Encoding::Gzip, Encoding::Deflate];
         assert_eq!(
-            pick_encoding("gzip;q=0, *", &supported),
+            pick_encoding("gzip;q=0, *", supported),
             Some(Encoding::Deflate)
         );
-        assert_eq!(pick_encoding("gzip;q=0, deflate;q=0, *", &supported), None);
+        assert_eq!(pick_encoding("gzip;q=0, deflate;q=0, *", supported), None);
     }
 
     /// Never an empty `200`: a body over the cap or with no known size passes through.
@@ -766,7 +864,7 @@ mod tests {
                 "/stream",
                 get(|| async {
                     // No size hint: a stream.
-                    let body = Body::new(crate::http::body::Prefixed {
+                    let body = Body::new(Prefixed {
                         head: Some("y".repeat(32 * 1024).into()),
                         rest: Body::from("y".repeat(32 * 1024)),
                     });
@@ -791,7 +889,7 @@ mod tests {
             .route(
                 "/stream",
                 get(|| async {
-                    let body = Body::new(crate::http::body::Prefixed {
+                    let body = Body::new(Prefixed {
                         head: Some("y".repeat(2048).into()),
                         rest: Body::from("y".repeat(2048)),
                     });
@@ -810,14 +908,14 @@ mod tests {
     struct Failing;
 
     impl http_body::Body for Failing {
-        type Data = axum::body::Bytes;
-        type Error = std::io::Error;
+        type Data = Bytes;
+        type Error = io::Error;
 
         fn poll_frame(
-            self: std::pin::Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-            std::task::Poll::Ready(Some(Err(std::io::Error::other("upstream reset"))))
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+            Poll::Ready(Some(Err(io::Error::other("upstream reset"))))
         }
 
         fn size_hint(&self) -> http_body::SizeHint {
@@ -900,10 +998,10 @@ mod tests {
     async fn a_large_body_does_not_block_the_runtime() {
         let (tx, rx) = std::sync::mpsc::channel();
         tokio::spawn(async move { tx.send(()).unwrap() });
-        let body = axum::body::Bytes::from(vec![b'a'; BLOCKING_THRESHOLD]);
+        let body = Bytes::from(vec![b'a'; BLOCKING_THRESHOLD]);
         let out = off_runtime(body, move |b| {
             rx.recv_timeout(std::time::Duration::from_secs(5))
-                .map_err(|_| std::io::Error::other("the encoder held the runtime thread"))?;
+                .map_err(|_| io::Error::other("the encoder held the runtime thread"))?;
             encode(Encoding::Gzip, b, 6)
         })
         .await;
@@ -965,7 +1063,7 @@ mod tests {
     fn decompress_rejects_garbage() {
         // Not a gzip stream — should error, not panic.
         let err = decompress_string(b"not actually gzipped bytes here").unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
@@ -979,7 +1077,7 @@ mod tests {
         assert!(
             matches!(
                 err.kind(),
-                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::UnexpectedEof
+                io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof
             ),
             "got unexpected error kind: {:?}",
             err.kind()

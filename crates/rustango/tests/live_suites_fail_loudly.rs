@@ -58,7 +58,24 @@ fn swallows_a_connect_error(src: &str) -> bool {
         }
         rest = &rest[at + "connect(".len()..];
     }
-    false
+    skips_in_let_else(&flat) || setup_error_is_dropped(&flat)
+}
+
+/// `let Ok(pool) = Pool::connect(..).await else { return };`: the `else`
+/// block does not panic. `flat` has single spaces.
+fn skips_in_let_else(flat: &str) -> bool {
+    flat.match_indices("let Ok(").any(|(at, _)| {
+        let Some((bound, rest)) = flat[at..].split_once(" else {") else {
+            return false;
+        };
+        let block = rest.split('}').next().unwrap_or_default();
+        !bound.contains(';') && bound.contains("connect(") && !block.contains("panic!")
+    })
+}
+
+/// `seed(&pool).await.ok()?`: the database answered, then its setup failed.
+fn setup_error_is_dropped(flat: &str) -> bool {
+    flat.replace(' ', "").contains("pool).await.ok()?")
 }
 
 /// The `Err` arm of the match starting at `tail` yields `None` or returns
@@ -171,6 +188,34 @@ mod shape_tests {
         let loud = "match Pool::connect(&url).await { Ok(p) => Some(p), \
                     Err(e) => panic!(\"down: {e}\"), }";
         assert!(!swallows_a_connect_error(loud));
+    }
+
+    #[test]
+    fn a_let_else_that_skips_on_connect_error_is_caught() {
+        for skip in [
+            "let Ok(pool) = Pool::connect(\"sqlite::memory:\").await else {\n return;\n };",
+            "let Ok(pool) = PgPool::connect(&url)\n .await\n else {\n return None;\n };",
+        ] {
+            assert!(swallows_a_connect_error(skip), "{skip}");
+        }
+        for fine in [
+            "let Ok(pool) = Pool::connect(&url).await else { panic!(\"down: {url}\") };",
+            // An unset URL is a skip; the connect after it panics.
+            "let Ok(url) = env::var(\"DATABASE_URL\") else { return; };\n \
+             let pool = Pool::connect(&url).await.unwrap();",
+        ] {
+            assert!(!swallows_a_connect_error(fine), "{fine}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_setup_error_is_caught() {
+        assert!(swallows_a_connect_error(
+            "contenttypes::ensure_seeded(&pool)\n .await\n .ok()?;"
+        ));
+        assert!(!swallows_a_connect_error(
+            "contenttypes::ensure_seeded(&pool).await.expect(\"seed\");"
+        ));
     }
 
     #[test]

@@ -18,7 +18,7 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
 use rustango::sql::sqlx;
-use rustango::tenancy::TenantPools;
+use rustango::tenancy::{manage, TenantPools};
 
 /// Build a sqlite tenant-pools handle backed by a tempfile DB.
 /// We use a real on-disk file (not `:memory:`) so multiple connection
@@ -48,7 +48,7 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_sqlite() {
     // schema flows through the same makemigrations/migrate engine as user
     // models.
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
+    manage::run_with_writer(
         &pools,
         &url,
         migrations_dir.path(),
@@ -101,7 +101,7 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_sqlite() {
     let tenant_db_path = _tmpdir.path().join("acme.db");
     let tenant_url = format!("sqlite://{}?mode=rwc", tenant_db_path.display());
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
+    manage::run_with_writer(
         &pools,
         &url,
         migrations_dir.path(),
@@ -124,7 +124,7 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_sqlite() {
 
     // Step 4: list-tenants should now show `acme`.
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
+    manage::run_with_writer(
         &pools,
         &url,
         migrations_dir.path(),
@@ -150,7 +150,7 @@ async fn tenancy_manage_run_rejects_schema_mode_on_sqlite_with_friendly_error() 
     let migrations_dir = tempfile::tempdir().expect("migrations tempdir");
 
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
+    manage::run_with_writer(
         &pools,
         &url,
         migrations_dir.path(),
@@ -162,7 +162,7 @@ async fn tenancy_manage_run_rejects_schema_mode_on_sqlite_with_friendly_error() 
 
     // Attempt to create a schema-mode tenant.
     let mut buf: Vec<u8> = Vec::new();
-    let err = rustango::tenancy::manage::run_with_writer(
+    let err = manage::run_with_writer(
         &pools,
         &url,
         migrations_dir.path(),

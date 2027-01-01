@@ -7,6 +7,7 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
 use rustango::core::{Filter, Model as _, Op, SqlValue, WhereExpr};
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
@@ -43,7 +44,7 @@ fn published_only(
     })
 }
 
-async fn router() -> axum::Router {
+async fn router() -> Router {
     let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
@@ -80,7 +81,7 @@ fn get(uri: &str) -> Request<Body> {
         .unwrap()
 }
 
-async fn seed(app: &axum::Router, title: &str, status: &str) {
+async fn seed(app: &Router, title: &str, status: &str) {
     let body = format!(r#"{{"title":"{title}","status":"{status}"}}"#);
     let resp = app
         .clone()
@@ -129,6 +130,14 @@ async fn filter_backend_constrains_list_by_default() {
     )
     .await;
     assert_eq!(body["count"], 5);
+}
+
+/// A backend reads any parameter, so none may hold a NUL byte.
+#[tokio::test]
+async fn a_nul_byte_never_reaches_a_backend() {
+    let app = router().await;
+    let resp = app.oneshot(get("/posts?anything=a%00b")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

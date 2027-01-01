@@ -15,6 +15,8 @@
 #[allow(dead_code)]
 mod observer;
 
+#[cfg(feature = "postgres")]
+use rustango::sql::sqlx::Postgres;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -328,7 +330,7 @@ tenants! {
     #[cfg(feature = "mysql")]
     tenants_mysql: rustango::sql::sqlx::MySql, database;
     #[cfg(feature = "postgres")]
-    tenants_pg_database: rustango::sql::sqlx::Postgres, database;
+    tenants_pg_database: Postgres, database;
     #[cfg(feature = "postgres")]
-    tenants_pg_schema: rustango::sql::sqlx::Postgres, schema;
+    tenants_pg_schema: Postgres, schema;
 }

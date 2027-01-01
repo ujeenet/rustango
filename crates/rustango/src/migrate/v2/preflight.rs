@@ -2,11 +2,13 @@
 //! before any reverse statement, for reverse ops that put a constraint
 //! back. A hit is a blocker printed with the query that finds the rows.
 
+use super::render::TableRef;
 use std::collections::BTreeMap;
+use std::fmt;
 
 use super::format::{Op, OpEnvelope};
 use super::state::{Backend, CheckBody, State};
-use crate::sql::{DialectKind, Pool};
+use crate::sql::{DialectKind, ExecError, Pool};
 
 /// What a reverse op needs the current rows to satisfy.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -503,7 +505,10 @@ pub(crate) fn checkable(down: &[&OpEnvelope], now: &State) -> Planned {
             };
             written.push((lt.to_owned(), lc));
         }
-        names.step(&env.op);
+        // A nested op that does not decode fails the load elsewhere.
+        for op in env.op.flat("").unwrap_or_default() {
+            names.step(&op);
+        }
     }
     out
 }
@@ -515,8 +520,8 @@ pub(crate) struct Hit {
     pub(crate) find: String,
 }
 
-impl std::fmt::Display for Hit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Hit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}; find them with: {}", self.why, self.find)
     }
 }
@@ -530,7 +535,7 @@ pub(crate) fn places(
     needs: &[Need],
     place: super::render::Place<'_>,
     state: &State,
-) -> Result<BTreeMap<String, super::render::TableRef>, crate::sql::SchemaAliasError> {
+) -> Result<BTreeMap<String, TableRef>, crate::sql::SchemaAliasError> {
     let mut out = BTreeMap::new();
     for need in needs {
         let mut tables = vec![need.table()];
@@ -555,8 +560,8 @@ pub(crate) fn places(
 pub(crate) async fn probe(
     pool: &Pool,
     needs: &[Need],
-    at: &BTreeMap<String, super::render::TableRef>,
-) -> Result<Vec<Hit>, crate::sql::ExecError> {
+    at: &BTreeMap<String, TableRef>,
+) -> Result<Vec<Hit>, ExecError> {
     let d = pool.dialect();
     let q = |n: &str| d.quote_ident(n);
     let qt = |n: &str| at.get(n).map_or_else(|| q(n), |r| r.quoted(d));
@@ -580,10 +585,9 @@ pub(crate) async fn probe(
                     continue;
                 }
                 let cols: Vec<&str> = columns.iter().map(String::as_str).collect();
-                let target = at.get(table.as_str()).map_or_else(
-                    || crate::sql::TableTarget::bare(table),
-                    super::render::TableRef::target,
-                );
+                let target = at
+                    .get(table.as_str())
+                    .map_or_else(|| crate::sql::TableTarget::bare(table), TableRef::target);
                 let dup = super::super::ensure::has_duplicate_keys_at(
                     pool,
                     target,
@@ -592,7 +596,7 @@ pub(crate) async fn probe(
                     folded.as_deref(),
                 )
                 .await
-                .map_err(crate::sql::ExecError::Driver)?;
+                .map_err(ExecError::Driver)?;
                 if dup {
                     let mut set: Vec<String> = columns
                         .iter()
@@ -822,5 +826,24 @@ mod tests {
                 folded: Some("email".into()),
             }]
         );
+    }
+
+    /// A rename inside `raw_sql.state` counts like a bare one.
+    #[test]
+    fn a_need_follows_a_nested_rename_back() {
+        let now = now(json!([col("title", "string")]), json!([]));
+        let ops = down(json!([
+            {"op": "raw_sql", "v": 1, "id": "by_hand", "up": {"any": "SELECT 1"}, "state": [
+                {"op": "rename_column", "v": 1, "table": "pf_t", "from": "title", "to": "name"}]},
+            {"op": "alter_column", "v": 1, "table": "pf_t", "column": "name",
+             "changes": {"max_length": {"from": 200, "to": 50}}}]));
+        let refs: Vec<&OpEnvelope> = ops.iter().collect();
+        let p = checkable(&refs, &now);
+        let want = Need::MaxLength {
+            table: "pf_t".into(),
+            column: "title".into(),
+            max: 50,
+        };
+        assert_eq!(p.now, [want]);
     }
 }

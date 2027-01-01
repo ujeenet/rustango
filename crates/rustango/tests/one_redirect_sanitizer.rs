@@ -17,6 +17,9 @@
 //! is "nobody wrote this predicate again", which is a property of the
 //! source rather than of any value it returns.
 
+#[cfg(feature = "_axum")]
+use rustango::auth::decorators::safe_next;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 fn crate_root() -> PathBuf {
@@ -29,7 +32,7 @@ fn crate_root() -> PathBuf {
 const WEAK: &str = r#".starts_with("//")"#;
 
 /// Where the rule is allowed to live.
-const CANONICAL: &str = "src/auth/decorators.rs";
+const CANONICAL: &str = "src/http/local_path.rs";
 
 /// Files that may legitimately mention the weak shape for a reason
 /// other than sanitising a redirect, with that reason.
@@ -50,7 +53,7 @@ const ALLOWED: &[(&str, &str)] = &[
 ];
 
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for e in entries.flatten() {
@@ -86,7 +89,7 @@ fn no_module_hand_rolls_the_redirect_check() {
         if ALLOWED.iter().any(|(a, _)| *a == rel) {
             continue;
         }
-        let Ok(src) = std::fs::read_to_string(path) else {
+        let Ok(src) = fs::read_to_string(path) else {
             continue;
         };
         for (i, line) in src.lines().enumerate() {
@@ -117,8 +120,6 @@ fn no_module_hand_rolls_the_redirect_check() {
 #[test]
 #[cfg(feature = "_axum")]
 fn the_canonical_rule_rejects_what_the_copies_missed() {
-    use rustango::auth::decorators::safe_next;
-
     for hostile in [
         // Protocol-relative, and the backslash spellings a browser
         // rewrites into it.
@@ -153,8 +154,6 @@ fn the_canonical_rule_rejects_what_the_copies_missed() {
 #[test]
 #[cfg(feature = "_axum")]
 fn the_canonical_rule_accepts_ordinary_paths() {
-    use rustango::auth::decorators::safe_next;
-
     for ok in [
         "/account",
         "/a/b?q=1&r=2",

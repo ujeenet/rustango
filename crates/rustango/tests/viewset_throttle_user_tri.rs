@@ -32,7 +32,7 @@ use rustango::testkit::matrix::{drop_table, fresh_table, live_lock};
 #[cfg(any(feature = "mysql", feature = "postgres"))]
 use rustango::testkit::matrix::{Backend, ScratchDb};
 use rustango::testkit::CaptureWriter;
-use rustango::Model;
+use rustango::{testkit, Model};
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -77,13 +77,13 @@ impl<DB: TenantDb> Fixture<DB> {
     async fn new(url: &str, mode: StorageMode) -> Self {
         let raw = DB::connect_registry(url).await.expect("registry");
         let registry = DB::into_pool(raw.clone());
-        rustango::testkit::migrate_framework(&registry)
+        testkit::migrate_framework(&registry)
             .await
             .expect("framework tables");
         fresh_table::<Item>(&registry).await;
         let slugs = ["a", "b"].map(|s| format!("vtu{}{s}", std::process::id()));
         for slug in &slugs {
-            let mut org = rustango::testkit::org_with(|o| {
+            let mut org = testkit::org_with(|o| {
                 o.slug = slug.clone();
                 o.storage_mode = mode;
                 o.database_url = (mode == StorageMode::Database).then(|| url.to_owned());

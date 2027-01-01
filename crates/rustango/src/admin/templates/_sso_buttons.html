@@ -1,0 +1,5 @@
+<div class="sso-list">
+{% for p in sso_providers %}
+<a class="sso-button btn btn-secondary" href="{{ p.login_url }}"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-key"/></svg>{{ p.label }}</a>
+{% endfor %}
+</div>

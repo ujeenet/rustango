@@ -6,6 +6,8 @@
 //! XChaCha nonce is random per write, so nonce reuse isn't a concern even
 //! across many encryptions under one key.
 
+use crate::core::FieldCast;
+use crate::crypto::aead;
 use crate::crypto::aead::AeadError;
 
 use super::{CastError, CastValue};
@@ -44,7 +46,7 @@ pub enum EncryptedString {}
 impl CastValue for EncryptedString {
     type Value = String;
     const SECRET: bool = true;
-    const KIND: crate::core::FieldCast = crate::core::FieldCast::Sealed;
+    const KIND: FieldCast = FieldCast::Sealed;
 
     fn to_db(value: &String) -> String {
         // Infallible by contract; the server refuses to start and
@@ -68,9 +70,9 @@ pub(crate) fn sealed_key_problem() -> Option<String> {
     let sealed = inventory::iter::<crate::core::ModelEntry>
         .into_iter()
         .flat_map(|e| e.schema.fields.iter().map(move |f| (e.schema.table, f)))
-        .find(|(_, f)| f.cast == Some(crate::core::FieldCast::Sealed))
+        .find(|(_, f)| f.cast == Some(FieldCast::Sealed))
         .map(|(table, f)| (table, f.column));
-    missing_key_problem(sealed, || crate::crypto::aead::env_key().is_some())
+    missing_key_problem(sealed, || aead::env_key().is_some())
 }
 
 fn missing_key_problem(
@@ -84,7 +86,7 @@ fn missing_key_problem(
     Some(format!(
         "`{table}.{column}` is sealed but {} is not set, so its first write would fail; \
          set 32+ random bytes (`openssl rand -base64 48`)",
-        crate::crypto::aead::KEY_VAR
+        aead::KEY_VAR
     ))
 }
 
@@ -103,22 +105,24 @@ fn cast_error(e: AeadError) -> CastError {
 
 /// No AAD: rows written before AEAD was shared must still open.
 pub(crate) fn encrypt(plaintext: &[u8]) -> Result<String, CastError> {
-    crate::crypto::aead::encrypt(plaintext, b"").map_err(cast_error)
+    aead::encrypt(plaintext, b"").map_err(cast_error)
 }
 
 fn decrypt(stored: &str) -> Result<Vec<u8>, CastError> {
-    crate::crypto::aead::decrypt(stored, b"").map_err(cast_error)
+    aead::decrypt(stored, b"").map_err(cast_error)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::{Cast, CastValue};
     use super::EncryptedString;
+    use crate::core::SqlValue;
+    use crate::crypto::aead;
 
     /// Set a key for the duration of these (serial) unit tests.
     fn with_key() {
         // SAFETY: single-threaded unit test process for this module.
-        crate::crypto::aead::set_test_key();
+        aead::set_test_key();
     }
 
     /// A sealed field with no key is reported up front, before a write panics.
@@ -153,9 +157,8 @@ mod tests {
     /// Mid-rotation, a value written under the old key still opens.
     #[test]
     fn the_previous_key_opens_old_values() {
-        let old =
-            crate::crypto::aead::encrypt_with(Some("old-key"), b"client-secret", b"").unwrap();
-        let open = |cur, prev| crate::crypto::aead::decrypt_either(cur, prev, &old, b"");
+        let old = aead::encrypt_with(Some("old-key"), b"client-secret", b"").unwrap();
+        let open = |cur, prev| aead::decrypt_either(cur, prev, &old, b"");
         assert_eq!(
             open(Some("new-key"), Some("old-key")).unwrap(),
             b"client-secret"
@@ -169,12 +172,11 @@ mod tests {
     fn the_cast_opens_a_value_under_the_previous_key() {
         let mut g = crate::error::test_env::lock();
         with_key();
-        let old =
-            crate::crypto::aead::encrypt_with(Some("rotated-out"), b"client-secret", b"").unwrap();
+        let old = aead::encrypt_with(Some("rotated-out"), b"client-secret", b"").unwrap();
         assert!(EncryptedString::from_db(&old).is_err());
-        g.set(crate::crypto::aead::PREVIOUS_KEY_VAR, "rotated-out");
+        g.set(aead::PREVIOUS_KEY_VAR, "rotated-out");
         let back = EncryptedString::from_db(&old);
-        g.remove(crate::crypto::aead::PREVIOUS_KEY_VAR);
+        g.remove(aead::PREVIOUS_KEY_VAR);
         assert_eq!(back.unwrap(), "client-secret");
     }
 
@@ -191,9 +193,9 @@ mod tests {
     fn cast_wrapper_into_sqlvalue_is_ciphertext_string() {
         with_key();
         let c: Cast<EncryptedString> = Cast::new("x".to_owned());
-        let v: crate::core::SqlValue = c.into();
+        let v: SqlValue = c.into();
         match v {
-            crate::core::SqlValue::String(s) => assert_ne!(s, "x"),
+            SqlValue::String(s) => assert_ne!(s, "x"),
             other => panic!("expected SqlValue::String, got {other:?}"),
         }
     }

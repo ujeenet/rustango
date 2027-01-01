@@ -4,8 +4,8 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use rustango::sql::{
-    atomic_with, in_atomic, outside_atomic, raw_query_pool, AtomicOptions, ExecError, Isolation,
-    Pool, SqlError, TxSetting,
+    atomic_with, in_atomic, outside_atomic, raw_query_pool, AtomicOptions, DialectKind, ExecError,
+    Isolation, Pool, SqlError, TxSetting,
 };
 use rustango::testkit::assertions::QueryCounter;
 use rustango::{tri_dialect_test, Model};
@@ -18,7 +18,7 @@ pub struct Note {
     pub id: i64,
 }
 
-fn dialect(pool: &Pool) -> rustango::sql::DialectKind {
+fn dialect(pool: &Pool) -> DialectKind {
     pool.dialect().kind()
 }
 
@@ -87,7 +87,7 @@ async fn sees_a_concurrent_commit(
 async fn isolation_level_is_read_back_in_the_block(pool: &Pool) {
     let p = one_conn(pool).await;
     match dialect(pool) {
-        rustango::sql::DialectKind::Postgres => {
+        DialectKind::Postgres => {
             let q = p.clone();
             let opts = AtomicOptions::new().isolation(Isolation::Serializable);
             let inside = atomic_with(&p, opts, |_tx| {
@@ -102,7 +102,7 @@ async fn isolation_level_is_read_back_in_the_block(pool: &Pool) {
                 .unwrap();
             assert_ne!(next, "serializable", "the level leaked");
         }
-        rustango::sql::DialectKind::Mysql => {
+        DialectKind::Mysql => {
             // Proven by behaviour: performance_schema may not be readable.
             let other = one_conn(pool).await;
             let rc = AtomicOptions::new().isolation(Isolation::ReadCommitted);
@@ -112,7 +112,7 @@ async fn isolation_level_is_read_back_in_the_block(pool: &Pool) {
             assert_eq!(next, (1, 1), "the level leaked");
         }
         // SQLite is always serializable: any level is accepted.
-        rustango::sql::DialectKind::Sqlite => {
+        DialectKind::Sqlite => {
             let opts = AtomicOptions::new().isolation(Isolation::ReadCommitted);
             atomic_with(&p, opts, |_tx| {
                 Box::pin(async move { Ok::<_, ExecError>(()) })
@@ -141,7 +141,7 @@ async fn settings_are_transaction_local(pool: &Pool) {
         rows.into_iter().next().and_then(|(v,)| v)
     };
     let res = atomic_with(&p, opts, |_tx| Box::pin(async move { Ok(read(q).await) })).await;
-    if dialect(pool) != rustango::sql::DialectKind::Postgres {
+    if dialect(pool) != DialectKind::Postgres {
         assert!(
             matches!(
                 res,
@@ -276,7 +276,7 @@ async fn settings_are_one_statement(pool: &Pool) {
         (r, QueryCounter::current())
     })
     .await;
-    if dialect(pool) == rustango::sql::DialectKind::Postgres {
+    if dialect(pool) == DialectKind::Postgres {
         res.unwrap();
         assert_eq!(sent, 1, "one set_config statement for three settings");
     } else {

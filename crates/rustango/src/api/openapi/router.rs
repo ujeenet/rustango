@@ -11,6 +11,7 @@
 //! offline, write the spec to a file at startup and host the viewer
 //! from your own static directory.
 
+use crate::text;
 use std::sync::Arc;
 
 use axum::extract::{OriginalUri, State};
@@ -20,6 +21,8 @@ use axum::routing::get;
 use axum::Router;
 
 use super::OpenApiSpec;
+#[cfg(any(feature = "admin", feature = "csp-nonce"))]
+use crate::middleware::csp_nonce;
 
 /// A router carrying the spec and viewer routes.
 #[must_use]
@@ -47,16 +50,25 @@ fn spec_url(original: &Uri, inner: &Uri) -> String {
 }
 
 async fn swagger_ui(OriginalUri(original): OriginalUri, inner: Uri) -> Html<String> {
-    // A JS string; `<` escaped so the path cannot close the script.
-    let url = serde_json::to_string(&spec_url(&original, &inner))
-        .unwrap_or_default()
-        .replace('<', "\\u003c");
-    Html(SWAGGER_HTML.replace("{{SPEC_URL}}", &url))
+    // A JS string that cannot close the script.
+    let url = text::json_for_html(&spec_url(&original, &inner)).unwrap_or_default();
+    viewer(SWAGGER_HTML, &url)
 }
 
 async fn redoc(OriginalUri(original): OriginalUri, inner: Uri) -> Html<String> {
-    let url = crate::text::html_escape(&spec_url(&original, &inner));
-    Html(REDOC_HTML.replace("{{SPEC_URL}}", &url))
+    let url = text::html_escape(&spec_url(&original, &inner));
+    viewer(REDOC_HTML, &url)
+}
+
+/// A viewer page for the spec at `url`, its tags carrying this request's CSP
+/// nonce when the nonce layer is mounted.
+fn viewer(page: &str, url: &str) -> Html<String> {
+    #[cfg(any(feature = "admin", feature = "csp-nonce"))]
+    let nonce = csp_nonce::nonce_attr();
+    #[cfg(not(any(feature = "admin", feature = "csp-nonce")))]
+    let nonce = "";
+    let page = page.replace("{{NONCE}}", nonce.as_ref());
+    Html(page.replace("{{SPEC_URL}}", url))
 }
 
 const SWAGGER_HTML: &str = r##"<!doctype html>
@@ -65,12 +77,12 @@ const SWAGGER_HTML: &str = r##"<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>API Docs</title>
-<link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.34.0/swagger-ui.css" integrity="sha384-4c3vsE5f+trhFyHrFrLM1fFGUn531NIaC7dcqEWIJdoRQJ5CkJbSuSCwXLpaS1KF" crossorigin="anonymous">
+<link{{NONCE}} rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.34.0/swagger-ui.css" integrity="sha384-4c3vsE5f+trhFyHrFrLM1fFGUn531NIaC7dcqEWIJdoRQJ5CkJbSuSCwXLpaS1KF" crossorigin="anonymous">
 </head>
 <body>
 <div id="swagger-ui"></div>
-<script src="https://unpkg.com/swagger-ui-dist@5.34.0/swagger-ui-bundle.js" integrity="sha384-9Td7MKiIr2S83E1kZyyVi8KdJw/S8CpAvu0llLyMeg0xq/hDGiZJfVn0fV4llCmK" crossorigin="anonymous"></script>
-<script>
+<script{{NONCE}} src="https://unpkg.com/swagger-ui-dist@5.34.0/swagger-ui-bundle.js" integrity="sha384-9Td7MKiIr2S83E1kZyyVi8KdJw/S8CpAvu0llLyMeg0xq/hDGiZJfVn0fV4llCmK" crossorigin="anonymous"></script>
+<script{{NONCE}}>
   window.onload = () => {
     window.ui = SwaggerUIBundle({
       url: {{SPEC_URL}},
@@ -92,7 +104,7 @@ const REDOC_HTML: &str = r#"<!doctype html>
 </head>
 <body>
 <redoc spec-url="{{SPEC_URL}}"></redoc>
-<script src="https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js" integrity="sha384-w447zOpYfw/1Tv/5AK9NfHTlQIqE3RVR6KY62jCyy9zNDgO64cMwGGP1Fj0zJVf5" crossorigin="anonymous"></script>
+<script{{NONCE}} src="https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js" integrity="sha384-w447zOpYfw/1Tv/5AK9NfHTlQIqE3RVR6KY62jCyy9zNDgO64cMwGGP1Fj0zJVf5" crossorigin="anonymous"></script>
 </body>
 </html>
 "#;
@@ -101,6 +113,7 @@ const REDOC_HTML: &str = r#"<!doctype html>
 mod tests {
     use super::*;
     use crate::api::openapi::{Operation, PathItem, Response as OpenApiResponse, Schema};
+    use axum::body;
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
@@ -136,9 +149,7 @@ mod tests {
                 .unwrap(),
             "application/json; charset=utf-8"
         );
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["info"]["title"], "Demo");
         assert_eq!(v["info"]["version"], "1.2.3");
@@ -153,9 +164,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), 200);
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let body = std::str::from_utf8(&bytes).unwrap();
         assert!(body.contains("swagger-ui"));
         assert!(body.contains("/openapi.json"));
@@ -167,9 +176,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), 200, "{uri}");
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
@@ -196,6 +203,43 @@ mod tests {
         assert!(spec.contains("\"Demo\""));
     }
 
+    /// Under the nonce layer every tag a strict CSP would block has the nonce.
+    #[cfg(any(feature = "admin", feature = "csp-nonce"))]
+    #[tokio::test]
+    async fn viewer_tags_carry_the_csp_nonce() {
+        use csp_nonce::{CspNonceLayer, CspNonceRouterExt as _, CSP_NONCE_PLACEHOLDER};
+        let app = openapi_router(sample_spec());
+        for path in ["/docs", "/redoc"] {
+            assert!(!page(app.clone(), path).await.contains("nonce"), "{path}");
+        }
+        let app = app
+            .layer(axum::middleware::map_response(|mut r: Response| async {
+                r.headers_mut().insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    CSP_NONCE_PLACEHOLDER.parse().unwrap(),
+                );
+                r
+            }))
+            .csp_nonce(CspNonceLayer::default());
+        for path in ["/docs", "/redoc"] {
+            let req = Request::builder().uri(path).body(Body::empty()).unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            let csp = resp.headers()[header::CONTENT_SECURITY_POLICY].clone();
+            let nonce = csp.to_str().unwrap().trim_matches('\'').to_owned();
+            let nonce = nonce.strip_prefix("nonce-").unwrap();
+            let bytes = body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+            let html = String::from_utf8(bytes.to_vec()).unwrap();
+            let tags = html
+                .split('<')
+                .filter(|t| t.starts_with("script") || t.starts_with("link"));
+            let marked = format!(" nonce=\"{nonce}\"");
+            assert!(tags.clone().count() > 0, "{path}");
+            for tag in tags {
+                assert!(tag.contains(&marked), "{path}: {tag}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn redoc_serves_redoc_html() {
         let app = openapi_router(sample_spec());
@@ -209,9 +253,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), 200);
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let body = std::str::from_utf8(&bytes).unwrap();
         assert!(body.contains("redoc"));
         assert!(body.contains("/openapi.json"));

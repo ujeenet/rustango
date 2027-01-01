@@ -6,24 +6,29 @@
 //! `RUSTANGO_OPERATOR_REQUIRE_TOTP=1` makes every operator enroll there
 //! before the first session.
 
+use crate::crypto::aead;
+use crate::crypto::aead::KeyStatus;
+use crate::sql::{ExecError, Pool};
 use axum::body::Body;
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, Response};
+use axum::http::{header, HeaderMap, HeaderValue, Response, Uri};
 use axum::response::{IntoResponse as _, Redirect};
 use axum::Extension;
 use serde::Deserialize;
 use tera::Context;
+use tokio::sync::OnceCell;
 
 use super::{
     emit_registry_audit, flash, inject_op_brand, render, sanitize_next, start_session,
     urlencoding_lite, ConsoleState,
 };
 use crate::admin::totp_store::Stored;
-use crate::auth::login_throttle::CodeStep;
-use crate::auth::signed_cookie::PendingSecondFactor as Pending;
+use crate::auth::login_throttle::{ClientIp, CodeStep, LoginScope};
+use crate::auth::signed_cookie::{self, PendingSecondFactor as Pending};
 use crate::auth::totp::TotpSecret;
 use crate::http::api_errors::ApiError;
-use crate::tenancy::{auth, operator_totp};
+use crate::http::{cookies, Form};
+use crate::tenancy::{auth, operator_totp, session};
 
 const PENDING_COOKIE: &str = "rustango_op_totp";
 /// Domain tag: a pending cookie is never a valid MAC of a session.
@@ -45,28 +50,23 @@ pub(super) struct Gate {
     /// Set once `rustango_operator_totp` exists. Without it an optional
     /// policy signs in on the password (no device can exist); a read error
     /// on a table that exists fails closed.
-    ensured: tokio::sync::OnceCell<()>,
+    ensured: OnceCell<()>,
 }
 
 impl Gate {
     pub(super) fn from_env() -> Self {
-        let on = std::env::var(REQUIRE_VAR).is_ok_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
+        let on = crate::env::flag(REQUIRE_VAR);
         Self {
             policy: if on {
                 Policy::Required
             } else {
                 Policy::Optional
             },
-            ensured: tokio::sync::OnceCell::new(),
+            ensured: OnceCell::new(),
         }
     }
 
-    async fn ensure(&self, registry: &crate::sql::Pool) {
+    async fn ensure(&self, registry: &Pool) {
         let made = self
             .ensured
             .get_or_try_init(|| operator_totp::ensure_table(registry))
@@ -86,19 +86,12 @@ pub(super) enum Owed {
     Enrollment,
 }
 
-pub(super) async fn owed(
-    state: &ConsoleState,
-    op: &auth::Operator,
-) -> Result<Owed, crate::sql::ExecError> {
+pub(super) async fn owed(state: &ConsoleState, op: &auth::Operator) -> Result<Owed, ExecError> {
     state.totp.owed(&state.registry, op.id.require()?).await
 }
 
 impl Gate {
-    async fn owed(
-        &self,
-        registry: &crate::sql::Pool,
-        operator_id: i64,
-    ) -> Result<Owed, crate::sql::ExecError> {
+    async fn owed(&self, registry: &Pool, operator_id: i64) -> Result<Owed, ExecError> {
         self.ensure(registry).await;
         let device = match operator_totp::confirmed(registry, operator_id).await {
             Ok(device) => device,
@@ -125,7 +118,7 @@ impl Gate {
 }
 
 fn pending_cookie(value: &str, max_age: i64) -> HeaderValue {
-    crate::auth::signed_cookie::console_cookie(PENDING_COOKIE, value, "/", max_age)
+    signed_cookie::console_cookie(PENDING_COOKIE, value, "/", max_age)
 }
 
 fn code_url(next: &str) -> String {
@@ -143,7 +136,12 @@ pub(super) fn challenge(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    let mut pending = Pending::new(&state.session_secret, oid, &op.password_hash);
+    let mut pending = Pending::new(
+        &state.session_secret,
+        oid,
+        &op.password_hash,
+        op.sessions_revoked_at,
+    );
     pending.carry_upgrade(&state.session_secret, TAG, op.upgrade());
     let mut resp = Redirect::to(&code_url(next)).into_response();
     resp.headers_mut().append(
@@ -153,14 +151,14 @@ pub(super) fn challenge(
     resp
 }
 
-/// The active operator behind a valid pending cookie, whose password has
-/// not changed since, with the rehash the password step carried.
+/// The active operator behind a valid pending cookie, with no password change
+/// or logout since, and the rehash the password step carried.
 async fn pending_operator(
     state: &ConsoleState,
     headers: &HeaderMap,
-) -> Result<Option<auth::PasswordVerified<auth::Operator>>, crate::sql::ExecError> {
+) -> Result<Option<auth::PasswordVerified<auth::Operator>>, ExecError> {
     use crate::core::Column as _;
-    let Some(pending) = crate::http::cookies::cookie_from_headers(headers, PENDING_COOKIE)
+    let Some(pending) = cookies::cookie_from_headers(headers, PENDING_COOKIE)
         .and_then(|v| Pending::open(&state.session_secret, TAG, v))
     else {
         return Ok(None);
@@ -174,9 +172,12 @@ async fn pending_operator(
     };
     let upgrade = pending.carried_upgrade(&state.session_secret, TAG);
     let holds = op.active
-        && pending
-            .pwf
-            .matches(&state.session_secret, &op.password_hash);
+        && pending.survives(
+            &state.session_secret,
+            &op.password_hash,
+            op.password_changed_at,
+            op.sessions_revoked_at,
+        );
     Ok(holds.then(|| auth::PasswordVerified::resume(op, upgrade)))
 }
 
@@ -201,7 +202,7 @@ async fn enrollment_secret(
     state: &ConsoleState,
     op: &auth::Operator,
 ) -> Result<TotpSecret, &'static str> {
-    if crate::crypto::aead::key_status() == crate::crypto::aead::KeyStatus::Missing {
+    if aead::key_status() == KeyStatus::Missing {
         return Err("RUSTANGO_SECRET_KEY is not set, so a second factor cannot be stored.");
     }
     state.totp.ensure(&state.registry).await;
@@ -250,6 +251,23 @@ async fn audit(state: &ConsoleState, op: &auth::Operator, verb: &str, step: &str
         detail,
     )
     .await;
+}
+
+/// A new second factor ends the operator's sessions that never gave one.
+/// `cookie_iat` is this browser's, or 0 for none; `op` then holds the
+/// cut-off, so a cookie made from it lives on.
+async fn end_sessions(
+    state: &ConsoleState,
+    id: i64,
+    op: &mut auth::Operator,
+    cookie_iat: i64,
+) -> Result<(), Response<Body>> {
+    let before = op.sessions_revoked_at;
+    signed_cookie::revoke_sessions::<auth::Operator>(&state.registry, id, before, cookie_iat)
+        .await
+        .map_err(|e| super::registry_fault("could not end the other sessions", &e))?;
+    op.sessions_revoked_at = Some(signed_cookie::logout_cutoff_at(before, cookie_iat));
+    Ok(())
 }
 
 // ----------------------------- /login/totp
@@ -308,12 +326,12 @@ pub(super) struct CodeInput {
 
 pub(super) async fn code_submit(
     State(state): State<ConsoleState>,
-    ip: crate::auth::login_throttle::ClientIp,
+    ip: ClientIp,
+    uri: Uri,
     extensions: axum::http::Extensions,
     headers: HeaderMap,
-    crate::http::Form(form): crate::http::Form<CodeInput>,
+    Form(form): Form<CodeInput>,
 ) -> Response<Body> {
-    use crate::auth::login_throttle::LoginScope;
     use crate::orm::signals::auth::AuthFailureReason;
     let next = sanitize_next(form.next.as_deref());
     let op = match pending_operator(&state, &headers).await {
@@ -326,7 +344,7 @@ pub(super) async fn code_submit(
         Err(resp) => return resp,
     };
     // The same lock and limits as the password step.
-    let door = super::login_door(&extensions, &headers, "/login/totp");
+    let door = super::login_door(&uri, &extensions, &headers);
     let scope = LoginScope::Operator;
     let attempt = match door.begin(&scope, &ip, &op.username).await {
         Ok(a) => a,
@@ -379,7 +397,12 @@ pub(super) async fn code_submit(
     if enrolled {
         audit(&state, &op, "totp_enroll", "login").await;
     }
-    let op = op.complete(&state.registry).await;
+    let mut op = op.complete(&state.registry).await;
+    if enrolled {
+        if let Err(resp) = end_sessions(&state, oid, &mut op, 0).await {
+            return resp;
+        }
+    }
     let mut resp = start_session(&state, &op, &next, door.request).await;
     resp.headers_mut()
         .append(header::SET_COOKIE, pending_cookie("", 0));
@@ -407,10 +430,7 @@ fn account_page(
     ctx.insert("error", &error);
     ctx.insert("success", &success);
     // Without a key the "Set it up" link leads back here; say what to do instead.
-    ctx.insert(
-        "key_missing",
-        &(crate::crypto::aead::key_status() == crate::crypto::aead::KeyStatus::Missing),
-    );
+    ctx.insert("key_missing", &(aead::key_status() == KeyStatus::Missing));
     no_store(render(state, "op_totp.html", &ctx))
 }
 
@@ -442,14 +462,10 @@ pub(super) struct AccountInput {
 
 async fn begin(
     op: &auth::Operator,
-    ip: &crate::auth::login_throttle::ClientIp,
+    ip: &ClientIp,
 ) -> Result<crate::auth::login_throttle::LoginAttempt, Response<Body>> {
     crate::auth::login_throttle::shared()
-        .begin(
-            &crate::auth::login_throttle::LoginScope::Operator,
-            ip,
-            &op.username,
-        )
+        .begin(&LoginScope::Operator, ip, &op.username)
         .await
         .map_err(crate::auth::login_throttle::LoginRefused::into_response)
 }
@@ -457,9 +473,10 @@ async fn begin(
 /// `POST /account/totp`: confirm the enrollment with a code.
 pub(super) async fn account_confirm(
     State(state): State<ConsoleState>,
-    Extension(op): Extension<auth::Operator>,
-    ip: crate::auth::login_throttle::ClientIp,
-    crate::http::Form(form): crate::http::Form<AccountInput>,
+    Extension(mut op): Extension<auth::Operator>,
+    ip: ClientIp,
+    headers: HeaderMap,
+    Form(form): Form<AccountInput>,
 ) -> Response<Body> {
     let attempt = match begin(&op, &ip).await {
         Ok(a) => a,
@@ -501,22 +518,26 @@ pub(super) async fn account_confirm(
         );
     }
     audit(&state, &op, "totp_enroll", "account").await;
-    account_page(
-        &state,
-        &op,
-        true,
-        None,
-        None,
-        Some("Two-factor sign-in is now on."),
-    )
+    let own = cookies::cookie_from_headers(&headers, session::COOKIE_NAME)
+        .and_then(|v| session::decode(&state.session_secret, v).ok());
+    if let Err(resp) = end_sessions(&state, oid, &mut op, own.map_or(0, |c| c.iat)).await {
+        return resp;
+    }
+    let done = Some("Two-factor sign-in is now on.");
+    let mut resp = account_page(&state, &op, true, None, None, done);
+    resp.headers_mut().append(
+        header::SET_COOKIE,
+        super::new_session_cookie(&state, oid, &op),
+    );
+    resp
 }
 
 /// `POST /account/totp/disable`: a current code turns the device off.
 pub(super) async fn account_disable(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    ip: crate::auth::login_throttle::ClientIp,
-    crate::http::Form(form): crate::http::Form<AccountInput>,
+    ip: ClientIp,
+    Form(form): Form<AccountInput>,
 ) -> Response<Body> {
     let attempt = match begin(&op, &ip).await {
         Ok(a) => a,
@@ -592,7 +613,7 @@ mod missing_table_tests {
     fn gate(policy: Policy) -> Gate {
         Gate {
             policy,
-            ensured: tokio::sync::OnceCell::new_with(Some(())),
+            ensured: OnceCell::new_with(Some(())),
         }
     }
 
@@ -613,7 +634,7 @@ mod missing_table_tests {
     /// The table exists but the device row does not decode: refused.
     async fn an_unreadable_table_is_refused(pool: &Pool) {
         use crate::sql::UpdaterPool as _;
-        crate::crypto::aead::set_test_key();
+        aead::set_test_key();
         let db = OwnDatabase::on(pool).await;
         let pool = &db.pool;
         operator_totp::ensure_table(pool).await.unwrap();

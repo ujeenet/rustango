@@ -3,17 +3,24 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "admin-sso"))]
 
+use axum::body;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use chrono::{Duration, Utc};
+use rustango::admin::Builder;
+use rustango::auth::sso::SsoLink;
 use rustango::auth::User;
+use rustango::core::tenant::{Org, TenantSlug};
 use rustango::core::{Column as _, Filter, Op, SelectQuery, WhereExpr};
 use rustango::orm::casts::{CastValue as _, EncryptedString};
-use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
+use rustango::sql::{Auto, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::auth::authenticate_user;
+use rustango::tenancy::Operator;
+use rustango::testkit::matrix;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
-use rustango::tri_dialect_test;
+use rustango::{sql, testkit, tri_dialect_test};
 use tower::ServiceExt;
 
 /// A parent whose text key pins the user of that name inline.
@@ -50,25 +57,25 @@ rustango::register_admin_inline!(
     fields = &["active"],
 );
 
-fn slug() -> rustango::core::tenant::TenantSlug {
-    rustango::core::tenant::TenantSlug::new(1, "t")
+fn slug() -> TenantSlug {
+    TenantSlug::new(1, "t")
 }
 
 async fn setup(pool: &Pool) {
     std::env::set_var("RUSTANGO_SECRET_KEY", "admin-create-users-tri-key");
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
     // A narrower build may have made these tables without `email`.
-    rustango::testkit::add_missing_columns::<User>(pool)
+    testkit::add_missing_columns::<User>(pool)
         .await
         .expect("user columns");
-    rustango::testkit::add_missing_columns::<rustango::admin::AdminUser>(pool)
+    testkit::add_missing_columns::<rustango::admin::AdminUser>(pool)
         .await
         .expect("admin user columns");
-    rustango::testkit::matrix::fresh_table::<Badge>(pool).await;
-    rustango::testkit::matrix::fresh_table::<OpBadge>(pool).await;
+    matrix::fresh_table::<Badge>(pool).await;
+    matrix::fresh_table::<OpBadge>(pool).await;
 }
 
 /// Unique per run: the shared tables keep earlier runs' rows.
@@ -93,7 +100,7 @@ async fn send_as(
     body: String,
 ) -> (StatusCode, String) {
     // One database stands in for both; the shared SSO providers live on the registry.
-    let mut builder = rustango::admin::Builder::new(pool.clone()).admin_prefix("");
+    let mut builder = Builder::new(pool.clone()).admin_prefix("");
     if let Some(perms) = perms {
         builder = builder.with_user_perms(perms.iter().map(|p| (*p).to_owned()));
     }
@@ -121,9 +128,7 @@ async fn send_as(
         .await
         .unwrap();
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -203,11 +208,11 @@ async fn new_org_and_operator_forms_stamp_created_at(pool: &Pool) {
         ("database_url", "sqlite%3A%3Amemory%3A"),
         ("active", "true"),
     ]);
-    let before = chrono::Utc::now() - chrono::Duration::minutes(5);
+    let before = Utc::now() - Duration::minutes(5);
     let (status, html) = send(pool, Method::POST, "/rustango_orgs", body).await;
     assert!(status.is_redirection(), "{status}: {html}");
-    let org = rustango::core::tenant::Org::objects()
-        .where_(rustango::core::tenant::Org::slug.eq(slug.to_owned()))
+    let org = Org::objects()
+        .where_(Org::slug.eq(slug.to_owned()))
         .fetch(pool)
         .await
         .unwrap()
@@ -255,7 +260,7 @@ async fn a_login_upgrades_a_weak_hash(pool: &Pool) {
         .execute(pool)
         .await
         .unwrap();
-    let verified = rustango::testkit::password_verified(
+    let verified = testkit::password_verified(
         authenticate_user(pool, &slug(), &name, "pw-weak-hash")
             .await
             .unwrap(),
@@ -339,10 +344,7 @@ async fn deactivating_a_user_ends_its_sessions(pool: &Pool) {
     let user = user_named(pool, &name).await;
     assert!(!user.active);
     let stamp = user.sessions_revoked_at.expect("sessions not revoked");
-    assert!(
-        stamp >= chrono::Utc::now() - chrono::Duration::seconds(5),
-        "{stamp}"
-    );
+    assert!(stamp >= Utc::now() - Duration::seconds(5), "{stamp}");
 
     // Reactivating leaves the stamp alone.
     let on = form(&[
@@ -361,13 +363,12 @@ async fn deactivating_a_user_ends_its_sessions(pool: &Pool) {
 /// The registry admin shows neither an operator's hash nor a
 /// tenant's database URL; neither model has a `password` widget.
 async fn registry_admin_hides_credentials(pool: &Pool) {
-    use rustango::tenancy::Operator;
     let mut op = Operator::new(
         unique("op"),
         "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$HASH1158MARK",
     );
     op.insert(pool).await.expect("seed operator");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = unique("o");
         o.database_url = Some("postgres://app:URL1158MARK@db/t".into());
     });
@@ -415,7 +416,7 @@ async fn admin_created_provider_secret_is_encrypted(pool: &Pool) {
         Op::Eq,
         slug.clone(),
     )));
-    let row = rustango::sql::select_one_row_as_json(&query, &fields, pool)
+    let row = sql::select_one_row_as_json(&query, &fields, pool)
         .await
         .unwrap()
         .expect("provider row");
@@ -439,7 +440,7 @@ async fn admin_created_provider_secret_is_encrypted(pool: &Pool) {
     assert!(!detail.contains("plain-secret-1764"), "{detail}");
     assert!(!detail.contains(stored), "{detail}");
     // Sealed with this suite's key: no other suite sharing the table can open it.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         &format!("DELETE FROM rustango_shared_sso_providers WHERE id = {pk}"),
         Vec::new(),
         pool,
@@ -698,13 +699,12 @@ async fn admin_password_fields_apply_the_policy(pool: &Pool) {
 }
 
 async fn seed_operator(pool: &Pool, name: &str) -> i64 {
-    let mut op = rustango::tenancy::Operator::new(name.to_owned(), "x");
+    let mut op = Operator::new(name.to_owned(), "x");
     op.insert(pool).await.expect("seed operator");
     op.id.get().copied().unwrap()
 }
 
 async fn active_operators(pool: &Pool) -> Vec<i64> {
-    use rustango::tenancy::Operator;
     Operator::objects()
         .where_(Operator::active.eq(true))
         .fetch(pool)
@@ -719,7 +719,6 @@ async fn active_operators(pool: &Pool) -> Vec<i64> {
 async fn admin_keeps_the_last_active_operator(pool: &Pool) {
     let (a, b, c) = (unique("la"), unique("lb"), unique("lc"));
     // Earlier rows are shared: only the two seeded here stay active.
-    use rustango::tenancy::Operator;
     Operator::objects()
         .where_(Operator::active.eq(true))
         .update()
@@ -778,7 +777,6 @@ async fn admin_keeps_the_last_active_operator(pool: &Pool) {
 /// The console and the admin deactivating the last two operators at once
 /// leave one active: both lock the active rows in id order.
 async fn console_and_admin_race_keeps_one_active(pool: &Pool) {
-    use rustango::tenancy::Operator;
     let at = "2024-01-01T00:00";
     for round in 0..10 {
         Operator::objects()
@@ -838,17 +836,16 @@ async fn console_and_admin_race_keeps_one_active(pool: &Pool) {
 
 /// A link row pointing `user_id` at `source`'s user table; its subject.
 async fn seed_link(pool: &Pool, source: &str, user_id: i64) -> String {
-    use rustango::auth::sso::SsoLink;
     let subject = unique("sub");
     SsoLink {
-        id: rustango::sql::Auto::default(),
+        id: Auto::default(),
         provider_source: source.into(),
         provider_id: 1,
         issuer: "oidc".into(),
         subject: subject.clone(),
         key_sha256: rustango::auth::sso::link::key_sha256("oidc", &subject),
         user_id,
-        created_at: rustango::sql::Auto::default(),
+        created_at: Auto::default(),
         provisioned: false,
         last_used_at: None,
     }
@@ -862,19 +859,19 @@ async fn seed_link(pool: &Pool, source: &str, user_id: i64) -> String {
 /// shared test database may hold another suite's links to a reused user id,
 /// or its tenant settings: drop both, so only this suite's writes decide.
 async fn forget_stray_sso_rules(pool: &Pool, user_id: i64) {
-    rustango::auth::sso::SsoLink::objects()
+    SsoLink::objects()
         .filter("user_id", user_id)
         .delete_on(pool)
         .await
         .unwrap();
-    rustango::testkit::matrix::drop_table(pool, "rustango_sso_tenant_policy").await;
+    matrix::drop_table(pool, "rustango_sso_tenant_policy").await;
 }
 
 /// The `provider_source` of each link with these subjects, in order.
 async fn link_sources(pool: &Pool, subjects: &[&str]) -> Vec<Option<String>> {
     let mut out = Vec::new();
     for subject in subjects {
-        let rows = rustango::auth::sso::SsoLink::objects()
+        let rows = SsoLink::objects()
             .filter("subject", (*subject).to_owned())
             .fetch(pool)
             .await
@@ -928,7 +925,7 @@ async fn inline_delete_of_a_user_deletes_its_links(pool: &Pool) {
 
     // The next user of that id.
     let mut next = User::new(unique("nxt"), "x");
-    next.id = rustango::sql::Auto::Set(id);
+    next.id = Auto::Set(id);
     next.insert(pool).await.expect("same id again");
     let link = linked_user(pool, &key, &subject).await.unwrap();
     assert!(link.is_none(), "the old link signs in user {id}: {link:?}");
@@ -940,7 +937,6 @@ async fn inline_delete_of_a_user_deletes_its_links(pool: &Pool) {
 
 /// An inline row can neither delete nor deactivate the last active operator.
 async fn inline_rows_keep_the_last_active_operator(pool: &Pool) {
-    use rustango::tenancy::Operator;
     Operator::objects()
         .where_(Operator::active.eq(true))
         .update()
@@ -995,11 +991,67 @@ async fn deleting_a_user_deletes_its_links(pool: &Pool) {
     );
 }
 
+/// Deleting a user in the admin deletes its agent keys and passkeys, and no
+/// one else's: nothing of an account outlives it.
+#[cfg(all(feature = "mcp", feature = "passkey"))]
+async fn deleting_a_user_deletes_its_keys_and_passkeys(pool: &Pool) {
+    use rustango::auth::passkey;
+    use rustango::auth::passkey::WebauthnCredential;
+    use rustango::tenancy::agents::{create_skill, create_user_key, list_user_keys, AgentGrant};
+    passkey::ensure_table(pool).await.expect("passkey table");
+    let skill = create_skill(pool, &unique("skill"), "s", "d", "i", &[])
+        .await
+        .expect("skill");
+    let skill = *skill.id.get().expect("skill id");
+    let mut users = Vec::new();
+    for prefix in ["keygone", "keystays"] {
+        let name = unique(prefix);
+        let (status, body) = create_user(pool, &name, &secrets::password("pw-keys-gone")).await;
+        assert!(status.is_redirection(), "{status}: {body}");
+        let user_id = user_pk(pool, &name).await;
+        let key = create_user_key(pool, user_id, "laptop", &[])
+            .await
+            .expect("key");
+        let agent_id = *key.agent.id.get().expect("agent id");
+        AgentGrant::new(agent_id, skill)
+            .insert(pool)
+            .await
+            .expect("grant");
+        let mut credential = WebauthnCredential {
+            id: Auto::default(),
+            user_id,
+            credential_id: unique("cred"),
+            public_key: vec![1],
+            sign_count: 0,
+            label: String::new(),
+            created_at: Utc::now(),
+        };
+        credential.insert(pool).await.expect("passkey");
+        users.push((user_id, agent_id));
+    }
+    let uri = format!("/rustango_users/{}/delete", users[0].0);
+    let (status, body) = send(pool, Method::POST, &uri, String::new()).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    for ((user_id, agent_id), left) in users.into_iter().zip([0, 1]) {
+        let keys = list_user_keys(pool, user_id).await.expect("keys");
+        let passkeys = passkey::for_user(pool, user_id).await.expect("passkeys");
+        let grants = AgentGrant::objects()
+            .filter("agent_id", agent_id)
+            .fetch(pool)
+            .await
+            .expect("grants");
+        assert_eq!([keys.len(), passkeys.len(), grants.len()], [left; 3]);
+    }
+}
+
+#[cfg(not(all(feature = "mcp", feature = "passkey")))]
+async fn deleting_a_user_deletes_its_keys_and_passkeys(_: &Pool) {}
+
 /// POST a new link through a tenant (`tenant_db`) or single-database admin;
 /// whether the row was written.
 async fn admin_adds_link(pool: &Pool, tenant_db: bool, source: &str) -> bool {
     let subject = unique("asub");
-    let builder = rustango::admin::Builder::new(pool.clone()).admin_prefix("");
+    let builder = Builder::new(pool.clone()).admin_prefix("");
     let app = if tenant_db {
         builder.tenant_mode()
     } else {
@@ -1049,7 +1101,7 @@ async fn admin_link_sources_follow_the_database(pool: &Pool) {
     }
     // An edit cannot turn a tenant link into an admin one either.
     let subject = seed_link(pool, "tenant", 1).await;
-    let id = rustango::auth::sso::SsoLink::objects()
+    let id = SsoLink::objects()
         .filter("subject", subject.clone())
         .fetch(pool)
         .await
@@ -1065,7 +1117,7 @@ async fn admin_link_sources_follow_the_database(pool: &Pool) {
         ("subject", &subject),
         ("user_id", "2"),
     ]);
-    let app = rustango::admin::Builder::new(pool.clone())
+    let app = Builder::new(pool.clone())
         .admin_prefix("")
         .tenant_mode()
         .build();
@@ -1086,7 +1138,7 @@ async fn admin_link_sources_follow_the_database(pool: &Pool) {
         [Some("tenant".to_owned())]
     );
     let user_of = |subject: String| async move {
-        rustango::auth::sso::SsoLink::objects()
+        SsoLink::objects()
             .filter("subject", subject)
             .fetch(pool)
             .await
@@ -1106,7 +1158,7 @@ async fn admin_link_sources_follow_the_database(pool: &Pool) {
         ("subject", &subject),
         ("user_id", "2"),
     ]);
-    let resp = rustango::admin::Builder::new(pool.clone())
+    let resp = Builder::new(pool.clone())
         .admin_prefix("")
         .tenant_mode()
         .build()
@@ -1125,7 +1177,7 @@ async fn admin_link_sources_follow_the_database(pool: &Pool) {
 
     // A stored `admin` link in a tenant database: the refusal says the stored value is wrong.
     let subject = seed_link(pool, "admin", 1).await;
-    let id = rustango::auth::sso::SsoLink::objects()
+    let id = SsoLink::objects()
         .filter("subject", subject.clone())
         .fetch(pool)
         .await
@@ -1141,7 +1193,7 @@ async fn admin_link_sources_follow_the_database(pool: &Pool) {
         ("subject", &subject),
         ("user_id", "2"),
     ]);
-    let app = rustango::admin::Builder::new(pool.clone())
+    let app = Builder::new(pool.clone())
         .admin_prefix("")
         .tenant_mode()
         .build();
@@ -1157,14 +1209,14 @@ async fn admin_link_sources_follow_the_database(pool: &Pool) {
         .await
         .unwrap();
     let html = String::from_utf8(
-        axum::body::to_bytes(resp.into_body(), usize::MAX)
+        body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap()
             .to_vec(),
     )
     .unwrap();
     assert!(html.contains("stored provider_source"), "{html}");
-    let rows = rustango::auth::sso::SsoLink::objects()
+    let rows = SsoLink::objects()
         .filter("subject", subject)
         .fetch(pool)
         .await
@@ -1172,7 +1224,7 @@ async fn admin_link_sources_follow_the_database(pool: &Pool) {
     assert_eq!(rows[0].user_id, 1, "the edit is not saved");
     // Its links name users 1 and 2, whoever they are by the next suite.
     for user_id in [1_i64, 2] {
-        rustango::auth::sso::SsoLink::objects()
+        SsoLink::objects()
             .filter("user_id", user_id)
             .filter("provider_id", 1_i64)
             .delete_on(pool)
@@ -1200,6 +1252,7 @@ tri_dialect_test! {
         superuser_rows_are_superuser_only,
         admin_password_fields_apply_the_policy,
         deleting_a_user_deletes_its_links,
+        deleting_a_user_deletes_its_keys_and_passkeys,
         inline_delete_of_a_user_deletes_its_links,
         inline_rows_keep_the_last_active_operator,
         admin_link_sources_follow_the_database,

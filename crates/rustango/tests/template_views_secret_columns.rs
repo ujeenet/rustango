@@ -4,6 +4,7 @@
 
 #![cfg(all(feature = "sqlite", feature = "template_views"))]
 
+use axum::Router;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -40,7 +41,7 @@ pub struct Account {
 
 const CSRF: &str = "tvsecret-csrf-token-tvsecret-csrf-token-xxxx";
 
-fn app(pool: &Pool) -> axum::Router {
+fn app(pool: &Pool) -> Router {
     let mut t = rustango::templates::extensions::html_tera();
     t.add_raw_templates(vec![
         ("one.html", "{{ object | json_encode() | safe }}"),
@@ -189,7 +190,7 @@ fn context_fields_refuses_an_unknown_name() {
         .context_fields(&["note", "nope"]);
 }
 
-fn refusal(mount: impl FnOnce() -> axum::Router) -> String {
+fn refusal(mount: impl FnOnce() -> Router) -> String {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(mount())))
         .err()
         .and_then(|e| e.downcast_ref::<String>().cloned())
@@ -201,7 +202,7 @@ fn refusal(mount: impl FnOnce() -> axum::Router) -> String {
 async fn a_view_naming_a_credential_refuses_to_mount() {
     let pool = Backend::Sqlite.pool().await.expect("sqlite");
     let t = Arc::new(Tera::default());
-    let mounts: [(&str, Box<dyn FnOnce() -> axum::Router>); 6] = [
+    let mounts: [(&str, Box<dyn FnOnce() -> Router>); 6] = [
         ("update", {
             let (t, p) = (t.clone(), pool.clone());
             Box::new(move || {

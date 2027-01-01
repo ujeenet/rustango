@@ -10,7 +10,8 @@ use crate::auth::sso::policy::{RoleNames, SsoPendingSignup};
 use crate::auth::User;
 use crate::core::tenant::TenantSlug;
 use crate::core::Model as _;
-use crate::sql::{FetcherTx as _, Pool};
+use crate::sql;
+use crate::sql::{ExecError, FetcherTx as _, Pool};
 use crate::tenancy::TenancyError;
 
 pub use crate::auth::permissions::APPROVE_SIGNUP_CODENAME;
@@ -78,8 +79,8 @@ pub enum DecideError {
 }
 crate::sql::retry_error!(DecideError, [Storage]);
 
-impl From<crate::sql::ExecError> for DecideError {
-    fn from(e: crate::sql::ExecError) -> Self {
+impl From<ExecError> for DecideError {
+    fn from(e: ExecError) -> Self {
         Self::Storage(e.into())
     }
 }
@@ -151,7 +152,7 @@ pub async fn decide_signup(
     if by == DecidedBy::User(user_id) {
         return Err(DecideError::Forbidden);
     }
-    let mut tx = crate::sql::write_tx(pool).await?;
+    let mut tx = sql::write_tx(pool).await?;
     let Some(row) = SsoPendingSignup::objects()
         .filter("user_id", user_id)
         .fetch_tx(&mut tx)
@@ -165,8 +166,8 @@ pub async fn decide_signup(
     let gone = SsoPendingSignup::objects()
         .filter("user_id", user_id)
         .compile_delete()
-        .map_err(crate::sql::ExecError::from)?;
-    if crate::sql::delete_tx(&gone, &mut tx).await? != 1 {
+        .map_err(ExecError::from)?;
+    if sql::delete_tx(&gone, &mut tx).await? != 1 {
         return Err(DecideError::NotPending);
     }
     let mut unknown = Vec::new();
@@ -177,9 +178,9 @@ pub async fn decide_signup(
                 .update()
                 .set("active", true)
                 .compile()
-                .map_err(crate::sql::ExecError::from)?;
-            crate::sql::update_tx(&on, &mut tx).await?;
-            let held = RoleNames::parse_opt(row.held_roles.as_deref()).unwrap_or_default();
+                .map_err(ExecError::from)?;
+            sql::update_tx(&on, &mut tx).await?;
+            let held = RoleNames::stored(row.held_roles.as_deref());
             unknown = super::policy::signup::grant_held_tx(&mut tx, user_id, held.names()).await?;
         }
         SignupDecision::Reject => {
@@ -190,13 +191,13 @@ pub async fn decide_signup(
                     crate::auth::sso::LinkSource::Admin.as_str(),
                 )
                 .compile_delete()
-                .map_err(crate::sql::ExecError::from)?;
-            crate::sql::delete_tx(&links, &mut tx).await?;
+                .map_err(ExecError::from)?;
+            sql::delete_tx(&links, &mut tx).await?;
             let user = User::objects()
                 .filter("id", user_id)
                 .compile_delete()
-                .map_err(crate::sql::ExecError::from)?;
-            crate::sql::delete_tx(&user, &mut tx).await?;
+                .map_err(ExecError::from)?;
+            sql::delete_tx(&user, &mut tx).await?;
         }
     }
     tx.commit().await?;

@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use rustango::core::case::{case, value};
 use rustango::core::funcs::lower;
 use rustango::core::{Column as _, F};
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::{sqlx, Auto, PgPool};
 use rustango::Model;
 use tokio::sync::Mutex;
 
@@ -40,16 +40,16 @@ pub struct Post {
     pub maybe_label: Option<String>,
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn fresh(pool: &rustango::sql::PgPool) {
+async fn fresh(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "case_post" CASCADE"#)
         .execute(pool)
         .await

@@ -1,5 +1,7 @@
 //! The object a ViewSet puts around every success body.
 
+#[cfg(feature = "openapi")]
+use crate::api::openapi::Schema;
 use serde_json::{Map, Value};
 
 /// A fixed object around each success body, for clients that expect one
@@ -53,8 +55,7 @@ impl Envelope {
 
     /// The schema of [`Self::wrap`]: each constant is an `enum` of one value.
     #[cfg(feature = "openapi")]
-    pub(super) fn schema(&self, body: crate::api::openapi::Schema) -> crate::api::openapi::Schema {
-        use crate::api::openapi::Schema;
+    pub(super) fn schema(&self, body: Schema) -> Schema {
         let mut out = Schema::object().property(self.key.as_str(), body);
         for (name, value) in &self.fields {
             let type_ = match value {

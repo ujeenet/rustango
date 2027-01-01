@@ -3,6 +3,7 @@
 use super::*;
 use crate::core::{FieldSchema, FieldType, ModelSchema, WriteKind};
 use crate::migrate::scaffold;
+use std::fs;
 
 /// The layout every generated page extends; the first run writes it.
 const LAYOUT: (&str, &str) = ("views_base.html", include_str!("views_templates/base.html"));
@@ -56,7 +57,7 @@ pub(super) fn make_views_cmd<W: Write>(
         pool_module(&plan, &model, &crate_root)
     };
     write_generated(w, &module_file, body)?;
-    std::fs::create_dir_all(templates)?;
+    fs::create_dir_all(templates)?;
     let theme = if tenant {
         &site.tenant_theme
     } else {
@@ -70,12 +71,12 @@ pub(super) fn make_views_cmd<W: Write>(
             .1
             .replace("@APP@", &app_crate)
             .replace("@THEME@", theme);
-        std::fs::write(&layout, html)?;
+        fs::write(&layout, html)?;
         writeln!(w, "wrote {}", layout.display())?;
     }
     for (suffix, source) in PAGES {
         let path = templates.join(format!("{}{suffix}", plan.schema.table));
-        std::fs::write(&path, plan.fill(source))?;
+        fs::write(&path, plan.fill(source))?;
         writeln!(w, "wrote {}", path.display())?;
     }
 
@@ -205,10 +206,7 @@ impl Plan {
         self.shown
             .iter()
             .copied()
-            .filter(|f| {
-                f.accepts_input(WriteKind::Insert)
-                    && self.schema.soft_delete_column != Some(f.column)
-            })
+            .filter(|f| self.schema.takes_input(f, WriteKind::Insert))
             .collect()
     }
 

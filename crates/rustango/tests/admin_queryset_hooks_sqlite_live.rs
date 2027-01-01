@@ -11,7 +11,7 @@ use axum::http::{header, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::{Filter, Op, SqlValue};
 use rustango::sql::Pool;
-use rustango::Model;
+use rustango::{sql, Model};
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -45,7 +45,7 @@ fn build_app(pool: Pool) -> axum::Router {
 
 async fn fresh_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE qh_post (
             id       INTEGER PRIMARY KEY AUTOINCREMENT,
             title    TEXT NOT NULL,
@@ -56,7 +56,7 @@ async fn fresh_pool() -> Pool {
     )
     .await
     .expect("create");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "INSERT INTO qh_post (id, title, archived) VALUES \
          (1, 'Visible Post', 0), \
          (2, 'Archived Post', 1)",

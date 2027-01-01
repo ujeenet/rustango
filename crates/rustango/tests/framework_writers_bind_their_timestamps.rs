@@ -28,6 +28,10 @@
 //! value in the message.
 
 use rustango::core::SqlValue;
+use rustango::i18n::db;
+use rustango::orm::audit;
+use rustango::orm::audit::PendingEntry;
+use rustango::sql;
 use rustango::sql::Pool;
 
 /// The canonical shape, checked structurally rather than by matching a
@@ -50,14 +54,14 @@ fn assert_canonical(what: &str, stored: &str) {
 }
 
 async fn column(pool: &Pool, sql: &str) -> Vec<String> {
-    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(sql, Vec::new(), pool)
+    let rows: Vec<(String,)> = sql::raw_query_pool(sql, Vec::new(), pool)
         .await
         .expect("read back");
     rows.into_iter().map(|r| r.0).collect()
 }
 
 async fn exec(pool: &Pool, sql: &str) {
-    rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
+    sql::raw_execute_pool(sql, Vec::new(), pool)
         .await
         .expect("fixture DDL");
 }
@@ -85,8 +89,8 @@ async fn legacy_audit_table(pool: &Pool) {
     .await;
 }
 
-fn entry(pk: &str) -> rustango::orm::audit::PendingEntry {
-    rustango::orm::audit::PendingEntry::new(
+fn entry(pk: &str) -> PendingEntry {
+    PendingEntry::new(
         "post",
         pk.to_owned(),
         rustango::orm::audit::AuditOp::Update,
@@ -100,9 +104,7 @@ async fn audit_emit_one_binds_occurred_at() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
     legacy_audit_table(&pool).await;
 
-    rustango::orm::audit::emit_one(&pool, &entry("1"))
-        .await
-        .expect("emit");
+    audit::emit_one(&pool, &entry("1")).await.expect("emit");
 
     let stored = column(&pool, r#"SELECT "occurred_at" FROM "rustango_audit_log""#).await;
     assert_eq!(stored.len(), 1);
@@ -117,9 +119,7 @@ async fn audit_emit_many_binds_occurred_at() {
     legacy_audit_table(&pool).await;
 
     let entries: Vec<_> = (1..=3).map(|i| entry(&i.to_string())).collect();
-    rustango::orm::audit::emit_many(&pool, &entries)
-        .await
-        .expect("emit batch");
+    audit::emit_many(&pool, &entries).await.expect("emit batch");
 
     let stored = column(&pool, r#"SELECT "occurred_at" FROM "rustango_audit_log""#).await;
     assert_eq!(stored.len(), 3);
@@ -157,7 +157,7 @@ async fn keeping_the_last_entry_keeps_the_newest_one() {
     // partitions by that pair, so two different pks would each rank
     // first in their own partition and nothing would be deleted.
     let old = chrono::Utc::now() - chrono::Duration::days(365);
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"INSERT INTO "rustango_audit_log"
               ("entity_table", "entity_pk", "operation", "source", "changes", "occurred_at")
            VALUES ('post', '1', 'update', 'swept', '{}', ?)"#,
@@ -167,11 +167,9 @@ async fn keeping_the_last_entry_keeps_the_newest_one() {
     .await
     .expect("seed the swept row");
 
-    rustango::orm::audit::emit_one(&pool, &entry("1"))
-        .await
-        .expect("emit");
+    audit::emit_one(&pool, &entry("1")).await.expect("emit");
 
-    rustango::orm::audit::cleanup_keep_last_n(&pool, 1)
+    audit::cleanup_keep_last_n(&pool, 1)
         .await
         .expect("retention");
 
@@ -274,7 +272,7 @@ async fn translation_upsert_binds_both_timestamps() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
     legacy_translations_table(&pool).await;
 
-    rustango::i18n::db::upsert(&pool, "fr", "greeting", "Bonjour", "guard")
+    db::upsert(&pool, "fr", "greeting", "Bonjour", "guard")
         .await
         .expect("upsert");
 
@@ -293,12 +291,12 @@ async fn re_upserting_a_translation_advances_updated_at() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
     legacy_translations_table(&pool).await;
 
-    rustango::i18n::db::upsert(&pool, "fr", "greeting", "Bonjour", "guard")
+    db::upsert(&pool, "fr", "greeting", "Bonjour", "guard")
         .await
         .expect("insert branch");
     let first = column(&pool, r#"SELECT "updated_at" FROM "rustango_translations""#).await;
 
-    rustango::i18n::db::upsert(&pool, "fr", "greeting", "Salut", "guard")
+    db::upsert(&pool, "fr", "greeting", "Salut", "guard")
         .await
         .expect("conflict branch");
     let second = column(&pool, r#"SELECT "updated_at" FROM "rustango_translations""#).await;
@@ -418,7 +416,7 @@ async fn the_legacy_default_still_writes_the_legacy_shape() {
     // sorts below `'T'` (0x54), so a row written at 17:50 reads as
     // older than midnight of the same morning.
     let midnight = format!("{}T00:00:00.000000+00:00", &stored[0][..10]);
-    let hits: Vec<(i64,)> = rustango::sql::raw_query_pool(
+    let hits: Vec<(i64,)> = sql::raw_query_pool(
         r#"SELECT COUNT(*) FROM "rustango_audit_log" WHERE "occurred_at" < ?"#,
         vec![SqlValue::String(midnight.clone())],
         &pool,

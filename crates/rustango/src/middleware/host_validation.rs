@@ -39,6 +39,8 @@
 //!
 //! [`AllowedHostsLayer::from_settings_list`]: crate::middleware::host_validation::AllowedHostsLayer::from_settings_list
 
+use crate::http::api_errors::ApiError;
+use crate::http::urls;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -165,7 +167,7 @@ impl AllowedHostsLayer {
         if self.patterns.is_empty() {
             return true;
         }
-        let Some(host) = crate::http::urls::normalize_host(host) else {
+        let Some(host) = urls::normalize_host(host) else {
             return false;
         };
         self.patterns.iter().any(|p| p.matches(&host))
@@ -196,7 +198,7 @@ fn refuse(cfg: &AllowedHostsLayer, req: &Request<Body>) -> Option<Response<Body>
         return None;
     }
     // HTTP/2 sends `:authority`, not `Host`.
-    let host = crate::http::urls::request_authority(req.headers(), req.uri()).unwrap_or("");
+    let host = urls::request_authority(req.headers(), req.uri()).unwrap_or("");
     if cfg.permits(host) {
         None
     } else {
@@ -204,9 +206,7 @@ fn refuse(cfg: &AllowedHostsLayer, req: &Request<Body>) -> Option<Response<Body>
             "DisallowedHost: rejected Host header {host:?} — \
              add it to Settings.security.allowed_hosts to allow"
         );
-        let mut resp = Response::new(Body::from(msg));
-        *resp.status_mut() = StatusCode::BAD_REQUEST;
-        Some(resp)
+        Some(ApiError::rejection(StatusCode::BAD_REQUEST, &msg))
     }
 }
 
@@ -252,6 +252,33 @@ mod tests {
         let layer = AllowedHostsLayer::new(["example.com"]);
         assert!(layer.permits("example.com:8080"));
         assert!(layer.permits("example.com:443"));
+    }
+
+    /// The refusals of this layer and of the HTTPS redirect are in the app's
+    /// error format.
+    #[tokio::test]
+    async fn a_refused_host_is_in_the_error_format() {
+        use crate::http::error_format::{ErrorFormat, ErrorFormatRouterExt as _};
+        use crate::middleware::ssl_redirect::{SslRedirectLayer, SslRedirectRouterExt as _};
+        use tower::ServiceExt as _;
+        let app = || axum::Router::new().route("/", axum::routing::get(|| async {}));
+        let hosts = app().allowed_hosts(AllowedHostsLayer::new(["example.com"]));
+        let https = app().ssl_redirect(SslRedirectLayer::new());
+        for (app, host) in [(hosts, "evil.example"), (https, "a b")] {
+            let app = app.error_format(ErrorFormat::ProblemDetails);
+            let req = Request::builder()
+                .uri("/")
+                .header("host", host)
+                .body(Body::empty())
+                .unwrap();
+            let res = app.oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                res.headers()[axum::http::header::CONTENT_TYPE],
+                "application/problem+json",
+                "{host}"
+            );
+        }
     }
 
     #[test]

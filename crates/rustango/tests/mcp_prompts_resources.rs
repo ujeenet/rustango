@@ -8,7 +8,7 @@
 #![allow(irrefutable_let_patterns)]
 
 use rustango::mcp::{
-    get_prompt, list_prompts, list_resources, read_resource, McpAgent, McpContext,
+    codes, get_prompt, list_prompts, list_resources, read_resource, McpAgent, McpContext,
 };
 use rustango::sql::Pool;
 use rustango::tenancy::{add_skill_resource, create_skill};
@@ -92,7 +92,7 @@ async fn ungranted_prompt_is_refused() {
     let err = get_prompt(&c, json!({ "name": "secret" }))
         .await
         .expect_err("forbidden");
-    assert_eq!(err.code, rustango::mcp::codes::TOOL_FORBIDDEN);
+    assert_eq!(err.code, codes::TOOL_FORBIDDEN);
 }
 
 #[tokio::test]
@@ -143,5 +143,5 @@ async fn ungranted_resource_is_refused() {
     let err = read_resource(&c, json!({ "uri": "file://secret" }))
         .await
         .expect_err("forbidden");
-    assert_eq!(err.code, rustango::mcp::codes::TOOL_FORBIDDEN);
+    assert_eq!(err.code, codes::TOOL_FORBIDDEN);
 }

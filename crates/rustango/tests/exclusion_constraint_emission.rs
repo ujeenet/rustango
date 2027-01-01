@@ -13,7 +13,7 @@
 //! separate macro slice.
 
 use rustango::migrate::diff::render_changes_split_with_dialect;
-use rustango::migrate::{SchemaChange, SchemaSnapshot};
+use rustango::migrate::{invert, Operation, SchemaChange, SchemaSnapshot};
 #[cfg(feature = "sqlite")]
 use rustango::sql::Sqlite;
 use rustango::sql::{MySql, Postgres};
@@ -183,7 +183,6 @@ fn add_exclusion_defaults_using_to_gist_when_absent() {
 
 #[test]
 fn invert_add_exclusion_yields_drop() {
-    use rustango::migrate::{invert, Operation, SchemaSnapshot};
     let add = Operation::Schema(SchemaChange::AddExclusionConstraint {
         name: "n".into(),
         table: "t".into(),
@@ -203,7 +202,6 @@ fn invert_add_exclusion_yields_drop() {
 /// The inverse comes from the predecessor snapshot.
 #[test]
 fn invert_drop_exclusion_rebuilds_it_from_the_snapshot() {
-    use rustango::migrate::{invert, Operation, SchemaSnapshot};
     let drop = Operation::Schema(SchemaChange::DropExclusionConstraint {
         name: "n".into(),
         table: "t".into(),

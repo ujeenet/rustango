@@ -3,8 +3,9 @@
 //! [`crate::auth::object_permissions`]; its old paths stay re-exported here.
 
 use axum::http::request::Parts;
+use serde_json::Value;
 
-use crate::core::{Filter, ModelSchema, SelectQuery, SqlValue, WhereExpr};
+use crate::core::{FieldSchema, Filter, ModelSchema, SelectQuery, SqlValue, WhereExpr};
 
 pub use crate::auth::object_permissions::queryset_scopes_for as for_table;
 pub use crate::auth::object_permissions::QuerySetScopeFn as QuerySetHookFn;
@@ -81,8 +82,8 @@ impl RowScope {
 /// row's pk and `held` the row as read, so a link it holds is kept.
 pub(crate) struct LinkedWrite<'a> {
     pub(crate) values: &'a [(&'static str, SqlValue)],
-    pub(crate) stored: Option<(&'static crate::core::FieldSchema, &'a SqlValue)>,
-    pub(crate) held: Option<&'a serde_json::Value>,
+    pub(crate) stored: Option<(&'static FieldSchema, &'a SqlValue)>,
+    pub(crate) held: Option<&'a Value>,
 }
 
 /// The first of `writes` with an FK naming a target row this request cannot
@@ -93,7 +94,7 @@ pub(crate) async fn hidden_fk_target(
     parts: &Parts,
     owner: &'static ModelSchema,
     writes: &[LinkedWrite<'_>],
-) -> Result<Option<(usize, &'static crate::core::FieldSchema)>, crate::sql::ExecError> {
+) -> Result<Option<(usize, &'static FieldSchema)>, crate::sql::ExecError> {
     use crate::auth::object_permissions::{has_hook, is_allowed};
     use crate::fk_target::{first_hidden_in, FkTarget, FkWrite};
     let targets: Vec<FkTarget> = owner
@@ -135,9 +136,8 @@ pub(crate) async fn hidden_fk_target(
             stored: w.stored,
         })
         .collect();
-    let admits = |t: &FkTarget, row: &serde_json::Value| {
-        is_allowed(t.rows.model.table, "view", parts, Some(row))
-    };
+    let admits =
+        |t: &FkTarget, row: &Value| is_allowed(t.rows.model.table, "view", parts, Some(row));
     let owner_scope: Vec<WhereExpr> = RowScope::of(owner, parts)
         .0
         .into_iter()
@@ -147,12 +147,7 @@ pub(crate) async fn hidden_fk_target(
 }
 
 /// `row` stores `value` in `column`, read the way the edit form shows it.
-fn holds(
-    owner: &'static ModelSchema,
-    row: &serde_json::Value,
-    column: &str,
-    value: &SqlValue,
-) -> bool {
+fn holds(owner: &'static ModelSchema, row: &Value, column: &str, value: &SqlValue) -> bool {
     owner.field_by_column(column).is_some_and(|f| {
         let shown = crate::forms::input_value::render_value_for_input_json(row, f);
         crate::forms::parse_form_value(f, Some(&shown)).is_ok_and(|v| v == *value)

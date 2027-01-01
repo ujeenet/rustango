@@ -3,13 +3,17 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit"))]
 
-use std::sync::Arc;
+use axum::response::IntoResponse;
+use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
+use std::env;
+use std::sync::atomic::AtomicU64;
+use std::sync::{atomic, Arc};
 
 use axum::body::{to_bytes, Body};
-use axum::http::{Request, StatusCode};
+use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use rustango::core::Model as _;
-use rustango::sql::{Auto, FetcherPool as _};
+use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::tenancy::{admin::TenantAdminBuilder, branding, HeaderResolver, TenantDb};
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::Model;
@@ -28,11 +32,9 @@ pub struct Widget {
 rustango::register_admin_view!(
     "ten_admin_widget",
     "framed",
-    axum::http::Method::GET,
+    Method::GET,
     "Framed",
-    |pool: rustango::sql::Pool, req: Request<Body>| async move {
-        use axum::response::IntoResponse;
-        use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
+    |pool: Pool, req: Request<Body>| async move {
         let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
             return StatusCode::FORBIDDEN.into_response();
         };
@@ -55,23 +57,18 @@ pub struct Own {
     pub label: String,
 }
 
-rustango::register_admin_view!(
-    "ten_admin_own",
-    "",
-    axum::http::Method::GET,
-    "Own",
-    |pool: rustango::sql::Pool, req: Request<Body>| async move {
-        use axum::response::IntoResponse;
-        use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
-        let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
-            return StatusCode::FORBIDDEN.into_response();
-        };
-        let rows = Own::objects().fetch(&pool).await.unwrap();
-        let labels: Vec<_> = rows.into_iter().map(|w| w.label).collect();
-        let text = format!("own=[{}]", labels.join(" "));
-        ctx.render(AdminPage::new("Own", AdminHtml::text(&text)))
-    },
-);
+rustango::register_admin_view!("ten_admin_own", "", Method::GET, "Own", |pool: Pool,
+                                                                         req: Request<
+    Body,
+>| async move {
+    let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let rows = Own::objects().fetch(&pool).await.unwrap();
+    let labels: Vec<_> = rows.into_iter().map(|w| w.label).collect();
+    let text = format!("own=[{}]", labels.join(" "));
+    ctx.render(AdminPage::new("Own", AdminHtml::text(&text)))
+},);
 
 /// The tenant admin, tenants picked by `x-org: <slug>`.
 fn app<DB: TenantDb>(tt: &TwoTenants<DB>, show: &[&'static str]) -> Router {
@@ -175,7 +172,7 @@ async fn own_pages_replace_the_generic_ones<DB: TenantDb>(tt: &TwoTenants<DB>) {
                 .method(method)
                 .uri(uri)
                 .header("x-org", tt.slug(side))
-                .header(axum::http::header::COOKIE, "rustango_csrf=t")
+                .header(header::COOKIE, "rustango_csrf=t")
                 .header("x-csrf-token", "t")
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from("label=taken&action=delete_selected&_selected=1"))
@@ -209,7 +206,7 @@ async fn the_grant_forms_suggest_codenames<DB: TenantDb>(tt: &TwoTenants<DB>) {
 /// Tenant A's brand renders on A's admin, and not on B's.
 async fn tenant_admin_renders_brand_overrides<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let tmp = tempfile::tempdir().expect("tempdir");
-    std::env::set_var(branding::BRAND_STORAGE_ROOT_ENV, tmp.path());
+    env::set_var(branding::BRAND_STORAGE_ROOT_ENV, tmp.path());
     let mut org = tt.org(Side::A).clone();
     org.brand_name = Some("Acme Branded".into());
     org.brand_tagline = Some("Where work happens".into());
@@ -222,7 +219,7 @@ async fn tenant_admin_renders_brand_overrides<DB: TenantDb>(tt: &TwoTenants<DB>)
     let app = app(tt, &[]);
     let body = get(&app, tt, Side::A, "/").await;
     let other = get(&app, tt, Side::B, "/").await;
-    std::env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
+    env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
 
     // Brand name surfaces in the sidebar and breadcrumb.
     assert!(
@@ -256,10 +253,10 @@ async fn tenant_admin_renders_brand_overrides<DB: TenantDb>(tt: &TwoTenants<DB>)
     }
 }
 
-static UNIQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static UNIQ: AtomicU64 = AtomicU64::new(0);
 
 fn next_ip() -> std::net::SocketAddr {
-    let n = UNIQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let n = UNIQ.fetch_add(1, atomic::Ordering::SeqCst);
     format!("10.77.{}.{}:4000", (n >> 8) & 255, n & 255)
         .parse()
         .unwrap()
@@ -276,8 +273,8 @@ async fn admin_login<DB: TenantDb>(
     let mut req = Request::builder()
         .method("POST")
         .uri("/__login")
-        .header(axum::http::header::HOST, tt.host(side))
-        .header(axum::http::header::COOKIE, "rustango_csrf=t")
+        .header(header::HOST, tt.host(side))
+        .header(header::COOKIE, "rustango_csrf=t")
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Body::from(format!(
             "_csrf=t&username={user}&password={pass}"
@@ -295,7 +292,7 @@ async fn tenant_admin_lockout_stays_in_its_tenant<DB: TenantDb>(tt: &TwoTenants<
     let name = format!(
         "lock{}x{}",
         std::process::id(),
-        UNIQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        UNIQ.fetch_add(1, atomic::Ordering::SeqCst)
     );
     let hash = rustango::auth::passwords::hash(PASS).unwrap();
     for side in [Side::A, Side::B] {
@@ -330,7 +327,7 @@ async fn tenant_admin_lockout_stays_in_its_tenant<DB: TenantDb>(tt: &TwoTenants<
     assert!(
         other
             .headers()
-            .get_all(axum::http::header::SET_COOKIE)
+            .get_all(header::SET_COOKIE)
             .iter()
             .any(|v| v.to_str().is_ok_and(|v| v.starts_with(&session))),
         "B's login set no session"

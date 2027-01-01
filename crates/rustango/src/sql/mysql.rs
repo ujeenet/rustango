@@ -7,6 +7,8 @@
 //! [`SqlError::OpNotSupportedInDialect`] from the writers.
 
 use std::borrow::Cow;
+use std::fmt;
+use std::sync::LazyLock;
 
 use crate::core::{
     AggregateQuery, BulkInsertQuery, BulkUpdateQuery, ConflictClause, CountQuery, DeleteQuery,
@@ -21,13 +23,20 @@ use super::writers::{
     write_aggregate, write_bulk_insert, write_count, write_delete, write_insert,
     write_insert_select, write_select, write_update, Sql,
 };
-use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
+use super::{dialect, writers, CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
 use crate::core::{DateKind, WeekStart};
 use crate::query::DateTimeKind;
 
 /// The insert id a skipped `DoNothing` insert reports. No auto-increment
 /// column reaches it: a signed BIGINT stops at 2^63 - 1.
-pub(crate) const SKIPPED_INSERT_ID: u64 = u64::MAX;
+const SKIPPED_INSERT_ID: u64 = u64::MAX;
+
+/// Whether a `DoNothing` insert skipped the row. The affected count cannot
+/// say: a skip reports one row too.
+#[cfg(feature = "mysql")]
+pub(crate) fn skipped_insert(done: &sqlx::mysql::MySqlQueryResult) -> bool {
+    done.last_insert_id() == SKIPPED_INSERT_ID
+}
 
 /// The scale of a model's `DECIMAL(65, 28)` column: `rust_decimal`'s 28
 /// fractional digits.
@@ -216,7 +225,7 @@ impl MySql {
         query: Cow<'_, InsertQuery>,
     ) -> Result<CompiledStatement, SqlError> {
         let mut b = Sql::with_capacity(self, query.values.len());
-        super::writers::write_insert_rows(&mut b, query)?;
+        writers::write_insert_rows(&mut b, query)?;
         b.finish()
     }
 }
@@ -232,7 +241,7 @@ impl Dialect for MySql {
         false
     }
 
-    fn list_bind(&self, first: &crate::core::SqlValue) -> Option<ListBind> {
+    fn list_bind(&self, first: &SqlValue) -> Option<ListBind> {
         use crate::core::SqlValue as V;
         matches!(
             first,
@@ -339,7 +348,7 @@ impl Dialect for MySql {
     /// MySQL quotes with backticks, and an embedded backtick is
     /// doubled, so any name comes out valid.
     fn push_quoted_ident(&self, out: &mut String, name: &str) {
-        super::dialect::push_quoted_with(out, name, '`');
+        dialect::push_quoted_with(out, name, '`');
     }
 
     /// MySQL reads `\` as an escape inside a string literal under the
@@ -711,7 +720,7 @@ impl Dialect for MySql {
     }
 
     fn column_types_sql(&self) -> &'static str {
-        static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        static SQL: LazyLock<String> = LazyLock::new(|| {
             let mut sql = "SELECT CAST(c.COLUMN_NAME AS CHAR), CAST(".to_owned();
             DATA_TYPE.write(&mut sql);
             sql.push_str(
@@ -791,19 +800,8 @@ impl Dialect for MySql {
             "now()" | "NOW()" | "current_timestamp" | "CURRENT_TIMESTAMP" => {
                 return format!("({})", self.utc_now_sql());
             }
-            e if super::dialect::is_uuid_expr(e) => return "(UUID())".to_owned(),
-            _ => {
-                if let Some(idx) = out.rfind("::") {
-                    let suffix = &out[idx + 2..];
-                    if !suffix.is_empty()
-                        && suffix
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    {
-                        out.truncate(idx);
-                    }
-                }
-            }
+            e if dialect::is_uuid_expr(e) => return "(UUID())".to_owned(),
+            e => out = dialect::strip_pg_cast(e).to_owned(),
         }
         let renders_as_lob = ty.eq_ignore_ascii_case("json")
             || ty.eq_ignore_ascii_case("binary")
@@ -1193,8 +1191,8 @@ impl Dialect for MySql {
         _qualified_col: &str,
         _placeholder: &str,
         word: bool,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: if word {
                 "trigram_word_similar (%>) — pg_trgm is Postgres-only"
             } else {
@@ -1212,8 +1210,8 @@ impl Dialect for MySql {
         _sql: &mut String,
         _qualified_col: &str,
         _placeholder: &str,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: "search (__search) — full-text search shape is Postgres-only; \
                  use MySQL `MATCH … AGAINST` via a raw predicate",
             dialect: "mysql",
@@ -1227,8 +1225,8 @@ impl Dialect for MySql {
         _qualified_col: &str,
         _placeholder: &str,
         _op: &'static str,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: "array operators (@>, <@, &&) — PG ArrayField is Postgres-only; \
                  use JSON columns + JSON-shape operators on MySQL",
             dialect: "mysql",
@@ -1242,8 +1240,8 @@ impl Dialect for MySql {
         _qualified_col: &str,
         _placeholder: &str,
         _op: &'static str,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: "range operators (@>, <@, &&, <<, >>, -|-) — PG RangeField is Postgres-only; \
                  store lo/hi as separate columns on MySQL",
             dialect: "mysql",
@@ -1558,7 +1556,7 @@ pub(crate) async fn stop_statement(pool: &crate::sql::MySqlPool, id: u64) {
 
 /// Bound prefix + SHA1 of the bound target database, never the session's:
 /// 57 chars, under MySQL's 64-char cap, and the name `SHA1(DATABASE())` gave.
-fn my_db_lock_name(prefix: impl std::fmt::Display, database: impl std::fmt::Display) -> String {
+fn my_db_lock_name(prefix: impl fmt::Display, database: impl fmt::Display) -> String {
     format!("CONCAT({prefix}, SHA1({database}))")
 }
 
@@ -1671,10 +1669,10 @@ fn write_my_json_has_keys<P: AsRef<str>>(
 /// and gets `(SELECT ? AS pk, … UNION ALL SELECT …) AS d` instead. It lives
 /// here rather than in `writers` because the syntax is MySQL's own.
 fn write_mysql_bulk_update(
-    b: &mut crate::sql::writers::Sql<'_>,
-    query: Cow<'_, crate::core::BulkUpdateQuery>,
+    b: &mut Sql<'_>,
+    query: Cow<'_, BulkUpdateQuery>,
 ) -> Result<(), SqlError> {
-    let (query, pk_field, rows) = crate::sql::writers::split_bulk_update(query)?;
+    let (query, pk_field, rows) = writers::split_bulk_update(query)?;
     let columns: Vec<String> = std::iter::once(pk_field.column)
         .chain(query.update_columns.iter().copied())
         .map(|c| b.d.quote_ident(c))
@@ -1740,7 +1738,9 @@ fn write_mysql_bulk_update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::FieldType;
+    use crate::core::{FieldType, Filter, Op, WhereExpr};
+    use crate::sql::Postgres;
+    use serde_json::json;
 
     /// Compared to a subquery, the pair reads every table on the server
     /// (4,600 rows against 25 on one with 4,300 tables).
@@ -1823,7 +1823,8 @@ mod tests {
     #[test]
     fn quote_literal_escapes_backslash_and_quote() {
         assert_eq!(MySql.quote_literal(r"a\'b"), r"'a\\''b'");
-        assert_eq!(crate::sql::Postgres.quote_literal(r"a\'b"), r"'a\''b'");
+        assert_eq!(Postgres.quote_literal(r"a\'b"), r"E'a\\''b'");
+        assert_eq!(Postgres.quote_literal("a'b"), "'a''b'");
     }
 
     #[test]
@@ -1947,6 +1948,10 @@ mod tests {
             MySql.translate_default_expr("''", "string", Some(500)),
             "''"
         );
+        assert_eq!(
+            MySql.translate_default_expr("'x'::character varying", "string", Some(20)),
+            "'x'"
+        );
         // Non-LOB scalars are never wrapped.
         assert_eq!(MySql.translate_default_expr("0", "i64", None), "0");
         // now() is UTC whatever the session zone, in the expression form.
@@ -1964,7 +1969,6 @@ mod tests {
     fn supports_op_accepts_every_operator_after_batch4() {
         // ILIKE, IS DISTINCT FROM and the JSONB operators all
         // translate, so `supports_op` is true for every one.
-        use crate::core::Op;
         for op in [
             Op::Eq,
             Op::Ne,
@@ -2083,11 +2087,10 @@ mod tests {
     /// Rounded up to whole seconds. MySQL refuses the row lock setting as a hint.
     #[test]
     fn a_lock_wait_limit_is_the_statements_own() {
-        use crate::core::{Assignment, InsertQuery, SqlValue, UpdateQuery, WhereExpr};
-        static T: crate::core::ModelSchema = {
-            const ID: crate::core::FieldSchema =
-                crate::core::FieldSchema::new("id", "id", FieldType::I64);
-            let mut t = crate::core::ModelSchema::new("T", "t");
+        use crate::core::Assignment;
+        static T: ModelSchema = {
+            const ID: FieldSchema = FieldSchema::new("id", "id", FieldType::I64);
+            let mut t = ModelSchema::new("T", "t");
             t.fields = &[ID];
             t
         };
@@ -2151,7 +2154,6 @@ mod tests {
     /// A bound `Auto` PK can clash like any key.
     #[test]
     fn conflict_do_update_refuses_a_bound_auto_pk() {
-        use crate::core::{InsertQuery, SqlValue};
         let base = with_pk(
             empty_model_with(
                 "acct",
@@ -2160,19 +2162,18 @@ mod tests {
             "id",
             true,
         );
-        let fields: Vec<crate::core::FieldSchema> = base
+        let fields: Vec<FieldSchema> = base
             .fields
             .iter()
-            .map(|f| crate::core::FieldSchema {
+            .map(|f| FieldSchema {
                 unique: f.column == "email",
                 ..*f
             })
             .collect();
-        let model: &'static crate::core::ModelSchema =
-            Box::leak(Box::new(crate::core::ModelSchema {
-                fields: Box::leak(fields.into_boxed_slice()),
-                ..*base
-            }));
+        let model: &'static ModelSchema = Box::leak(Box::new(ModelSchema {
+            fields: Box::leak(fields.into_boxed_slice()),
+            ..*base
+        }));
         let upsert = |columns: Vec<&'static str>, values| {
             InsertQuery::new(model, columns, values).on_conflict(ConflictClause::DoUpdate {
                 target: vec!["email"],
@@ -2196,7 +2197,6 @@ mod tests {
     /// A bound uuid PK clashes unless the writer marks it generated.
     #[test]
     fn conflict_do_update_trusts_only_a_generated_uuid_pk() {
-        use crate::core::{InsertQuery, SqlValue};
         let base = with_pk(
             empty_model_with(
                 "item",
@@ -2205,19 +2205,18 @@ mod tests {
             "id",
             true,
         );
-        let fields: Vec<crate::core::FieldSchema> = base
+        let fields: Vec<FieldSchema> = base
             .fields
             .iter()
-            .map(|f| crate::core::FieldSchema {
+            .map(|f| FieldSchema {
                 unique: f.column == "name",
                 ..*f
             })
             .collect();
-        let model: &'static crate::core::ModelSchema =
-            Box::leak(Box::new(crate::core::ModelSchema {
-                fields: Box::leak(fields.into_boxed_slice()),
-                ..*base
-            }));
+        let model: &'static ModelSchema = Box::leak(Box::new(ModelSchema {
+            fields: Box::leak(fields.into_boxed_slice()),
+            ..*base
+        }));
         let q = InsertQuery::new(
             model,
             vec!["id", "name"],
@@ -2242,7 +2241,6 @@ mod tests {
 
     #[test]
     fn ilike_translates_to_lower_like_lower() {
-        use crate::core::{Filter, Op, SelectQuery, SqlValue, WhereExpr};
         let model = empty_model_with("users", &[("name", FieldType::String)]);
         let q = SelectQuery {
             model,
@@ -2279,7 +2277,6 @@ mod tests {
 
     #[test]
     fn not_ilike_translates_to_not_like() {
-        use crate::core::{Filter, Op, SelectQuery, SqlValue, WhereExpr};
         let model = empty_model_with("users", &[("name", FieldType::String)]);
         let q = SelectQuery {
             model,
@@ -2312,7 +2309,6 @@ mod tests {
 
     #[test]
     fn is_distinct_from_translates_to_not_null_safe_eq() {
-        use crate::core::{Filter, Op, SelectQuery, SqlValue, WhereExpr};
         let model = empty_model_with("users", &[("email", FieldType::String)]);
         let q = SelectQuery {
             model,
@@ -2345,7 +2341,6 @@ mod tests {
 
     #[test]
     fn is_not_distinct_from_translates_to_null_safe_eq() {
-        use crate::core::{Filter, Op, SelectQuery, SqlValue, WhereExpr};
         let model = empty_model_with("users", &[("email", FieldType::String)]);
         let q = SelectQuery {
             model,
@@ -2380,7 +2375,6 @@ mod tests {
 
     #[test]
     fn json_contains_translates_to_json_contains_function() {
-        use crate::core::{Filter, Op, SelectQuery, SqlValue, WhereExpr};
         let model = empty_model_with("posts", &[("meta", FieldType::Json)]);
         let q = SelectQuery {
             model,
@@ -2389,7 +2383,7 @@ mod tests {
             where_clause: WhereExpr::Predicate(Filter {
                 column: "meta",
                 op: Op::JsonContains,
-                value: SqlValue::Json(serde_json::json!({"k": "v"})),
+                value: SqlValue::Json(json!({"k": "v"})),
             }),
             search: None,
             order_by: vec![],
@@ -2414,7 +2408,6 @@ mod tests {
 
     #[test]
     fn json_contained_by_swaps_argument_order() {
-        use crate::core::{Filter, Op, SelectQuery, SqlValue, WhereExpr};
         let model = empty_model_with("posts", &[("meta", FieldType::Json)]);
         let q = SelectQuery {
             model,
@@ -2423,7 +2416,7 @@ mod tests {
             where_clause: WhereExpr::Predicate(Filter {
                 column: "meta",
                 op: Op::JsonContainedBy,
-                value: SqlValue::Json(serde_json::json!({"k": "v"})),
+                value: SqlValue::Json(json!({"k": "v"})),
             }),
             search: None,
             order_by: vec![],
@@ -2448,7 +2441,6 @@ mod tests {
 
     #[test]
     fn json_has_key_translates_to_contains_path_with_concat() {
-        use crate::core::{Filter, Op, SelectQuery, SqlValue, WhereExpr};
         let model = empty_model_with("posts", &[("meta", FieldType::Json)]);
         let q = SelectQuery {
             model,
@@ -2483,7 +2475,6 @@ mod tests {
 
     #[test]
     fn json_has_any_keys_translates_to_contains_path_one() {
-        use crate::core::{Filter, Op, SelectQuery, SqlValue, WhereExpr};
         let model = empty_model_with("posts", &[("meta", FieldType::Json)]);
         let q = SelectQuery {
             model,
@@ -2522,7 +2513,6 @@ mod tests {
 
     #[test]
     fn json_has_all_keys_uses_all_mode() {
-        use crate::core::{Filter, Op, SelectQuery, SqlValue, WhereExpr};
         let model = empty_model_with("posts", &[("meta", FieldType::Json)]);
         let q = SelectQuery {
             model,
@@ -2560,7 +2550,6 @@ mod tests {
 
     #[test]
     fn bulk_update_translates_to_inner_join_values_row() {
-        use crate::core::{BulkUpdateQuery, SqlValue};
         let model = empty_model_with(
             "users",
             &[("id", FieldType::I64), ("name", FieldType::String)],
@@ -2594,11 +2583,11 @@ mod tests {
     /// Copy `model` with `pk_col` marked as the primary key, `auto`
     /// making it auto-increment.
     fn with_pk(
-        model: &'static crate::core::ModelSchema,
+        model: &'static ModelSchema,
         pk_col: &'static str,
         auto: bool,
-    ) -> &'static crate::core::ModelSchema {
-        let new_fields: Vec<crate::core::FieldSchema> = model
+    ) -> &'static ModelSchema {
+        let new_fields: Vec<FieldSchema> = model
             .fields
             .iter()
             .map(|f| {
@@ -2610,8 +2599,8 @@ mod tests {
                 f
             })
             .collect();
-        let leaked: &'static [crate::core::FieldSchema] = Box::leak(new_fields.into_boxed_slice());
-        Box::leak(Box::new(crate::core::ModelSchema {
+        let leaked: &'static [FieldSchema] = Box::leak(new_fields.into_boxed_slice());
+        Box::leak(Box::new(ModelSchema {
             fields: leaked,
             ..*model
         }))
@@ -2623,7 +2612,6 @@ mod tests {
 
     #[test]
     fn select_emits_backticks_and_question_marks() {
-        use crate::core::{Filter, Op, SelectQuery, SqlValue, WhereExpr};
         let model = empty_model_with(
             "users",
             &[("id", FieldType::I64), ("name", FieldType::String)],
@@ -2665,7 +2653,6 @@ mod tests {
     fn insert_with_returning_errors() {
         // MySQL has no RETURNING, so the writer errors rather than
         // emit SQL the parser would reject.
-        use crate::core::{InsertQuery, SqlValue};
         let model = empty_model_with(
             "users",
             &[("id", FieldType::I64), ("name", FieldType::String)],
@@ -2692,12 +2679,12 @@ mod tests {
     fn empty_model_with(
         table: &'static str,
         fields: &[(&'static str, FieldType)],
-    ) -> &'static crate::core::ModelSchema {
+    ) -> &'static ModelSchema {
         // Build a minimal ModelSchema for tests. Fields are leaked
         // for `'static` lifetime — fine in test code.
-        let field_vec: Vec<crate::core::FieldSchema> = fields
+        let field_vec: Vec<FieldSchema> = fields
             .iter()
-            .map(|(col, ty)| crate::core::FieldSchema {
+            .map(|(col, ty)| FieldSchema {
                 name: col,
                 column: col,
                 ty: *ty,
@@ -2726,8 +2713,8 @@ mod tests {
                 decimal: None,
             })
             .collect();
-        let leaked: &'static [crate::core::FieldSchema] = Box::leak(field_vec.into_boxed_slice());
-        Box::leak(Box::new(crate::core::ModelSchema {
+        let leaked: &'static [FieldSchema] = Box::leak(field_vec.into_boxed_slice());
+        Box::leak(Box::new(ModelSchema {
             name: table,
             table,
             table_schema: None,

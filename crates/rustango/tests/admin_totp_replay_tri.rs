@@ -11,6 +11,7 @@ use rustango::auth::totp::{self, TotpSecret};
 use rustango::core::Model as _;
 use rustango::sql::Pool;
 use rustango::tri_dialect_test;
+use std::time::SystemTime;
 
 const UID: i64 = 41;
 
@@ -31,7 +32,7 @@ async fn enroll(pool: &Pool) -> TotpSecret {
 
 async fn a_code_is_accepted_once(pool: &Pool) {
     let secret = enroll(pool).await;
-    let now = std::time::SystemTime::now()
+    let now = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
@@ -172,7 +173,7 @@ async fn an_unconfirmed_code_does_not_redeem(pool: &Pool) {
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now()
+    SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs()

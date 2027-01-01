@@ -227,3 +227,22 @@ fn fields_named_like_generated_locals_parse() {
     let errors = ShadowForm::parse(&payload(&[("data", "d")])).unwrap_err();
     assert!(!errors.get("after").is_empty());
 }
+
+/// A value that is no number was also told it is too small.
+#[test]
+fn a_value_that_does_not_parse_gets_one_error() {
+    #[derive(Form, Debug)]
+    #[allow(dead_code)]
+    struct AgeForm {
+        #[form(min = 18)]
+        age: i32,
+        #[form(min_length = 3)]
+        name: String,
+    }
+    for data in [payload(&[("age", "abc")]), payload(&[])] {
+        let errors = AgeForm::parse(&data).unwrap_err();
+        for field in ["age", "name"] {
+            assert_eq!(errors.fields()[field].len(), 1, "{field}: {errors:?}");
+        }
+    }
+}

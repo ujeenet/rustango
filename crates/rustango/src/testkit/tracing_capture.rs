@@ -1,6 +1,7 @@
 //! A `tracing_subscriber` writer that keeps what it was given, so a test
 //! can assert on rendered log lines.
 
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Clones share one buffer. Pass it to `.with_writer(..)` and read it
@@ -18,15 +19,15 @@ impl CaptureWriter {
     }
 }
 
-impl std::io::Write for CaptureWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+impl io::Write for CaptureWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .extend_from_slice(buf);
         Ok(buf.len())
     }
-    fn flush(&mut self) -> std::io::Result<()> {
+    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }

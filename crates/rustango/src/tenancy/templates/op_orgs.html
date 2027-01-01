@@ -5,8 +5,7 @@
 
 {#- Where a decommission reports back: it removes the tenant, so there
     is no tenant page left to return to. -#}
-{% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
-{% if notice %}<div class="alert alert-notice">{{ notice }}</div>{% endif %}
+{% include "_op_messages.html" %}
 {% if maintenance | default(value=[]) | length > 0 %}
 <div class="alert alert-error">
   Migrations must be run: these tenants failed to migrate and answer 503 until they do.

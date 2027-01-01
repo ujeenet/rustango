@@ -1,12 +1,11 @@
-{% extends "_auth_base.html" %}
+{% extends "_tenant_base.html" %}
 {% block title %}Sign in — {{ brand_name | default(value=tenant_name) }}{% endblock title %}
-{% block brand_name %}{{ brand_name | default(value=tenant_name) }}{% endblock brand_name %}
 {% block main %}
   <div>
     <h1>Sign in</h1>
     <p class="lead sub">Sign in to <strong>{{ tenant_name | default(value=tenant_slug) }}</strong></p>
   </div>
-  {% if error %}<div class="error" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>{{ error }}</span></div>{% endif %}
+  {% include "_login_error.html" %}
   {% if sso_notice %}<div class="error" role="alert"><span>{{ sso_notice }}{% if sso_denied_note %}<br>{{ sso_denied_note }}{% endif %}</span></div>{% endif %}
   <form class="card-form" method="post" action="{{ login_url | default(value='/__login') }}">
     {% if password_form | default(value=true) %}
@@ -14,13 +13,7 @@
       <label for="username">{{ login_label | default(value="Username") }}</label>
       <input type="{{ login_input_type | default(value="text") }}" id="username" name="username" autocomplete="{{ login_autocomplete | default(value="username") }}"{% if username %} value="{{ username }}"{% else %} autofocus{% endif %} required>
     </div>
-    <div class="field">
-      <label for="password">Password</label>
-      <div class="pw-wrap">
-        <input type="password" id="password" name="password" autocomplete="current-password"{% if username %} autofocus{% endif %} required>
-        <button type="button" class="pw-toggle" data-rustango-pw-toggle aria-label="Show password" aria-pressed="false"><svg class="icon when-hidden" aria-hidden="true"><use href="#i-eye"/></svg><svg class="icon when-shown" aria-hidden="true"><use href="#i-eye-off"/></svg></button>
-      </div>
-    </div>
+    {% include "_password_field.html" %}
     <input type="hidden" name="next" value="{{ next }}">
     {# Login CSRF: without this an attacker can sign the victim's
        browser into an attacker-controlled account. #}
@@ -30,10 +23,6 @@
   </form>
   {% if sso_enabled %}
   {% if password_form | default(value=true) %}<div class="sso-divider divider"><span>or</span></div>{% endif %}
-  <div class="sso-list">
-  {% for p in sso_providers %}
-  <a class="sso-button btn btn-secondary" href="{{ p.login_url }}"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-key"/></svg>{{ p.label }}</a>
-  {% endfor %}
-  </div>
+  {% include "_sso_buttons.html" %}
   {% endif %}
 {% endblock main %}

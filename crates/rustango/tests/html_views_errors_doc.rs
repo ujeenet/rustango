@@ -6,6 +6,10 @@
 
 #![cfg(feature = "template_views")]
 
+#[cfg(feature = "config")]
+use rustango::config::Settings;
+use rustango::templates::extensions;
+use std::io;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -21,9 +25,9 @@ struct Project {
     name: String,
 }
 
-async fn find_project(slug: &str) -> Result<Option<Project>, std::io::Error> {
+async fn find_project(slug: &str) -> Result<Option<Project>, io::Error> {
     match slug {
-        "down" => Err(std::io::Error::other("db: password=hunter2")),
+        "down" => Err(io::Error::other("db: password=hunter2")),
         "acme" => Ok(Some(Project {
             name: "Acme".into(),
         })),
@@ -50,7 +54,7 @@ async fn archived() -> impl IntoResponse {
 
 /// The two example templates from the page, plus a `base.html` they extend.
 fn tera() -> Arc<tera::Tera> {
-    let mut tera = rustango::templates::extensions::html_tera();
+    let mut tera = extensions::html_tera();
     tera.add_raw_templates([
         (
             "base.html",
@@ -140,7 +144,7 @@ async fn the_page_examples_render_as_documented() {
 #[cfg(feature = "config")]
 #[test]
 fn the_errors_settings_section_parses_as_documented() {
-    let s: rustango::config::Settings = toml::from_str(
+    let s: Settings = toml::from_str(
         r##"
 [errors]
 enabled = true            # unset: pages only for page loads in a browser
@@ -153,7 +157,7 @@ htmx_target = "#flash"    # HX-Retarget for htmx errors; default "#flash", "" se
     assert_eq!(s.errors.templates.as_deref(), Some("templates"));
     assert!(ErrorPagesLayer::from_settings(&s).is_some());
     // Unset keeps the pages for page loads; only `false` turns them off.
-    let mut s = rustango::config::Settings::default();
+    let mut s = Settings::default();
     assert!(ErrorPagesLayer::from_settings(&s).is_some());
     s.errors.enabled = Some(false);
     assert!(ErrorPagesLayer::from_settings(&s).is_none());
@@ -163,9 +167,7 @@ htmx_target = "#flash"    # HX-Retarget for htmx errors; default "#flash", "" se
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 #[allow(dead_code)]
 async fn builder_example() -> Result<(), Box<dyn std::error::Error>> {
-    let tera = Arc::new(rustango::templates::extensions::html_tera_from_glob(
-        "templates/**/*.html",
-    )?);
+    let tera = Arc::new(extensions::html_tera_from_glob("templates/**/*.html")?);
     let _app = rustango::server::Builder::from_env()
         .await?
         .api(Router::new())

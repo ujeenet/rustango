@@ -8,8 +8,9 @@
 
 use rustango::core::{OnDeleteAction, Relation};
 use rustango::migrate::ddl::{create_constraints_sql_with_dialect, create_table_sql_with_dialect};
-use rustango::sql::{sqlx, Sqlite};
+use rustango::sql::{sqlx, Dialect, Sqlite};
 use rustango::Model;
+use serde_json::Value;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "fkod_author")]
@@ -212,7 +213,7 @@ async fn cascade_deletes_dependent_rows_at_runtime() {
 use rustango::migrate::{detect_changes, render_changes_split_with_dialect, SchemaSnapshot};
 
 /// Every statement a snapshot render produces for these models.
-fn snapshot_ddl(dialect: &dyn rustango::sql::Dialect) -> Vec<String> {
+fn snapshot_ddl(dialect: &dyn Dialect) -> Vec<String> {
     let models = [
         <Author as rustango::core::Model>::SCHEMA,
         <PostCascade as rustango::core::Model>::SCHEMA,
@@ -289,10 +290,10 @@ fn an_undeclared_action_stays_absent() {
     }
 }
 
-fn dialects() -> Vec<(&'static str, &'static dyn rustango::sql::Dialect)> {
-    let mut v: Vec<(&'static str, &'static dyn rustango::sql::Dialect)> = Vec::new();
+fn dialects() -> Vec<(&'static str, &'static dyn Dialect)> {
+    let mut v: Vec<(&'static str, &'static dyn Dialect)> = Vec::new();
     #[cfg(feature = "sqlite")]
-    v.push(("sqlite", &rustango::sql::Sqlite));
+    v.push(("sqlite", &Sqlite));
     #[cfg(feature = "postgres")]
     v.push(("postgres", &rustango::sql::Postgres));
     #[cfg(feature = "mysql")]
@@ -399,16 +400,16 @@ fn snapshot_without_on_delete() -> SchemaSnapshot {
     // Round-trip through JSON with the key stripped — exactly the bytes
     // an older release produced, rather than a hand-built struct that
     // could drift from the real serialized form.
-    let mut v: serde_json::Value = serde_json::to_value(&current).expect("snapshot serializes");
-    fn strip(v: &mut serde_json::Value) {
+    let mut v: Value = serde_json::to_value(&current).expect("snapshot serializes");
+    fn strip(v: &mut Value) {
         match v {
-            serde_json::Value::Object(m) => {
+            Value::Object(m) => {
                 m.remove("on_delete");
                 for (_, x) in m.iter_mut() {
                     strip(x);
                 }
             }
-            serde_json::Value::Array(a) => a.iter_mut().for_each(strip),
+            Value::Array(a) => a.iter_mut().for_each(strip),
             _ => {}
         }
     }

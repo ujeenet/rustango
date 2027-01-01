@@ -12,6 +12,7 @@
 
 #![cfg(feature = "tenancy")]
 
+use rustango::core::ModelScope;
 use rustango::migrate::SchemaSnapshot;
 use rustango::sql::Auto;
 use rustango::Model;
@@ -40,7 +41,7 @@ pub struct AppUser {
 /// `rustango_users` appears exactly once, and it is the project's version.
 #[test]
 fn downstream_model_owns_the_framework_table() {
-    let snap = SchemaSnapshot::from_registry_system_for_scope(rustango::core::ModelScope::Tenant);
+    let snap = SchemaSnapshot::from_registry_system_for_scope(ModelScope::Tenant);
 
     let users: Vec<_> = snap
         .tables
@@ -65,7 +66,7 @@ fn downstream_model_owns_the_framework_table() {
 /// Overriding one table must not drop the framework's other tables.
 #[test]
 fn other_framework_tables_are_untouched() {
-    let snap = SchemaSnapshot::from_registry_system_for_scope(rustango::core::ModelScope::Tenant);
+    let snap = SchemaSnapshot::from_registry_system_for_scope(ModelScope::Tenant);
     let names: Vec<&str> = snap.tables.iter().map(|t| t.name.as_str()).collect();
     for expected in ["rustango_roles", "rustango_permissions"] {
         assert!(

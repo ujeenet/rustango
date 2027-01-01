@@ -226,7 +226,10 @@ fn too_slow(timeout: Duration) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "config")]
+    use crate::config::ServerSettings;
     use axum::body::to_bytes;
+    use axum::http::Request;
     use axum::routing::get;
 
     #[test]
@@ -238,14 +241,14 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_unset_returns_none() {
-        let s = crate::config::ServerSettings::default();
+        let s = ServerSettings::default();
         assert!(RequestTimeoutLayer::from_settings(&s).is_none());
     }
 
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_zero_returns_none() {
-        let mut s = crate::config::ServerSettings::default();
+        let mut s = ServerSettings::default();
         s.request_timeout_secs = Some(0);
         assert!(RequestTimeoutLayer::from_settings(&s).is_none());
     }
@@ -253,7 +256,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_picks_up_seconds() {
-        let mut s = crate::config::ServerSettings::default();
+        let mut s = ServerSettings::default();
         s.request_timeout_secs = Some(30);
         let l = RequestTimeoutLayer::from_settings(&s).expect("Some");
         assert_eq!(l.timeout.as_secs(), 30);
@@ -265,12 +268,7 @@ mod tests {
             .route("/", get(|| async { "ok" }))
             .request_timeout(RequestTimeoutLayer::new(Duration::from_secs(5)));
         let resp = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -290,12 +288,7 @@ mod tests {
             )
             .request_timeout(RequestTimeoutLayer::new(Duration::from_millis(10)));
         let resp = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::GATEWAY_TIMEOUT);
@@ -309,10 +302,7 @@ mod tests {
     }
 
     async fn status(app: &Router, uri: &str) -> StatusCode {
-        let req = axum::http::Request::builder()
-            .uri(uri)
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
         app.clone().oneshot(req).await.unwrap().status()
     }
 
@@ -350,10 +340,7 @@ mod tests {
                 }),
             )
             .request_timeout(RequestTimeoutLayer::new(Duration::from_millis(10)));
-        let req = axum::http::Request::builder()
-            .uri("/")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().uri("/").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(&to_bytes(resp.into_body(), 64).await.unwrap()[..], b"late");
@@ -369,7 +356,7 @@ mod tests {
             r.request_timeout_secs = Some(secs);
             r
         };
-        let mut s = crate::config::ServerSettings::default();
+        let mut s = ServerSettings::default();
         s.routes.insert("/upload".into(), limits(0));
         assert!(
             RequestTimeoutLayer::from_settings(&s).is_none(),
@@ -379,7 +366,7 @@ mod tests {
         let l = RequestTimeoutLayer::from_settings(&s).expect("Some");
         assert_eq!(l.routes.get("/upload"), Some(&None));
 
-        let mut s = crate::config::ServerSettings::default();
+        let mut s = ServerSettings::default();
         s.routes.insert("/slow".into(), limits(1));
         let app = Router::new()
             .route("/", sleeper())

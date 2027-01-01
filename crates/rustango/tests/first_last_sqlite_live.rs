@@ -13,8 +13,9 @@
 
 #![cfg(feature = "sqlite")]
 
+use rustango::core::SqlValue;
 use rustango::sql::{Auto, Pool};
-use rustango::Model;
+use rustango::{sql, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "v045_post")]
@@ -28,7 +29,7 @@ pub struct V045Post {
 
 async fn pool_with_rows() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TABLE v045_post (id INTEGER PRIMARY KEY AUTOINCREMENT, \
          title TEXT NOT NULL, view_count INTEGER NOT NULL)",
         vec![],
@@ -43,12 +44,9 @@ async fn pool_with_rows() -> Pool {
         ("Delta", 40),
         ("Beta", 20),
     ] {
-        rustango::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             "INSERT INTO v045_post(title, view_count) VALUES (?, ?)",
-            vec![
-                rustango::core::SqlValue::String(title.to_owned()),
-                rustango::core::SqlValue::I64(views),
-            ],
+            vec![SqlValue::String(title.to_owned()), SqlValue::I64(views)],
             &pool,
         )
         .await
@@ -138,7 +136,7 @@ async fn earliest_pool_replaces_prior_ordering() {
 #[tokio::test]
 async fn first_pool_on_empty_table_returns_none() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TABLE v045_post (id INTEGER PRIMARY KEY AUTOINCREMENT, \
          title TEXT NOT NULL, view_count INTEGER NOT NULL)",
         vec![],

@@ -13,8 +13,8 @@
 //! silently emitting wrong SQL.
 
 use rustango::core::{
-    Assignment, BinOp, ColumnFilter, Expr, Filter, Model as _, Op, SqlValue, UpdateQuery,
-    WhereExpr, F,
+    Assignment, BinOp, ColumnFilter, Expr, Filter, Model as _, Op, QueryError, SqlValue,
+    UpdateQuery, WhereExpr, F,
 };
 use rustango::sql::{Dialect, MySql, Postgres, SqlError, Sqlite};
 use rustango::Model;
@@ -245,7 +245,7 @@ fn update_builder_set_expr_rejects_unknown_field() {
         .compile()
         .unwrap_err();
     assert!(
-        matches!(err, rustango::core::QueryError::UnknownField { ref field, .. }
+        matches!(err, QueryError::UnknownField { ref field, .. }
                  if field == "nope_nope"),
         "expected UnknownField for the set-target column, got {err:?}",
     );
@@ -259,7 +259,7 @@ fn update_builder_set_expr_rejects_unknown_column_inside_expr() {
         .compile()
         .unwrap_err();
     assert!(
-        matches!(err, rustango::core::QueryError::UnknownField { ref field, .. }
+        matches!(err, QueryError::UnknownField { ref field, .. }
                  if field == "nope_nope"),
         "expected UnknownField for the F() column inside the expr, got {err:?}",
     );

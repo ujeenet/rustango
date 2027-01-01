@@ -162,7 +162,10 @@ fn position_divergent_per_dialect() {
         pg.contains(r#"POSITION($1 IN "name")"#),
         "PG POSITION: {pg}"
     );
-    assert!(my.contains("LOCATE(?, `name`)"), "MySQL LOCATE: {my}");
+    assert!(
+        my.contains("LOCATE(?, CONVERT(`name` USING utf8mb4) COLLATE utf8mb4_bin)"),
+        "MySQL LOCATE: {my}"
+    );
     // SQLite INSTR swaps the argument order.
     assert!(lite.contains(r#"INSTR("name", ?)"#), "SQLite INSTR: {lite}");
 }
@@ -178,7 +181,7 @@ fn repeat_native_on_pg_mysql_workaround_on_sqlite() {
     assert!(pg.contains(r#"REPEAT("name""#), "PG REPEAT: {pg}");
     assert!(my.contains("REPEAT(`name`"), "MySQL REPEAT: {my}");
     assert!(
-        lite.contains("replace(printf"),
+        lite.contains("replace(hex(zeroblob("),
         "SQLite REPEAT workaround: {lite}"
     );
 }

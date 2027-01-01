@@ -5,6 +5,7 @@
 
 #![cfg(all(feature = "sqlite", feature = "_tera", feature = "_axum"))]
 
+use rustango::templates::context_processors;
 use std::collections::HashMap;
 
 use axum::http::Request;
@@ -45,7 +46,7 @@ fn parts(path: &str) -> axum::http::request::Parts {
 #[test]
 fn registered_processors_inject_their_keys() {
     let parts = parts("/some/path");
-    let ctx = rustango::templates::context_processors::context_from_processors(&parts);
+    let ctx = context_processors::context_from_processors(&parts);
     let get = |k| serde_json::to_value(ctx.get(k)).unwrap();
     assert_eq!(get("build_version"), json!("test-build"));
     assert_eq!(get("request_path"), json!("/some/path"));
@@ -57,7 +58,7 @@ fn handler_supplied_keys_win_over_processor_keys() {
     let parts = parts("/handler-wins-path");
     let mut ctx = Context::new();
     ctx.insert("winner", &"caller");
-    rustango::templates::context_processors::apply_to_context(&mut ctx, &parts);
+    context_processors::apply_to_context(&mut ctx, &parts);
     let get = |k| serde_json::to_value(ctx.get(k)).unwrap();
     // Handler's `winner` survives; processor's was skipped.
     assert_eq!(get("winner"), json!("caller"));
@@ -69,7 +70,7 @@ fn handler_supplied_keys_win_over_processor_keys() {
 #[test]
 fn processors_render_through_an_actual_tera_template() {
     let parts = parts("/render-test");
-    let ctx = rustango::templates::context_processors::context_from_processors(&parts);
+    let ctx = context_processors::context_from_processors(&parts);
 
     let mut tera = Tera::default();
     // `safe` keeps the values raw under `.html` auto-escape.
@@ -87,8 +88,8 @@ fn parts_value_threads_through_to_the_processor() {
     // Different paths produce different `request_path` injections.
     let p1 = parts("/a");
     let p2 = parts("/b");
-    let c1 = rustango::templates::context_processors::context_from_processors(&p1);
-    let c2 = rustango::templates::context_processors::context_from_processors(&p2);
+    let c1 = context_processors::context_from_processors(&p1);
+    let c2 = context_processors::context_from_processors(&p2);
     let path = |c: &Context| serde_json::to_value(c.get("request_path")).unwrap();
     assert_eq!(path(&c1), json!("/a"));
     assert_eq!(path(&c2), json!("/b"));
@@ -98,6 +99,7 @@ fn parts_value_threads_through_to_the_processor() {
 /// reading a processor key must render.
 #[cfg(feature = "template_views")]
 mod class_based_views {
+    use axum::Router;
     use std::sync::Arc;
 
     use axum::body::Body;
@@ -109,7 +111,7 @@ mod class_based_views {
         CreateView, DeleteView, DetailView, ExtraContext, FormView, ListView, TemplateView,
         UpdateView,
     };
-    use rustango::{Form, Model};
+    use rustango::{sql, Form, Model};
     use tera::{Context, Tera};
     use tower::ServiceExt;
 
@@ -125,14 +127,14 @@ mod class_based_views {
 
     async fn pool() -> Pool {
         let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-        rustango::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             "CREATE TABLE cp_post (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)",
             Vec::new(),
             &pool,
         )
         .await
         .expect("create");
-        rustango::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             "INSERT INTO cp_post (id, title) VALUES (1, 'Hello')",
             Vec::new(),
             &pool,
@@ -156,7 +158,7 @@ mod class_based_views {
         Arc::new(tera)
     }
 
-    async fn get(app: axum::Router, uri: &str) -> String {
+    async fn get(app: Router, uri: &str) -> String {
         let resp = app
             .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
             .await
@@ -218,7 +220,7 @@ mod class_based_views {
         Arc::new(tera)
     }
 
-    fn with_extra(app: axum::Router) -> axum::Router {
+    fn with_extra(app: Router) -> Router {
         let mut extra = Context::new();
         extra.insert("shared", "extra");
         extra.insert("object", "extra");
@@ -226,7 +228,7 @@ mod class_based_views {
         app.layer(axum::Extension(ExtraContext(extra)))
     }
 
-    async fn send(app: axum::Router, method: &str, uri: &str, form: &str) -> (StatusCode, String) {
+    async fn send(app: Router, method: &str, uri: &str, form: &str) -> (StatusCode, String) {
         let resp = app
             .oneshot(
                 Request::builder()

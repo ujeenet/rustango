@@ -11,39 +11,23 @@
 //! would not move it and other pods would keep routing the old name until
 //! the TTL expired. Remove and add instead.
 
+use super::args;
 use std::io::Write;
 
-use crate::manage_interactive;
+use crate::sql::Pool;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_host::{self, HostError};
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::registry_audit;
 use crate::tenancy::TenantDb;
 
-use super::args::{parse, Parsed, Spec};
+use super::args::{parse, positional_or_ask, Parsed, Spec};
 
 /// Host errors carry the operator-facing wording already; keep it.
 fn explain(e: HostError) -> TenancyError {
     match e {
         HostError::Driver(d) => TenancyError::from(d),
         other => TenancyError::Validation(other.to_string()),
-    }
-}
-
-/// A positional argument, or the answer to a prompt on a terminal.
-///
-/// Same shape as `create-tenant` and `create-operator`: scripted callers see
-/// the validation error they always did, and a person gets asked. It is also
-/// what lets the menu offer these verbs without re-listing their positionals.
-fn positional_or_ask(
-    given: Option<&String>,
-    prompt: &str,
-    missing: &str,
-) -> Result<String, TenancyError> {
-    match given {
-        Some(v) => Ok(v.clone()),
-        None => manage_interactive::ask(prompt)
-            .map_err(TenancyError::Io)?
-            .ok_or_else(|| super::args::usage_error(missing.to_owned())),
     }
 }
 
@@ -58,7 +42,7 @@ pub(super) fn set_direction(
     pair: (&str, &str),
 ) -> Result<(), TenancyError> {
     match slot {
-        Some(prev) if *prev != value => Err(super::args::usage_error(format!(
+        Some(prev) if *prev != value => Err(args::usage_error(format!(
             "{} and {} contradict each other — pass one",
             pair.0, pair.1
         ))),
@@ -73,7 +57,7 @@ pub(super) fn set_direction(
 /// read as `false`, which would park a host on `--enabled TRUE`.
 fn parse_bool(raw: &str) -> Result<bool, TenancyError> {
     crate::env::parse_flag(raw).ok_or_else(|| {
-        super::args::usage_error(format!(
+        args::usage_error(format!(
             "`{}` is not a yes/no value — use --on or --off",
             raw.trim().to_ascii_lowercase()
         ))
@@ -81,10 +65,10 @@ fn parse_bool(raw: &str) -> Result<bool, TenancyError> {
 }
 
 /// `<slug> <hostname>` plus no flags — the shape of add- and remove-host.
-fn slug_host_spec(verb: &str) -> Spec<'_> {
+fn slug_host_spec<'a>(verb: &'a str, usage: &'a str) -> Spec<'a> {
     Spec {
         verb,
-        usage: "<verb> <slug> <hostname>",
+        usage,
         switches: &[],
         valued: &[],
         max_positionals: 2,
@@ -105,6 +89,11 @@ fn slug_and_host(parsed: &Parsed, verb: &str) -> Result<(String, String), Tenanc
         &format!("{verb} requires a hostname"),
     )?;
     Ok((slug, host))
+}
+
+async fn audit(registry: &Pool, slug: &str, verb: &str, host: &str) -> Result<(), TenancyError> {
+    let detail = registry_audit::entry("hostname", host);
+    registry_audit::tenant_cli(registry, slug, verb, detail).await
 }
 
 pub(super) async fn list_hosts<W: Write + Send, DB: TenantDb>(
@@ -157,12 +146,17 @@ pub(super) async fn add_host<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let parsed = parse(args, &slug_host_spec("add-host"))?;
+    let parsed = parse(
+        args,
+        &slug_host_spec("add-host", "add-host <slug> <hostname>"),
+    )?;
     let (slug, host) = slug_and_host(&parsed, "add-host")?;
     let apex = crate::tenancy::server::apex_domain();
-    let row = org_host::add_host(&pools.registry_pool(), &slug, &host, &apex)
+    let registry = pools.registry_pool();
+    let row = org_host::add_host(&registry, &slug, &host, &apex)
         .await
         .map_err(explain)?;
+    audit(&registry, &slug, "host_add", &row.hostname).await?;
     // The engine normalizes; echo what was stored, not what was typed.
     writeln!(w, "bound {} -> {slug}", row.hostname)?;
     if !row.enabled {
@@ -176,11 +170,16 @@ pub(super) async fn remove_host<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let parsed = parse(args, &slug_host_spec("remove-host"))?;
+    let parsed = parse(
+        args,
+        &slug_host_spec("remove-host", "remove-host <slug> <hostname>"),
+    )?;
     let (slug, host) = slug_and_host(&parsed, "remove-host")?;
-    org_host::remove_host(&pools.registry_pool(), &slug, &host)
+    let registry = pools.registry_pool();
+    org_host::remove_host(&registry, &slug, &host)
         .await
         .map_err(explain)?;
+    audit(&registry, &slug, "host_remove", &host).await?;
     writeln!(w, "unbound {host} from {slug}")?;
     Ok(())
 }
@@ -214,13 +213,15 @@ pub(super) async fn set_host_enabled<W: Write + Send, DB: TenantDb>(
     }
     // No default: "which way?" has no safe guess, and silently picking one
     // would park a live host or serve a parked one.
-    let enabled = enabled.ok_or_else(|| {
-        super::args::usage_error("set-host-enabled requires --on or --off".into())
-    })?;
+    let enabled = enabled
+        .ok_or_else(|| args::usage_error("set-host-enabled requires --on or --off".into()))?;
 
-    org_host::set_host_enabled(&pools.registry_pool(), &slug, &host, enabled)
+    let registry = pools.registry_pool();
+    org_host::set_host_enabled(&registry, &slug, &host, enabled)
         .await
         .map_err(explain)?;
+    let verb = org_host::enabled_verb(enabled);
+    audit(&registry, &slug, verb, &host).await?;
     writeln!(
         w,
         "{host} is now {} for {slug}",
@@ -235,7 +236,13 @@ mod tests {
 
     fn add(args: &[&str]) -> Result<(String, String), TenancyError> {
         let argv: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-        slug_and_host(&parse(&argv, &slug_host_spec("add-host"))?, "add-host")
+        slug_and_host(
+            &parse(
+                &argv,
+                &slug_host_spec("add-host", "add-host <slug> <hostname>"),
+            )?,
+            "add-host",
+        )
     }
 
     #[test]

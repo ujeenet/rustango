@@ -8,11 +8,14 @@ mod support;
 
 use axum::body::Body;
 use axum::http::Request;
+use rustango::admin::Builder;
 use rustango::auth::permissions::{
     adopt_role, assign_role, clear_builtin_grants, clear_user_perm, create_role,
     get_or_create_role, grant_role_perm, has_perm, remove_role, revoke_role_perm, set_user_perm,
     user_roles, user_roles_qs, GrantRefusal, GrantSource, Grantor, RoleId, UserPermission,
 };
+#[cfg(feature = "sso")]
+use rustango::auth::sso::SsoProvider;
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::TenancyError;
 use rustango::tenancy::TenantDb;
@@ -88,9 +91,7 @@ async fn admin_grant_tables_are_read_only<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let pool = prepare(tt).await;
     let uid = user(&pool, true, false).await;
     let before = framework_rows(&pool).await;
-    let app = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("")
-        .build();
+    let app = Builder::new(pool.clone()).admin_prefix("").build();
     let req = Request::builder()
         .method("POST")
         .uri("/rustango_user_permissions")
@@ -207,7 +208,7 @@ async fn check_reports_leftover_rows<DB: TenantDb>(tt: &TwoTenants<DB>) {
 async fn sso_roles_are_refused<DB: TenantDb>(tt: &TwoTenants<DB>) {
     use rustango::testkit::sso_check::{tenant_risks, Risk};
     let pool = prepare(tt).await;
-    let mut p = rustango::auth::sso::SsoProvider::new("psrc", "google", "cid", "secret");
+    let mut p = SsoProvider::new("psrc", "google", "cid", "secret");
     p.default_roles = Some("Editor".into());
     p.insert(&pool).await.expect("provider");
     let risks = tenant_risks(&pool).await.expect("risks");
@@ -226,9 +227,7 @@ async fn sso_roles_are_refused<DB: TenantDb>(tt: &TwoTenants<DB>) {
         "allowed_roles is reported: {risks:?}"
     );
     let post = |form: &'static str| {
-        let app = rustango::admin::Builder::new(pool.clone())
-            .admin_prefix("")
-            .build();
+        let app = Builder::new(pool.clone()).admin_prefix("").build();
         let req = Request::builder()
             .method("POST")
             .uri("/rustango_sso_landing_rules")
@@ -251,7 +250,7 @@ async fn sso_roles_are_refused<DB: TenantDb>(_: &TwoTenants<DB>) {}
 async fn email_link_counts_source_grants<DB: TenantDb>(tt: &TwoTenants<DB>) {
     use rustango::testkit::sso_check::{tenant_providers, Refusal};
     let pool = prepare(tt).await;
-    let mut p = rustango::auth::sso::SsoProvider::new("psrcmail", "oidc", "cid", "secret");
+    let mut p = SsoProvider::new("psrcmail", "oidc", "cid", "secret");
     p.issuer_url = Some("https://idp.example".into());
     p.allow_email_link = true;
     p.insert(&pool).await.expect("provider");

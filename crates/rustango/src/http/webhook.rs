@@ -31,6 +31,7 @@
 //! # assert_eq!(check_github(b"other", &h, &body), StatusCode::UNAUTHORIZED);
 //! ```
 
+use crate::hex;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
@@ -100,9 +101,9 @@ pub fn sign(
     let bytes = compute_hmac(secret, body).ok_or(EmptySigningKey)?;
     Ok(match format {
         SignatureFormat::HexSha256WithPrefix => {
-            format!("sha256={}", crate::hex::hex_encode(&bytes))
+            format!("sha256={}", hex::hex_encode(&bytes))
         }
-        SignatureFormat::HexSha256 => crate::hex::hex_encode(&bytes),
+        SignatureFormat::HexSha256 => hex::hex_encode(&bytes),
         SignatureFormat::Base64Sha256 => {
             use base64::Engine;
             base64::engine::general_purpose::STANDARD.encode(&bytes)
@@ -191,12 +192,7 @@ pub fn verify_delivery(
     let Ok(at) = headers.timestamp.parse::<i64>() else {
         return false;
     };
-    // A clock that cannot be read accepts no delivery.
-    let Ok(now) = crate::core::clock::unix_now_i64() else {
-        return false;
-    };
-    let max_age = i64::try_from(max_age.as_secs()).unwrap_or(i64::MAX);
-    if now.abs_diff(at) > max_age.unsigned_abs() {
+    if !crate::core::clock::within_age(at, max_age) {
         return false;
     }
     let msg = delivery_message(headers.id, headers.event, headers.timestamp, body);
@@ -217,9 +213,9 @@ fn decode_signature(format: SignatureFormat, signature: &str) -> Option<Vec<u8>>
     match format {
         SignatureFormat::HexSha256WithPrefix => {
             let s = signature.strip_prefix("sha256=")?;
-            from_hex(s)
+            hex::hex_decode(s).ok()
         }
-        SignatureFormat::HexSha256 => from_hex(signature),
+        SignatureFormat::HexSha256 => hex::hex_decode(signature).ok(),
         SignatureFormat::Base64Sha256 => {
             use base64::Engine;
             base64::engine::general_purpose::STANDARD
@@ -227,18 +223,6 @@ fn decode_signature(format: SignatureFormat, signature: &str) -> Option<Vec<u8>>
                 .ok()
         }
     }
-}
-
-fn from_hex(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(2) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(s.len() / 2);
-    for chunk in s.as_bytes().chunks(2) {
-        let h = std::str::from_utf8(chunk).ok()?;
-        out.push(u8::from_str_radix(h, 16).ok()?);
-    }
-    Some(out)
 }
 
 #[cfg(test)]
@@ -406,24 +390,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn from_hex_roundtrip() {
-        let bytes: Vec<u8> = (0..=255).collect();
-        let hex = crate::hex::hex_encode(&bytes);
-        let decoded = from_hex(&hex).unwrap();
-        assert_eq!(decoded, bytes);
-    }
-
-    #[test]
-    fn from_hex_rejects_odd_length() {
-        assert_eq!(from_hex("abc"), None);
-    }
-
-    #[test]
-    fn from_hex_rejects_invalid_chars() {
-        assert_eq!(from_hex("zzzz"), None);
-    }
-
     /// HMAC over an empty key is computable by anyone.
     #[test]
     fn empty_secret_never_verifies() {
@@ -431,7 +397,7 @@ mod tests {
             use hmac::{Hmac, Mac};
             let mut mac = <Hmac<Sha256>>::new_from_slice(b"").unwrap();
             mac.update(BODY);
-            crate::hex::hex_encode(&mac.finalize().into_bytes())
+            hex::hex_encode(&mac.finalize().into_bytes())
         };
         assert!(!verify_signature(
             SignatureFormat::HexSha256,

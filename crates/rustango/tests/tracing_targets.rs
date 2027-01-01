@@ -9,10 +9,11 @@
 //! invisible in review — the string looks like a path — so it is worth a
 //! machine check rather than vigilance.
 
+use std::fs;
 use std::path::Path;
 
 fn rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
@@ -38,7 +39,7 @@ fn no_tracing_event_uses_a_literal_crate_target() {
 
     let mut offenders = Vec::new();
     for file in &files {
-        let Ok(text) = std::fs::read_to_string(file) else {
+        let Ok(text) = fs::read_to_string(file) else {
             continue;
         };
         for (i, line) in text.lines().enumerate() {
@@ -235,7 +236,7 @@ fn every_tracing_call_names_its_target() {
     rs_files(&src, &mut files);
     let mut offenders = Vec::new();
     for file in &files {
-        let Ok(text) = std::fs::read_to_string(file) else {
+        let Ok(text) = fs::read_to_string(file) else {
             continue;
         };
         for line in implicit_target_calls(&code_only(&text)) {

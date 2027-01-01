@@ -45,7 +45,8 @@ pub(crate) fn fill_pk_segment(template: &str, pk: &str) -> String {
 }
 
 /// `s` as one path segment: [`url_encode`], with an all-dot value encoded
-/// too, so `..` cannot become a dot segment a browser collapses.
+/// too. Browsers still read `%2E%2E` as `..`: a value of `.` or `..` has no
+/// link of its own, and its link leads to another page of the same site.
 #[must_use]
 pub(crate) fn encode_segment(s: &str) -> String {
     if !s.is_empty() && s.bytes().all(|b| b == b'.') {

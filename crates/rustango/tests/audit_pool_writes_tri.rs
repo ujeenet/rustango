@@ -4,10 +4,16 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use chrono::{DateTime, Utc};
+#[cfg(feature = "jobs")]
+use rustango::jobs::InMemoryJobQueue;
 use rustango::orm::audit::{self, AuditEntry, AuditLog};
+#[cfg(feature = "casts")]
+use rustango::orm::casts::Cast;
 use rustango::prelude::*;
-use rustango::sql::{Auto, Pool};
-use rustango::{tri_dialect_test, Model};
+use rustango::sql::{sqlx, Auto, DialectKind, ExecError, ForeignKey, Pool, SqlError};
+use rustango::testkit::matrix;
+use rustango::{sql, tri_dialect_test, Model};
+use std::time::{Duration, Instant};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(
@@ -70,7 +76,7 @@ pub struct Book {
     #[rustango(primary_key)]
     pub id: i64,
     #[rustango(on_delete = "cascade")]
-    pub shelf: rustango::sql::ForeignKey<Shelf>,
+    pub shelf: ForeignKey<Shelf>,
     #[rustango(max_length = 32)]
     pub title: String,
 }
@@ -124,29 +130,30 @@ pub struct Visit {
 pub struct Sealed {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    pub ssn: rustango::orm::casts::Cast<rustango::orm::casts::EncryptedString>,
+    pub ssn: Cast<rustango::orm::casts::EncryptedString>,
 }
 
 const TABLE: &str = "audit1675_note";
 
 /// Fresh table, and no audit rows left for it by an earlier run.
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Note>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Stamp>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Acct>(pool).await;
+    matrix::fresh_table::<Note>(pool).await;
+    matrix::fresh_table::<Stamp>(pool).await;
+    matrix::fresh_table::<Acct>(pool).await;
     #[cfg(feature = "casts")]
-    rustango::testkit::matrix::fresh_table::<Sealed>(pool).await;
-    rustango::testkit::matrix::drop_table(pool, Book::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Shelf>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Book>(pool).await;
-    rustango::testkit::matrix::drop_table(pool, Visit::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Badge>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Visit>(pool).await;
+    matrix::fresh_table::<Sealed>(pool).await;
+    matrix::drop_table(pool, Book::SCHEMA.table).await;
+    matrix::fresh_table::<Shelf>(pool).await;
+    matrix::fresh_table::<Book>(pool).await;
+    matrix::drop_table(pool, Visit::SCHEMA.table).await;
+    matrix::fresh_table::<Badge>(pool).await;
+    matrix::fresh_table::<Visit>(pool).await;
     audit::ensure_table(pool).await.expect("audit table");
     for t in [
         "audit_secret_acct",
         "audit_secret_sealed",
         "audit_secret_visit",
+        Stamp::SCHEMA.table,
     ] {
         AuditLog::delete_where("entity_table", t, pool)
             .await
@@ -183,7 +190,6 @@ async fn insert_note(pool: &Pool) -> Note {
 
 /// An audited model refuses every `_on` write, on every executor, and writes nothing.
 async fn audited_on_writes_are_refused(pool: &Pool) {
-    use rustango::sql::ExecError;
     let refused = |r: Result<u64, ExecError>| {
         assert!(
             matches!(r, Err(ExecError::AuditUnsupported { .. })),
@@ -195,7 +201,7 @@ async fn audited_on_writes_are_refused(pool: &Pool) {
     refused(note.save_on(pool).await);
     let mut conn = pool.acquire().await.expect("acquire");
     refused(note.delete_on(&mut conn).await);
-    let mut tx = rustango::sql::transaction_pool(pool).await.expect("begin");
+    let mut tx = sql::transaction_pool(pool).await.expect("begin");
     refused(note.soft_delete_on(&mut tx).await);
     let mut fresh = Note {
         id: Auto::default(),
@@ -210,7 +216,7 @@ async fn audited_on_writes_are_refused(pool: &Pool) {
 
 /// `insert_tx` / `save_tx` / `delete_tx` write their audit rows in the tx.
 async fn tx_writes_are_audited(pool: &Pool) {
-    let mut tx = rustango::sql::transaction_pool(pool).await.expect("begin");
+    let mut tx = sql::transaction_pool(pool).await.expect("begin");
     let mut note = Note {
         id: Auto::default(),
         title: "in-tx".into(),
@@ -322,7 +328,7 @@ async fn failed_pre_read_fails_the_save(pool: &Pool) {
         d.quote_ident("audit1907_stamp"),
         d.quote_ident("created_at")
     );
-    rustango::sql::raw_execute_pool(&sql, Vec::new(), pool)
+    sql::raw_execute_pool(&sql, Vec::new(), pool)
         .await
         .expect("drop column");
     stamp.title = "new".into();
@@ -361,11 +367,11 @@ async fn wait_until_blocked(pool: &Pool, n: i64) {
 async fn wait_until_blocked_on(pool: &Pool, table: &str, n: i64) {
     // SQLite counts busy connections; only the server probes name the table.
     let _ = table;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let blocked: i64 = match pool.dialect().kind() {
             #[cfg(feature = "postgres")]
-            rustango::sql::DialectKind::Postgres => rustango::sql::sqlx::query_scalar(
+            DialectKind::Postgres => sqlx::query_scalar(
                 "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' \
                  AND query LIKE $1 AND query LIKE '%FOR UPDATE%'",
             )
@@ -374,7 +380,7 @@ async fn wait_until_blocked_on(pool: &Pool, table: &str, n: i64) {
             .await
             .unwrap(),
             #[cfg(feature = "mysql")]
-            rustango::sql::DialectKind::Mysql => rustango::sql::sqlx::query_scalar(
+            DialectKind::Mysql => sqlx::query_scalar(
                 "SELECT COUNT(*) FROM information_schema.PROCESSLIST \
                  WHERE ID <> CONNECTION_ID() AND INFO LIKE ?",
             )
@@ -383,7 +389,7 @@ async fn wait_until_blocked_on(pool: &Pool, table: &str, n: i64) {
             .await
             .unwrap(),
             #[cfg(feature = "sqlite")]
-            rustango::sql::DialectKind::Sqlite => {
+            DialectKind::Sqlite => {
                 let p = pool.as_sqlite().unwrap();
                 // The writer holds one connection.
                 i64::from(p.size()) - p.num_idle() as i64 - 1
@@ -395,14 +401,14 @@ async fn wait_until_blocked_on(pool: &Pool, table: &str, n: i64) {
             break;
         }
         assert!(
-            std::time::Instant::now() < deadline,
+            Instant::now() < deadline,
             "only {blocked} of {n} saves reached the locked row"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         // Covers the step from acquire to `BEGIN IMMEDIATE`.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -412,8 +418,8 @@ async fn save_waits_for_a_concurrent_writer(pool: &Pool) {
     #[cfg(feature = "sqlite")]
     let file;
     #[cfg(feature = "sqlite")]
-    let pool = if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
-        file = rustango::testkit::matrix::sqlite_file_pool().await;
+    let pool = if pool.dialect().kind() == DialectKind::Sqlite {
+        file = matrix::sqlite_file_pool().await;
         setup(&file).await;
         &file
     } else {
@@ -427,10 +433,8 @@ async fn save_waits_for_a_concurrent_writer(pool: &Pool) {
         .set("title", "held")
         .compile()
         .unwrap();
-    let mut writer = rustango::sql::transaction_pool(pool).await.unwrap();
-    rustango::sql::update_tx(&update, &mut writer)
-        .await
-        .unwrap();
+    let mut writer = sql::transaction_pool(pool).await.unwrap();
+    sql::update_tx(&update, &mut writer).await.unwrap();
     let saver = {
         let pool = pool.clone();
         tokio::spawn(async move {
@@ -464,10 +468,8 @@ async fn pg_macro_saves_queue_behind_each_other(pool: &Pool) {
             .set("title", "held")
             .compile()
             .unwrap();
-        let mut writer = rustango::sql::transaction_pool(pool).await.unwrap();
-        rustango::sql::update_tx(&update, &mut writer)
-            .await
-            .unwrap();
+        let mut writer = sql::transaction_pool(pool).await.unwrap();
+        sql::update_tx(&update, &mut writer).await.unwrap();
         let savers: Vec<_> = ["one", "two"]
             .into_iter()
             .map(|title| {
@@ -525,7 +527,7 @@ async fn pg_macro_save(pool: &Pool) {
         created_at: Auto::default(),
     };
     stamp.insert(pool).await.expect("insert");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"ALTER TABLE "audit1907_stamp" DROP COLUMN "created_at""#,
         Vec::new(),
         pool,
@@ -555,7 +557,7 @@ async fn pg_macro_save_retries_after_failed_commit(pool: &Pool) {
         let Some(pg) = pool.as_postgres() else {
             return;
         };
-        rustango::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             r#"ALTER TABLE "audit1675_note" ADD CONSTRAINT "audit_note_title_deferred"
                UNIQUE ("title") DEFERRABLE INITIALLY DEFERRED"#,
             Vec::new(),
@@ -612,7 +614,7 @@ async fn pg_macro_atomic(pool: &Pool) {
     };
     let kept = insert_note(pool).await;
     // Refuse audit rows for this table only; other suites share the log.
-    let ddl = |sql: &'static str| rustango::sql::raw_execute_pool(sql, Vec::new(), pool);
+    let ddl = |sql: &'static str| sql::raw_execute_pool(sql, Vec::new(), pool);
     ddl(r#"ALTER TABLE "rustango_audit_log" DROP CONSTRAINT IF EXISTS "audit_atomic_refuse""#)
         .await
         .unwrap();
@@ -644,8 +646,8 @@ async fn pg_macro_atomic(pool: &Pool) {
 /// Polls for the note titled `title`; returns its newest audit source.
 #[cfg(any(feature = "jobs", feature = "scheduler"))]
 async fn source_of_title(pool: &Pool, title: &str) -> Option<String> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while std::time::Instant::now() < deadline {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
         let notes = Note::objects()
             .filter("title", title)
             .fetch(pool)
@@ -657,7 +659,7 @@ async fn source_of_title(pool: &Pool, title: &str) -> Option<String> {
                 return Some(e.source.clone());
             }
         }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     None
 }
@@ -667,7 +669,7 @@ mod ctx_jobs {
     use super::*;
     use rustango::jobs::{Job, JobError};
     use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{atomic, Mutex, OnceLock};
 
     /// Pools by key: a job payload cannot carry one, and backends share
     /// the process under `cargo test`.
@@ -724,18 +726,18 @@ mod ctx_jobs {
             let pool = pools().lock().unwrap()[&self.key].clone();
             let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let flag = fired.clone();
-            let res = rustango::sql::atomic(&pool, move |_tx| {
+            let res = sql::atomic(&pool, move |_tx| {
                 Box::pin(async move {
-                    let outer = rustango::sql::on_commit_pending();
-                    rustango::sql::on_commit(move || {
-                        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let outer = sql::on_commit_pending();
+                    sql::on_commit(move || {
+                        flag.store(true, atomic::Ordering::SeqCst);
                     });
-                    assert_eq!(rustango::sql::on_commit_pending(), outer + 1);
-                    Ok::<_, rustango::sql::ExecError>(outer)
+                    assert_eq!(sql::on_commit_pending(), outer + 1);
+                    Ok::<_, ExecError>(outer)
                 })
             })
             .await;
-            let fired = fired.load(std::sync::atomic::Ordering::SeqCst);
+            let fired = fired.load(atomic::Ordering::SeqCst);
             seen(&format!("{res:?} fired={fired}"));
             Ok(())
         }
@@ -750,7 +752,9 @@ async fn job_audits_as_its_enqueuer(pool: &Pool) {
     #[cfg(feature = "jobs")]
     {
         use ctx_jobs::{pools, WriteNote};
-        use rustango::jobs::{InMemoryJobQueue, JobQueue as _, JobRegistry as _, JobSink as _};
+        use rustango::jobs::JobQueue as _;
+        use rustango::jobs::JobRegistry as _;
+        use rustango::jobs::JobSink as _;
         use rustango::orm::audit::{with_source, AuditSource};
 
         let key = format!("{:p}", pool);
@@ -788,7 +792,9 @@ async fn job_dispatched_in_atomic_does_not_join_it(pool: &Pool) {
     #[cfg(feature = "jobs")]
     {
         use ctx_jobs::{pools, probe_seen, ProbeAtomic};
-        use rustango::jobs::{InMemoryJobQueue, JobQueue as _, JobRegistry as _, JobSink as _};
+        use rustango::jobs::JobQueue as _;
+        use rustango::jobs::JobRegistry as _;
+        use rustango::jobs::JobSink as _;
 
         let key = format!("{:p}", pool);
         pools().lock().unwrap().insert(key.clone(), pool.clone());
@@ -797,21 +803,21 @@ async fn job_dispatched_in_atomic_does_not_join_it(pool: &Pool) {
         q.register::<ProbeAtomic>().await;
         q.start().await;
         let (inner, k) = (q.clone(), key.clone());
-        rustango::sql::atomic(pool, move |_tx| {
+        sql::atomic(pool, move |_tx| {
             Box::pin(async move {
-                rustango::sql::on_commit(|| {});
-                assert_eq!(rustango::sql::on_commit_pending(), 1);
+                sql::on_commit(|| {});
+                assert_eq!(sql::on_commit_pending(), 1);
                 inner
                     .dispatch(&ProbeAtomic { key: k.clone() })
                     .await
                     .unwrap();
-                Ok::<_, rustango::sql::ExecError>(())
+                Ok::<_, ExecError>(())
             })
         })
         .await
         .expect("atomic");
         // The job runs after the commit, still outside the block.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(5);
         let done = || {
             probe_seen()
                 .lock()
@@ -819,8 +825,8 @@ async fn job_dispatched_in_atomic_does_not_join_it(pool: &Pool) {
                 .get(&key)
                 .is_some_and(|v| v != "started")
         };
-        while !done() && std::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        while !done() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         q.shutdown().await;
         assert_eq!(
@@ -846,24 +852,20 @@ async fn scheduled_task_audits_as_its_registration(pool: &Pool) {
         let (p, done) = (pool.clone(), Arc::new(AtomicBool::new(false)));
         let d = done.clone();
         with_source(AuditSource::Custom("cron:sweep".into()), async {
-            s.every(
-                "audit1229",
-                std::time::Duration::from_millis(20),
-                move || {
-                    let (p, d) = (p.clone(), d.clone());
-                    async move {
-                        if d.swap(true, Ordering::SeqCst) {
-                            return;
-                        }
-                        let mut note = Note {
-                            id: Auto::default(),
-                            title: "by-cron".into(),
-                            deleted_at: None,
-                        };
-                        note.insert(&p).await.expect("insert");
+            s.every("audit1229", Duration::from_millis(20), move || {
+                let (p, d) = (p.clone(), d.clone());
+                async move {
+                    if d.swap(true, Ordering::SeqCst) {
+                        return;
                     }
-                },
-            );
+                    let mut note = Note {
+                        id: Auto::default(),
+                        title: "by-cron".into(),
+                        deleted_at: None,
+                    };
+                    note.insert(&p).await.expect("insert");
+                }
+            });
         })
         .await;
         let handle = s.start();
@@ -880,8 +882,8 @@ async fn cascading_delete_waits_for_a_concurrent_writer(pool: &Pool) {
     #[cfg(feature = "sqlite")]
     let file;
     #[cfg(feature = "sqlite")]
-    let pool = if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
-        file = rustango::testkit::matrix::sqlite_file_pool().await;
+    let pool = if pool.dialect().kind() == DialectKind::Sqlite {
+        file = matrix::sqlite_file_pool().await;
         setup(&file).await;
         &file
     } else {
@@ -894,7 +896,7 @@ async fn cascading_delete_waits_for_a_concurrent_writer(pool: &Pool) {
     shelf.insert(pool).await.expect("shelf");
     Book {
         id: 1,
-        shelf: rustango::sql::ForeignKey::new(1),
+        shelf: ForeignKey::new(1),
         title: "b".into(),
     }
     .insert(pool)
@@ -906,10 +908,8 @@ async fn cascading_delete_waits_for_a_concurrent_writer(pool: &Pool) {
         .set("label", "held")
         .compile()
         .unwrap();
-    let mut writer = rustango::sql::transaction_pool(pool).await.unwrap();
-    rustango::sql::update_tx(&update, &mut writer)
-        .await
-        .unwrap();
+    let mut writer = sql::transaction_pool(pool).await.unwrap();
+    sql::update_tx(&update, &mut writer).await.unwrap();
     let deleter = {
         let pool = pool.clone();
         tokio::spawn(async move { shelf.delete(&pool).await })
@@ -931,13 +931,11 @@ async fn audited_writes_join_an_atomic_block(pool: &Pool) {
     let pk = note.id.get().expect("pk").to_string();
     let q = pool.clone();
     let mut inner = note.clone();
-    let res: Result<(), rustango::sql::ExecError> = rustango::atomic!(pool, |_tx| {
+    let res: Result<(), ExecError> = rustango::atomic!(pool, |_tx| {
         inner.title = "rolled back".into();
         inner.save(&q).await?;
         inner.soft_delete(&q).await?;
-        Err(rustango::sql::ExecError::Sql(
-            rustango::sql::SqlError::EmptyInList,
-        ))
+        Err(ExecError::Sql(SqlError::EmptyInList))
     })
     .await;
     assert!(res.is_err());
@@ -951,7 +949,7 @@ async fn audited_writes_join_an_atomic_block(pool: &Pool) {
     rustango::atomic!(pool, |_tx| {
         inner.title = "kept".into();
         inner.save(&q).await?;
-        Ok::<_, rustango::sql::ExecError>(())
+        Ok::<_, ExecError>(())
     })
     .await
     .expect("atomic");
@@ -969,7 +967,7 @@ async fn emit_and_truncate_roll_back_with_the_callers_block(pool: &Pool) {
     let note = insert_note(pool).await;
     let pk = note.id.get().expect("pk").to_string();
     let q = pool.clone();
-    let res: Result<(), rustango::sql::ExecError> = rustango::atomic!(pool, |_tx| {
+    let res: Result<(), ExecError> = rustango::atomic!(pool, |_tx| {
         let entry = audit::PendingEntry::new(
             TABLE,
             pk.clone(),
@@ -979,9 +977,7 @@ async fn emit_and_truncate_roll_back_with_the_callers_block(pool: &Pool) {
         );
         audit::emit_many(&q, &[entry.clone(), entry]).await?;
         Note::truncate(&q).await?;
-        Err(rustango::sql::ExecError::Sql(
-            rustango::sql::SqlError::EmptyInList,
-        ))
+        Err(ExecError::Sql(SqlError::EmptyInList))
     })
     .await;
     assert!(res.is_err());
@@ -997,12 +993,7 @@ async fn audited_save_of_a_missing_row_is_not_found(pool: &Pool) {
     note.title = "ghost".into();
     let r = note.save(pool).await;
     assert!(
-        matches!(
-            r,
-            Err(rustango::sql::ExecError::Driver(
-                rustango::sql::sqlx::Error::RowNotFound
-            ))
-        ),
+        matches!(r, Err(ExecError::Driver(sqlx::Error::RowNotFound))),
         "{r:?}"
     );
     assert_eq!(Note::objects().count(pool).await.unwrap(), 0);
@@ -1047,7 +1038,7 @@ async fn secret_fields_are_masked_in_the_log(pool: &Pool) {
     {
         let mut sealed = Sealed {
             id: Auto::default(),
-            ssn: rustango::orm::casts::Cast::new("ssn-plain".to_owned()),
+            ssn: Cast::new("ssn-plain".to_owned()),
         };
         sealed.insert(pool).await.expect("insert sealed");
         let rows: Vec<AuditLog> = AuditLog::objects()
@@ -1088,9 +1079,30 @@ async fn a_foreign_key_to_a_secret_is_masked_in_the_log(pool: &Pool) {
     }
 }
 
+/// A save leaves `auto_now_add` alone, so a changed one is no change of the row.
+async fn a_stamp_the_save_does_not_write_is_not_audited(pool: &Pool) {
+    let mut stamp = Stamp {
+        id: Auto::default(),
+        title: "a".into(),
+        created_at: Auto::default(),
+    };
+    stamp.insert(pool).await.expect("insert");
+    stamp.title = "b".into();
+    stamp.created_at = Auto::Set(DateTime::from_timestamp(0, 0).unwrap());
+    stamp.save(pool).await.expect("save");
+    let updates = AuditLog::objects()
+        .filter("entity_table", Stamp::SCHEMA.table)
+        .filter("operation", "update");
+    let updates = updates.fetch(pool).await.expect("audit rows");
+    let changes = updates[0].changes.to_string();
+    assert!(changes.contains("title"), "{changes}");
+    assert!(!changes.contains("created_at"), "{changes}");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        a_stamp_the_save_does_not_write_is_not_audited,
         secret_fields_are_masked_in_the_log,
         a_foreign_key_to_a_secret_is_masked_in_the_log,
         emit_and_truncate_roll_back_with_the_callers_block,

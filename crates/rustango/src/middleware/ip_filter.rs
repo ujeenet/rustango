@@ -332,9 +332,8 @@ mod tests {
             .header("x-forwarded-for", xff)
             .body(Body::empty())
             .unwrap();
-        let addr: std::net::SocketAddr = format!("{peer}:4000").parse().unwrap();
-        req.extensions_mut()
-            .insert(axum::extract::ConnectInfo(addr));
+        let addr: SocketAddr = format!("{peer}:4000").parse().unwrap();
+        req.extensions_mut().insert(ConnectInfo(addr));
         app.oneshot(req).await.unwrap().status()
     }
 
@@ -393,9 +392,8 @@ mod tests {
         use tower::ServiceExt;
         let app = filtered(client_only()).error_format(ErrorFormat::ProblemDetails);
         let mut req = Request::builder().uri("/").body(Body::empty()).unwrap();
-        let addr: std::net::SocketAddr = "198.51.100.1:4000".parse().unwrap();
-        req.extensions_mut()
-            .insert(axum::extract::ConnectInfo(addr));
+        let addr: SocketAddr = "198.51.100.1:4000".parse().unwrap();
+        req.extensions_mut().insert(ConnectInfo(addr));
         let res = app.oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
         assert_eq!(

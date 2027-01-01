@@ -7,6 +7,8 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
+use rustango::orm::signals::migrate;
+use std::fs;
 use std::sync::Arc;
 
 use rustango::orm::signals::migrate::{
@@ -155,9 +157,7 @@ async fn disconnect_removes_only_named_receiver() {
     }
     assert_eq!(receiver_count(), 3);
 
-    assert!(rustango::orm::signals::migrate::disconnect_pre_migrate(
-        ids[1]
-    ));
+    assert!(migrate::disconnect_pre_migrate(ids[1]));
     assert_eq!(receiver_count(), 2);
 
     let pool = fresh_pool().await;
@@ -174,7 +174,7 @@ async fn target_receivers_get_the_migrated_pool() {
     clear_all();
     let seen: Arc<Mutex<Vec<(bool, Option<String>)>>> = Arc::new(Mutex::new(Vec::new()));
     let s = seen.clone();
-    let id = rustango::orm::signals::migrate::connect_post_migrate(move |target| {
+    let id = migrate::connect_post_migrate(move |target| {
         let s = s.clone();
         async move {
             // The bootstrap walk has just made the widget table here.
@@ -191,7 +191,7 @@ async fn target_receivers_get_the_migrated_pool() {
     let pool = fresh_pool().await;
     rustango::migrate::apply_all(&pool).await.unwrap();
     assert_eq!(*seen.lock().await, vec![(true, None)]);
-    assert!(rustango::orm::signals::migrate::disconnect_post_migrate(id));
+    assert!(migrate::disconnect_post_migrate(id));
     assert_eq!(receiver_count(), 0);
 }
 
@@ -203,14 +203,14 @@ async fn migrate_verb_fires_pre_and_post_migrate() {
     let trace: Arc<Mutex<Vec<(&'static str, bool)>>> = Arc::new(Mutex::new(Vec::new()));
     {
         let trace = trace.clone();
-        rustango::orm::signals::migrate::connect_pre_migrate(move |target| {
+        migrate::connect_pre_migrate(move |target| {
             let trace = trace.clone();
             async move { trace.lock().await.push(("pre", target.tenant.is_none())) }
         });
     }
     {
         let trace = trace.clone();
-        rustango::orm::signals::migrate::connect_post_migrate(move |target| {
+        migrate::connect_post_migrate(move |target| {
             let trace = trace.clone();
             async move { trace.lock().await.push(("post", target.tenant.is_none())) }
         });
@@ -219,14 +219,14 @@ async fn migrate_verb_fires_pre_and_post_migrate() {
         "rustango_migrate_verb_signals_{}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
     let pool = fresh_pool().await;
     let mut out = Vec::new();
     rustango::manage::migrate::run_with_writer(&pool, &dir, ["migrate".to_owned()], &mut out)
         .await
         .expect("migrate");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     assert_eq!(*trace.lock().await, vec![("pre", true), ("post", true)]);
     clear_all();
 }

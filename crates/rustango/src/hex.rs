@@ -16,6 +16,26 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// Read hex digits of either case back into bytes.
+pub(crate) fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
+    if !s.len().is_multiple_of(2) {
+        return Err(format!("odd length: {}", s.len()));
+    }
+    s.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| Ok((hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?))
+        .collect()
+}
+
+fn hex_nibble(b: u8) -> Result<u8, String> {
+    match b {
+        b'0'..=b'9' => Ok(b - b'0'),
+        b'a'..=b'f' => Ok(b - b'a' + 10),
+        b'A'..=b'F' => Ok(b - b'A' + 10),
+        other => Err(format!("non-hex byte: 0x{other:02x}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -37,5 +57,14 @@ mod tests {
         assert_eq!(s.len(), 512);
         assert!(s.chars().all(|c| c.is_ascii_hexdigit()));
         assert!(!s.chars().any(|c| c.is_ascii_uppercase()));
+        assert_eq!(hex_decode(&s).unwrap(), all);
+    }
+
+    #[test]
+    fn decode_takes_either_case_and_only_pairs_of_digits() {
+        assert_eq!(hex_decode("AbCdEf").unwrap(), [0xab, 0xcd, 0xef]);
+        for bad in ["abc", "zz", "+f", " f", "aé0"] {
+            assert!(hex_decode(bad).is_err(), "{bad}");
+        }
     }
 }

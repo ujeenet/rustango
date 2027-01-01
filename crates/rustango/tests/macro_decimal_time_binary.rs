@@ -22,6 +22,7 @@
 
 #![allow(dead_code)]
 
+use chrono::NaiveTime;
 use rustango::core::FieldType;
 use rustango::core::Model as _;
 use rustango::core::SqlValue;
@@ -35,7 +36,7 @@ use rustango::Model;
 pub struct WaresTimeBin {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    pub opens: chrono::NaiveTime,
+    pub opens: NaiveTime,
     pub payload: Vec<u8>,
 }
 
@@ -60,7 +61,7 @@ fn sqlvalue_into_for_time_and_binary() {
     // Smoke that the macro's emitted `Into<SqlValue>` walks each
     // type cleanly — without these, the `_columns/_values` push
     // chain in the generated `insert_pool` would fail to compile.
-    let t: SqlValue = chrono::NaiveTime::from_hms_opt(9, 30, 0).unwrap().into();
+    let t: SqlValue = NaiveTime::from_hms_opt(9, 30, 0).unwrap().into();
     assert!(matches!(t, SqlValue::Time(_)));
 
     let b: SqlValue = vec![0u8, 1, 2, 3].into();

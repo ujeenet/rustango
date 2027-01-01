@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use rust_decimal::Decimal;
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::FieldType;
@@ -23,7 +24,7 @@ pub enum SqlValue {
     DateTime(DateTime<Utc>),
     Date(NaiveDate),
     Uuid(Uuid),
-    Json(serde_json::Value),
+    Json(Value),
     /// Fixed-point exact decimal — pairs with [`FieldType::Decimal`].
     /// Postgres / MySQL `NUMERIC` / `DECIMAL`; SQLite text-affinity
     /// `NUMERIC`. Rust type: `rust_decimal::Decimal`.
@@ -42,10 +43,10 @@ pub enum SqlValue {
     /// element. Used by [`crate::core::Op::ArrayContains`],
     /// `ArrayContainedBy` and `ArrayOverlap` (PG `@>` / `<@` / `&&`).
     ///
-    /// The first element picks the bind type: `I32`, `I64`, `String`
-    /// or `Bool`. Other element types error at bind time. An empty
-    /// array binds as `Vec::<i32>::new()`; PG then infers the element
-    /// type from the clause.
+    /// The first element that is not NULL picks the bind type: `I16`,
+    /// `I32`, `I64`, `String`, `Bool` or `Uuid`. Other element types
+    /// error at bind time. An empty array has no element to ask, so the
+    /// writer casts it to the type of its column.
     Array(Vec<SqlValue>),
     /// PG range literal, bound as text. Postgres casts it to the
     /// column's range type. The string is bound as-is; we never parse
@@ -78,8 +79,7 @@ impl SqlValue {
     /// The value as JSON, the shape a serializer field or a fixture reads;
     /// `None` for a float that JSON cannot hold.
     #[must_use]
-    pub(crate) fn into_json(self) -> Option<serde_json::Value> {
-        use serde_json::Value;
+    pub(crate) fn into_json(self) -> Option<Value> {
         match self {
             SqlValue::Null => Some(Value::Null),
             SqlValue::I16(n) => Some(n.into()),
@@ -250,7 +250,7 @@ sql_value_from! {
     NaiveDate => Date,
     NaiveTime => Time,
     Uuid => Uuid,
-    serde_json::Value => Json,
+    Value => Json,
     Decimal => Decimal,
     Vec<u8> => Binary,
 }
@@ -274,9 +274,9 @@ impl<T: Into<SqlValue>> From<Option<T>> for SqlValue {
 /// widens `0.1_f32` to `0.10000000149011612`, the text form does not.
 #[doc(hidden)]
 #[must_use]
-pub fn __json_value<T: serde::Serialize + ?Sized>(v: &T) -> serde_json::Value {
+pub fn __json_value<T: serde::Serialize + ?Sized>(v: &T) -> Value {
     serde_json::to_string(v)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(serde_json::Value::Null)
+        .unwrap_or(Value::Null)
 }

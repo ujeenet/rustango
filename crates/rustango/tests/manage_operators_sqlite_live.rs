@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use rustango::sql::{sqlx, Pool};
-use rustango::tenancy::{operators as ops, TenantPools};
+use rustango::tenancy::{manage, operators as ops, TenantPools};
 
 struct Booted {
     pools: Arc<TenantPools<sqlx::Sqlite>>,
@@ -32,7 +32,7 @@ async fn boot() -> Booted {
     let migrations = tempfile::tempdir().expect("migrations dir");
 
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
+    manage::run_with_writer(
         pools.as_ref(),
         &url,
         migrations.path(),
@@ -56,7 +56,7 @@ impl Booted {
     async fn run(&self, args: &[&str]) -> Result<String, String> {
         let mut buf: Vec<u8> = Vec::new();
         let argv: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-        rustango::tenancy::manage::run_with_writer(
+        manage::run_with_writer(
             self.pools.as_ref(),
             &self.url,
             self.migrations.path(),

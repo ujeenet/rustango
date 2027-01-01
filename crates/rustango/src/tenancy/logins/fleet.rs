@@ -5,18 +5,21 @@
 use crate::core::tenant::{BackendKind, Org};
 use crate::core::Column as _;
 use crate::sql::server::{DbIdent, Login, LoginName, LoginScope};
-use crate::sql::{DatabaseName, FetcherPool as _, Pool, UpdaterPool as _};
+use crate::sql::{DatabaseName, DialectKind, FetcherPool as _, Pool, UpdaterPool as _};
+use crate::tenancy;
 use crate::tenancy::db_server::TenantDatabase;
 use crate::tenancy::operation::{OpReporter, OperationObserver, OperationStep as Step};
 use crate::tenancy::provision_store::{self as store, RunKind, RunText};
-use crate::tenancy::{TenancyError, TenantDb, TenantPools};
+use crate::tenancy::{resolver, TenancyError, TenantDb, TenantPools};
+use std::fmt;
 
 use super::admin::{
     DropData, Fleet, Grantor, LoginAdmin, LoginReport, OwnLogin, ProbeAt, SavedDefiner,
 };
 use super::auth::{AuthSource, LoginSupport};
 use super::{
-    GrantPlan, LoginError, LoginGeneration, Migrates, PoolLogin, TenantAuth, TenantLogin, TenantUrl,
+    GrantPlan, LoginError, LoginGeneration, Migrates, PoolLogin, TenantAuth, TenantLogin,
+    TenantUrl, UrlProblem,
 };
 
 /// What one tenant's login is, as `ensure-tenant-roles` prints it.
@@ -52,8 +55,8 @@ impl Status {
     }
 }
 
-impl std::fmt::Display for Status {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Isolated { login } => write!(f, "own login `{login}`: isolated"),
             Self::Drift { login, report } => {
@@ -138,8 +141,8 @@ async fn database_tenant<DB: TenantDb>(
             login: None,
         });
     };
-    let backend = BackendKind::of_url(url.expose())
-        .map_or(crate::sql::DialectKind::Postgres, |b| b.dialect().kind());
+    let backend =
+        BackendKind::of_url(url.expose()).map_or(DialectKind::Postgres, |b| b.dialect().kind());
     let record = TenantDatabase::of_org(&pools.registry_pool(), org).await?;
     let stored = record
         .and_then(|r| r.login_name)
@@ -309,12 +312,12 @@ pub(crate) type Deriver<'a> = dyn Fn() -> Result<super::LoginDeriver, LoginError
 /// A URL with no host, a name no database may have, or no secret.
 pub(crate) fn new_tenant_login(
     admin_url: &str,
-    db: &crate::sql::DatabaseName,
-    backend: crate::sql::DialectKind,
+    db: &DatabaseName,
+    backend: DialectKind,
     deriver: &Deriver<'_>,
 ) -> Result<(TenantLogin, LoginScope, TenantUrl), LoginError> {
     let admin = TenantUrl::new(admin_url.to_owned())?;
-    let server = admin.server().ok_or(super::UrlProblem::NoHost)?;
+    let server = admin.server().ok_or(UrlProblem::NoHost)?;
     let scope = LoginScope::database(server, DbIdent::new(db.as_str(), backend)?);
     let login = deriver()?.login_for(&scope, LoginGeneration::ZERO);
     Ok((login, scope, admin.with_database(db.as_str())))
@@ -416,7 +419,8 @@ pub(crate) async fn ensure<DB: TenantDb>(
 }
 
 /// Give database tenant `org`'s own login its current derived password
-/// (fleet secret rotation); MySQL keeps the old one until `discard_old`.
+/// (fleet secret rotation); MySQL keeps the old one until `discard_old`,
+/// however often this runs.
 /// `None` for a tenant without one.
 ///
 /// # Errors
@@ -426,11 +430,14 @@ pub(crate) async fn rotate<DB: TenantDb>(
     org: &Org,
 ) -> Result<Option<super::admin::Rotated>, TenancyError> {
     let t = database_tenant(pools, org).await?;
-    let Some(login) = &t.login else {
+    let (Some(login), Some(url)) = (&t.login, &t.url) else {
         return Ok(None);
     };
     let admin = admin_for(pools, org, &t).await?;
-    let done = admin.rotate(login).await;
+    let old = login.on_previous();
+    let done = admin
+        .rotate_from(old.as_ref(), login, ProbeAt::Url(url))
+        .await;
     admin.close().await;
     Ok(Some(done?))
 }
@@ -455,7 +462,8 @@ pub(crate) async fn discard_old<DB: TenantDb>(
     Ok(Some(done?))
 }
 
-/// `--discard-old` waits for the previous secret to be unset everywhere.
+/// A step that drops the old password waits for the previous secret to be
+/// unset everywhere.
 pub(crate) fn refuse_previous(login: &TenantLogin) -> Result<(), LoginError> {
     match login.previous() {
         Some(_) => Err(LoginError::PreviousSecretSet),
@@ -468,14 +476,15 @@ pub(crate) fn refuse_previous(login: &TenantLogin) -> Result<(), LoginError> {
 ///
 /// # Errors
 /// [`LoginError::GenerationExhausted`], [`LoginError::UrlIsReference`] for
-/// a reference holding a password, or a failed step.
+/// a reference holding a password, [`LoginError::PreviousSecretSet`], or a
+/// failed step.
 pub(crate) async fn rotate_generation<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     observer: Option<&dyn OperationObserver>,
 ) -> Result<(), TenancyError> {
     let t = database_tenant(pools, org).await?;
-    let (TenantAuth::Derived(scope), Some(old)) = (&t.auth, &t.login) else {
+    let (TenantAuth::Derived(scope), Some(old), Some(at)) = (&t.auth, &t.login, &t.url) else {
         return Err(LoginError::NotDerived {
             slug: org.slug.clone(),
         }
@@ -489,7 +498,8 @@ pub(crate) async fn rotate_generation<DB: TenantDb>(
         None => None,
     };
     let admin = admin_for(pools, org, &t).await?;
-    let done = bump(pools, org, &admin, (old, &new, next), url, observer).await;
+    let logins = (old, &new, next);
+    let done = bump(pools, org, &admin, logins, ProbeAt::Url(at), url, observer).await;
     admin.close().await;
     done
 }
@@ -566,7 +576,7 @@ async fn strip_stored_password<DB: TenantDb>(
         .set("database_url", Some(bare.clone()))
         .execute(&pools.registry_pool())
         .await?;
-    crate::tenancy::invalidate_org_cache();
+    tenancy::invalidate_org_cache();
     pools.invalidate(&org.slug).await;
     let mut org = org.clone();
     org.database_url = Some(bare);
@@ -575,18 +585,21 @@ async fn strip_stored_password<DB: TenantDb>(
 
 /// Alter the password, store the new generation (and URL) only while the
 /// row still holds the old, then let pods move and drop the old password.
+/// Refused while the previous secret is set: pods still on it would be cut off.
 pub(crate) async fn bump<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     admin: &LoginAdmin,
     logins: (&TenantLogin, &TenantLogin, LoginGeneration),
+    at: ProbeAt<'_>,
     url: Option<(String, String)>,
     observer: Option<&dyn OperationObserver>,
 ) -> Result<(), TenancyError> {
+    refuse_previous(logins.0)?;
     let registry = pools.registry_pool();
     let run = store::open_operation_run(&registry, RunKind::RotateLogin, org, Some("cli")).await?;
     let rep = OpReporter::new(observer).persisting(&registry, run.id.require()?, &org.slug);
-    let done = bump_reported(pools, org, admin, logins, url, &rep).await;
+    let done = bump_reported(pools, org, admin, logins, at, url, &rep).await;
     rep.finish(done.as_ref().err()).await;
     done
 }
@@ -596,6 +609,7 @@ async fn bump_reported<DB: TenantDb>(
     org: &Org,
     admin: &LoginAdmin,
     (old, new, next): (&TenantLogin, &TenantLogin, LoginGeneration),
+    at: ProbeAt<'_>,
     url: Option<(String, String)>,
     rep: &OpReporter<'_>,
 ) -> Result<(), TenancyError> {
@@ -603,7 +617,8 @@ async fn bump_reported<DB: TenantDb>(
     // `LoginGeneration` never passes the column's range.
     let next = i32::try_from(next.get()).unwrap_or(i32::MAX);
     rep.started(Step::AlterPassword).await;
-    if let Err(e) = admin.rotate(new).await {
+    // A run that stopped before it stored the generation left both passwords.
+    if let Err(e) = admin.rotate_from(Some(old), new, at).await {
         return rep.fail(Step::AlterPassword, e.into()).await;
     }
     rep.ok(Step::AlterPassword).await;
@@ -642,13 +657,13 @@ async fn bump_reported<DB: TenantDb>(
         };
         return rep.fail(Step::StoreGeneration, e).await;
     }
-    crate::tenancy::invalidate_org_cache();
+    tenancy::invalidate_org_cache();
     pools.invalidate(&org.slug).await;
     rep.ok(Step::StoreGeneration).await;
 
     rep.started(Step::DiscardOldPassword).await;
     // Pods on the old generation keep the kept password until they move.
-    tokio::time::sleep(crate::tenancy::resolver::org_change_settles_within()).await;
+    tokio::time::sleep(resolver::org_change_settles_within()).await;
     match admin.discard_old(new.login()).await {
         Ok(_) => rep.ok(Step::DiscardOldPassword).await,
         Err(e) => return rep.fail(Step::DiscardOldPassword, e.into()).await,
@@ -799,7 +814,7 @@ async fn adoption<DB: TenantDb>(
         .clone()
         .ok_or_else(|| LoginError::FromTemplate { slug: slug.clone() })?;
     let (Some(url), Some(scope)) = (t.url.clone(), t.scope.clone()) else {
-        return Err(LoginError::BadUrl(super::UrlProblem::NoHost).into());
+        return Err(LoginError::BadUrl(UrlProblem::NoHost).into());
     };
     if !(raw == url.expose() || raw.starts_with("enc:")) {
         return Err(LoginError::UrlIsReference { slug }.into());
@@ -902,14 +917,11 @@ async fn resume_hand_over(
         Err(e) => return rep.fail(Step::Check, e).await,
     };
     rep.ok(Step::Check).await;
-    for step in [
-        Step::EnsureLogin,
-        Step::RebuildDefiners,
-        Step::SwitchLogin,
-        Step::Settle,
-    ] {
+    for step in [Step::EnsureLogin, Step::RebuildDefiners, Step::SwitchLogin] {
         rep.skipped(step, "done by an earlier run").await;
     }
+    // That run may have stopped before the other servers switched.
+    settle_switch(rep).await;
     let db = scope.db().expect("a database scope");
     rep.started(Step::HandOver).await;
     match hand_over(admin, from, login.login(), &plan, db).await {
@@ -1005,9 +1017,7 @@ async fn adopt_with<DB: TenantDb>(
     }
     rep.ok(Step::SwitchLogin).await;
 
-    rep.started(Step::Settle).await;
-    tokio::time::sleep(crate::tenancy::resolver::org_change_settles_within()).await;
-    rep.ok(Step::Settle).await;
+    settle_switch(rep).await;
 
     rep.started(Step::HandOver).await;
     let Some(from) = &a.from else {
@@ -1021,6 +1031,13 @@ async fn adopt_with<DB: TenantDb>(
         }
         Err(e) => rep.fail(Step::HandOver, e.into()).await,
     }
+}
+
+/// Wait until no server opens the tenant with the URL [`switch`] replaced.
+async fn settle_switch(rep: &OpReporter<'_>) {
+    rep.started(Step::Settle).await;
+    tokio::time::sleep(resolver::org_edit_settles_within()).await;
+    rep.ok(Step::Settle).await;
 }
 
 /// The URL on the derived login, and for a stored login its record, in one
@@ -1083,7 +1100,7 @@ async fn switch<DB: TenantDb>(
         }
         Err(Cancel::Db(e)) => return Err(e.into()),
     }
-    crate::tenancy::invalidate_org_cache();
+    tenancy::invalidate_org_cache();
     pools.invalidate(&org.slug).await;
     Ok(())
 }
@@ -1119,6 +1136,18 @@ mod tests {
     use crate::auth::signed_cookie::SessionSecret;
     use crate::sql::server::ServerHost;
 
+    /// Other servers keep the old URL for a whole cache TTL after the switch,
+    /// so the old login is handed over no sooner.
+    #[tokio::test(start_paused = true)]
+    async fn the_hand_over_waits_out_the_tenant_cache() {
+        #[cfg(feature = "testkit")]
+        crate::tenancy::decommission::SKIP_SETTLE
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let start = tokio::time::Instant::now();
+        settle_switch(&OpReporter::new(None)).await;
+        assert!(start.elapsed() >= resolver::CACHE_TTL);
+    }
+
     fn login(previous: bool) -> TenantLogin {
         let deriver = super::super::LoginDeriver::new(
             SessionSecret::from_bytes(vec![7; 32]),
@@ -1126,7 +1155,7 @@ mod tests {
         );
         let scope = LoginScope::database(
             ServerHost::new("h", 5432).unwrap(),
-            DbIdent::new("acme", crate::sql::DialectKind::Postgres).unwrap(),
+            DbIdent::new("acme", DialectKind::Postgres).unwrap(),
         );
         deriver.login_for(&scope, LoginGeneration::ZERO)
     }

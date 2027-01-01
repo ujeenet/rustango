@@ -17,6 +17,7 @@
 //! `max_connections(1)` lazy pools pointed at unreachable hosts, where
 //! framework options are noise.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The calls that bypass the framework's own constructors.
@@ -72,7 +73,7 @@ fn repo_root() -> PathBuf {
 
 /// Every `.rs` under `src/`.
 fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
@@ -166,15 +167,11 @@ fn test_only_file(path: &Path) -> bool {
         return false;
     };
     let decl = format!("#[path = \"{name}\"]");
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|e| {
-            let text = std::fs::read_to_string(e.path()).unwrap_or_default();
-            let lines: Vec<&str> = text.lines().map(str::trim).collect();
-            lines.windows(2).any(|w| w[1] == decl && is_test_gate(w[0]))
-        })
+    fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        let text = fs::read_to_string(e.path()).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        lines.windows(2).any(|w| w[1] == decl && is_test_gate(w[0]))
+    })
 }
 
 #[test]
@@ -194,7 +191,7 @@ fn production_code_does_not_build_pools_directly() {
         if ALLOWED.iter().any(|(f, _)| *f == rel) || test_only_file(path) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Ok(text) = fs::read_to_string(path) else {
             continue;
         };
         let production = without_test_modules(&text);

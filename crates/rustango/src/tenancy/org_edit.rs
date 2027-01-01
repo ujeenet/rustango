@@ -22,11 +22,19 @@
 //! So both surfaces call [`apply`] rather than each remembering.
 
 use crate::core::tenant::Org;
-use crate::core::{Column as _, Model as _};
-use crate::sql::{FetcherPool as _, Pool};
+use crate::core::Model as _;
+use crate::core::{Assignment, Filter, Op, SqlValue};
+use crate::sql;
+use crate::sql::Pool;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_host::{claim_routing, ClaimError, ClaimKey, Claimant};
-use crate::tenancy::{SecretsResolver as _, TenantSecrets};
+use crate::tenancy::{provision, registry_audit, SecretsResolver as _, TenantSecrets};
+use serde_json::{Map, Value};
+use std::fmt;
+
+/// Holds credentials: no form or audit row shows it, and an empty submit
+/// keeps the stored one.
+pub(super) const DATABASE_URL_FIELD: &str = "database_url";
 
 /// Which fields an edit touches. `None` means "leave alone" — distinct
 /// from `Some("")`, which clears an optional column.
@@ -51,8 +59,8 @@ with_setters!(OrgPatch {
 });
 
 /// The password in `database_url` is masked.
-impl std::fmt::Debug for OrgPatch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for OrgPatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OrgPatch")
             .field("display_name", &self.display_name)
             .field("host_pattern", &self.host_pattern)
@@ -119,6 +127,25 @@ pub struct Applied {
     pub database_url_rotated: bool,
 }
 
+impl Applied {
+    /// What the audit row says: the columns by name, and that the URL was
+    /// rotated, never the URL.
+    pub(super) fn audit_detail(&self) -> Map<String, Value> {
+        let fields: Vec<&str> = self
+            .touched
+            .iter()
+            .copied()
+            .filter(|c| *c != DATABASE_URL_FIELD)
+            .collect();
+        let mut detail = registry_audit::entry("fields", fields);
+        detail.insert("action".into(), "org.edit".into());
+        if self.database_url_rotated {
+            detail.insert("database_url_rotated".into(), true.into());
+        }
+        detail
+    }
+}
+
 /// Validate, write, and drop the cached `Org` — in that order.
 ///
 /// Evicting the tenant's *pool* is the caller's, because `TenantPools` is
@@ -147,7 +174,6 @@ pub async fn apply_with_secrets(
     slug: &str,
     patch: &OrgPatch,
 ) -> Result<Applied, TenancyError> {
-    use crate::core::SqlValue;
     if patch.is_empty() {
         return Err(TenancyError::Validation(
             "nothing to change — pass at least one field".into(),
@@ -195,7 +221,7 @@ pub(crate) async fn apply_values(
     registry: &Pool,
     secrets: &TenantSecrets,
     slug: &str,
-    values: Vec<(&'static str, crate::core::SqlValue)>,
+    values: Vec<(&'static str, SqlValue)>,
 ) -> Result<Applied, TenancyError> {
     apply_values_if(registry, secrets, slug, values, None)
         .await?
@@ -212,21 +238,16 @@ pub(crate) async fn apply_values_if(
     registry: &Pool,
     secrets: &TenantSecrets,
     slug: &str,
-    values: Vec<(&'static str, crate::core::SqlValue)>,
+    values: Vec<(&'static str, SqlValue)>,
     expected: Option<&str>,
 ) -> Result<Option<Applied>, TenancyError> {
-    crate::sql::refuse_in_block(
+    sql::refuse_in_block(
         registry,
         "a tenant registry edit",
         "it commits on its own; run it outside the block",
     )?;
-    use crate::core::SqlValue;
-    let existing = Org::objects()
-        .where_(Org::slug.eq(slug.to_owned()))
-        .fetch(registry)
+    let existing = Org::by_slug(registry, slug)
         .await?
-        .into_iter()
-        .next()
         .ok_or_else(|| TenancyError::Validation(format!("tenant `{slug}` not found")))?;
     let existing_id = existing.id.require()?;
 
@@ -237,7 +258,7 @@ pub(crate) async fn apply_values_if(
         SqlValue::String(s) => s.trim().is_empty(),
         _ => false,
     };
-    let mut set: Vec<crate::core::Assignment> = Vec::new();
+    let mut set: Vec<Assignment> = Vec::new();
     let mut touched: Vec<&'static str> = Vec::new();
     let mut routing: Vec<(&str, SqlValue)> = Vec::new();
     let mut database_url_rotated = false;
@@ -274,10 +295,8 @@ pub(crate) async fn apply_values_if(
                 )));
             }
             ("database_url", SqlValue::String(new)) => {
-                let url =
-                    crate::tenancy::provision::vet_database_url(&new, secrets, registry, None)
-                        .await?;
-                crate::tenancy::provision::registry_alias(&url.resolved, registry).await?;
+                let url = provision::vet_database_url(&new, secrets, registry, None).await?;
+                provision::registry_alias(&url.resolved, registry).await?;
                 // Compared resolved: re-sealing the same URL is not a rotation.
                 let old = match existing.database_url.as_deref() {
                     Some(old) => secrets.resolve(old).await.ok(),
@@ -289,8 +308,12 @@ pub(crate) async fn apply_values_if(
             ("host_pattern" | "path_prefix", v) if blank(&v) => SqlValue::Null,
             ("host_pattern", SqlValue::String(v)) => {
                 // Store the normalized form so it matches a `Host` header byte-for-byte.
-                let host = crate::tenancy::provision::validate_host_pattern(&v)
-                    .map_err(TenancyError::Validation)?;
+                let mut host =
+                    provision::validate_host_pattern(&v).map_err(TenancyError::Validation)?;
+                // A kept host passes, so a tenant already on the apex stays editable.
+                if existing.host_pattern.as_deref() != Some(host.as_str()) {
+                    host = provision::validate_new_host(&host).map_err(TenancyError::Validation)?;
+                }
                 claims.push(ClaimKey::Host(host.clone()));
                 SqlValue::String(host)
             }
@@ -298,14 +321,13 @@ pub(crate) async fn apply_values_if(
                 let v = v.trim().to_owned();
                 // A kept prefix passes: one set before a console route took it stays editable.
                 if existing.path_prefix.as_deref() != Some(v.as_str()) {
-                    crate::tenancy::provision::validate_new_path_prefix(&v)
-                        .map_err(TenancyError::Validation)?;
+                    provision::validate_new_path_prefix(&v).map_err(TenancyError::Validation)?;
                 }
                 claims.push(ClaimKey::PathPrefix(v.clone()));
                 SqlValue::String(v)
             }
             ("port", SqlValue::I32(n)) => {
-                crate::tenancy::provision::validate_port(n).map_err(TenancyError::Validation)?;
+                provision::validate_port(n).map_err(TenancyError::Validation)?;
                 claims.push(ClaimKey::Port(n));
                 SqlValue::I32(n)
             }
@@ -323,40 +345,16 @@ pub(crate) async fn apply_values_if(
             "nothing to change — pass at least one field".into(),
         ));
     }
-    // The routing keys as the edit leaves them: one must remain.
-    let after = |column: &str| routing.iter().find(|(c, _)| *c == column).map(|(_, v)| v);
-    let text = |column: &str, kept: Option<&str>| match after(column) {
-        Some(SqlValue::String(v)) => Some(v.clone()),
-        Some(_) => None,
-        None => kept.map(str::to_owned),
-    };
-    let host = text("host_pattern", existing.host_pattern.as_deref());
-    let prefix = text("path_prefix", existing.path_prefix.as_deref());
-    let port = match after("port") {
-        Some(SqlValue::I32(n)) => Some(*n),
-        Some(_) => None,
-        None => existing.port,
-    };
-    // Only an edit that touches routing is checked, so a tenant made before
-    // the rule (none set) can still be resealed or renamed.
-    if !routing.is_empty()
-        && !crate::tenancy::provision::is_routable(host.as_deref(), prefix.as_deref(), port)
-    {
-        return Err(TenancyError::Validation(
-            crate::tenancy::provision::unroutable(slug),
-        ));
-    }
-
-    let mut filters = vec![crate::core::Filter {
+    let mut filters = vec![Filter {
         column: "slug",
-        op: crate::core::Op::Eq,
-        value: crate::core::SqlValue::String(slug.to_owned()),
+        op: Op::Eq,
+        value: SqlValue::String(slug.to_owned()),
     }];
     if let Some(old) = expected {
-        filters.push(crate::core::Filter {
+        filters.push(Filter {
             column: "database_url",
-            op: crate::core::Op::Eq,
-            value: crate::core::SqlValue::String(old.to_owned()),
+            op: Op::Eq,
+            value: SqlValue::String(old.to_owned()),
         });
     }
     let update = crate::core::UpdateQuery {
@@ -366,18 +364,37 @@ pub(crate) async fn apply_values_if(
         table_lock_wait: None,
     };
     let mut tx = if claims.is_empty() {
-        crate::sql::own_claim_transaction(registry).await?
+        sql::own_claim_transaction(registry).await?
     } else {
         claim_routing(registry, &claims, Claimant::Base(existing_id))
             .await
             .map_err(ClaimError::into_tenancy)?
     };
-    if crate::sql::update_tx(&update, &mut tx).await? == 0 && expected.is_some() {
+    // Only an edit that touches routing is checked, so a tenant made before
+    // the rule (none set) can still be resealed or renamed.
+    if !routing.is_empty() {
+        use crate::core::Column as _;
+        use crate::sql::FetcherTx as _;
+        // Read again under a lock: another edit may have taken a route since.
+        let current = Org::objects()
+            .where_(Org::id.eq(existing_id))
+            .select_for_update()
+            .silent_on_sqlite()
+            .fetch_tx(&mut tx)
+            .await?;
+        if current
+            .first()
+            .is_some_and(|o| !routable_after(o, &routing))
+        {
+            return Err(TenancyError::Validation(provision::unroutable(slug)));
+        }
+    }
+    if sql::update_tx(&update, &mut tx).await? == 0 && expected.is_some() {
         return Ok(None);
     }
     if existing.active || activating {
         let forget = crate::tenancy::provision_store::forget_unsucceeded_runs(existing_id)?;
-        crate::sql::update_tx(&forget, &mut tx).await?;
+        sql::update_tx(&forget, &mut tx).await?;
     }
     tx.commit().await?;
 
@@ -390,8 +407,26 @@ pub(crate) async fn apply_values_if(
     }))
 }
 
-fn assign(column: &'static str, value: crate::core::SqlValue) -> crate::core::Assignment {
-    crate::core::Assignment {
+/// Whether a resolver still reaches `org` once `routing` is written to it.
+fn routable_after(org: &Org, routing: &[(&str, SqlValue)]) -> bool {
+    let after = |column: &str| routing.iter().find(|(c, _)| *c == column).map(|(_, v)| v);
+    let text = |column: &str, kept: &Option<String>| match after(column) {
+        Some(SqlValue::String(v)) => Some(v.clone()),
+        Some(_) => None,
+        None => kept.clone(),
+    };
+    let host = text("host_pattern", &org.host_pattern);
+    let prefix = text("path_prefix", &org.path_prefix);
+    let port = match after("port") {
+        Some(SqlValue::I32(n)) => Some(*n),
+        Some(_) => None,
+        None => org.port,
+    };
+    provision::is_routable(host.as_deref(), prefix.as_deref(), port)
+}
+
+fn assign(column: &'static str, value: SqlValue) -> Assignment {
+    Assignment {
         column,
         value: value.into(),
     }
@@ -400,17 +435,20 @@ fn assign(column: &'static str, value: crate::core::SqlValue) -> crate::core::As
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::tenant::BackendKind;
+    use crate::testkit;
+    use crate::testkit::matrix;
 
     /// A write over a `database_url` that changed since it was read is skipped.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_conditional_write_skips_a_changed_url() {
         let pool = Pool::connect("sqlite::memory:").await.unwrap();
-        crate::testkit::migrate_framework(&pool).await.unwrap();
+        testkit::migrate_framework(&pool).await.unwrap();
         let first = "sqlite:///tmp/first.db?mode=rwc";
-        let mut org = crate::testkit::org_with(|o| {
+        let mut org = testkit::org_with(|o| {
             o.slug = "cas".into();
-            o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
+            o.backend_kind = BackendKind::Sqlite;
             o.database_url = Some(first.into());
             o.host_pattern = Some("cas.localhost".into());
         });
@@ -418,17 +456,96 @@ mod tests {
         let secrets = TenantSecrets::standard();
         let tmp = tempfile::tempdir().unwrap();
         let next = format!("sqlite://{}?mode=rwc", tmp.path().join("b.db").display());
-        let set = || vec![("database_url", crate::core::SqlValue::String(next.clone()))];
+        let set = || vec![("database_url", SqlValue::String(next.clone()))];
         let stale = apply_values_if(&pool, &secrets, "cas", set(), Some("old"))
             .await
             .unwrap();
         assert!(stale.is_none());
+        use crate::sql::FetcherPool as _;
         let rows: Vec<Org> = Org::objects().fetch(&pool).await.unwrap();
         assert_eq!(rows[0].database_url.as_deref(), Some(first));
         let fresh = apply_values_if(&pool, &secrets, "cas", set(), Some(first))
             .await
             .unwrap();
         assert!(fresh.is_some());
+    }
+
+    /// Two edits at once, each taking the route the other relies on: one of
+    /// them is refused, so the tenant keeps a route.
+    async fn two_edits_cannot_take_every_route(pool: Pool) {
+        use crate::core::Column as _;
+        use crate::sql::{FetcherPool as _, FetcherTx as _};
+        let _live = matrix::live_lock().lock().await;
+        testkit::migrate_framework(&pool).await.unwrap();
+        let slug = format!("twoedits-{}", std::process::id());
+        let mut org = testkit::org_with(|o| {
+            o.slug = slug.clone();
+            o.backend_kind = BackendKind::of(&pool);
+            o.host_pattern = Some(format!("{slug}.localhost"));
+            o.path_prefix = Some(format!("/{slug}"));
+        });
+        org.save(&pool).await.unwrap();
+        // Hold the row, so both edits have read it before either writes.
+        let mut held = sql::own_claim_transaction(&pool).await.unwrap();
+        let rows: Vec<Org> = Org::objects()
+            .where_(Org::slug.eq(slug.clone()))
+            .select_for_update()
+            .silent_on_sqlite()
+            .fetch_tx(&mut held)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let blank = Some(String::new());
+        let no_host = OrgPatch {
+            host_pattern: blank.clone(),
+            ..OrgPatch::default()
+        };
+        let no_prefix = OrgPatch {
+            path_prefix: blank,
+            ..OrgPatch::default()
+        };
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            held.commit().await.unwrap();
+        };
+        let (a, b, ()) = tokio::join!(
+            apply(&pool, &slug, &no_host),
+            apply(&pool, &slug, &no_prefix),
+            release
+        );
+        let rows: Vec<Org> = Org::objects()
+            .where_(Org::slug.eq(slug.clone()))
+            .fetch(&pool)
+            .await
+            .unwrap();
+        org.delete(&pool).await.unwrap();
+        assert!(
+            rows[0].host_pattern.is_some() || rows[0].path_prefix.is_some(),
+            "no route left: {a:?} {b:?}"
+        );
+        assert_ne!(a.is_ok(), b.is_ok(), "{a:?} {b:?}");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn two_edits_cannot_take_every_route_sqlite() {
+        two_edits_cannot_take_every_route(matrix::sqlite_file_pool().await).await;
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn two_edits_cannot_take_every_route_postgres() {
+        if let Some(pool) = crate::testkit::matrix::Backend::Postgres.pool().await {
+            two_edits_cannot_take_every_route(pool).await;
+        }
+    }
+
+    #[cfg(feature = "mysql")]
+    #[tokio::test]
+    async fn two_edits_cannot_take_every_route_mysql() {
+        if let Some(pool) = crate::testkit::matrix::Backend::MySql.pool().await {
+            two_edits_cannot_take_every_route(pool).await;
+        }
     }
 
     #[test]

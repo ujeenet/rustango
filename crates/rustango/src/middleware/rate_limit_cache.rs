@@ -39,6 +39,7 @@
 //!     );
 //! ```
 
+use crate::cache;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -49,7 +50,8 @@ use axum::middleware::Next;
 use axum::Router;
 
 use crate::cache::keyspace::{Area, KeySpace};
-use crate::cache::{BoxedCache, OnStoreError};
+use crate::cache::{BoxedCache, CacheError, OnStoreError};
+use crate::core::clock::ceil_secs;
 use crate::middleware::rate_limit::{
     key_of, limited_response, Bucket, KeyBy, OnLimited, RateLimitLayer, RateLimited,
 };
@@ -71,11 +73,12 @@ pub struct CacheRateLimitLayer {
 }
 
 impl CacheRateLimitLayer {
-    /// New limiter: `capacity` requests per `window`, keyed by IP.
+    /// New limiter: `capacity` requests per `window`, keyed by IP. The window
+    /// is counted in whole seconds, rounded up.
     #[must_use]
     pub fn new(cache: BoxedCache, capacity: u32, window: Duration) -> Self {
         Self {
-            cache: crate::cache::unobserved(cache),
+            cache: cache::unobserved(cache),
             capacity,
             window,
             key_by: KeyBy::Ip,
@@ -122,7 +125,7 @@ impl CacheRateLimitLayer {
     }
 
     fn window_secs(&self) -> u64 {
-        self.window.as_secs().max(1)
+        ceil_secs(self.window).max(1)
     }
 
     /// `(now, window_start)` in unix seconds.
@@ -207,14 +210,14 @@ impl CacheRateLimitLayer {
     pub(crate) async fn try_take(
         &self,
         key: &str,
-    ) -> Result<Result<(u32, u64), (u64, u64)>, crate::cache::CacheError> {
+    ) -> Result<Result<(u32, u64), (u64, u64)>, CacheError> {
         self.try_take_in(&Bucket::Shared(key.to_owned())).await
     }
 
     async fn try_take_in(
         &self,
         bucket: &Bucket,
-    ) -> Result<Result<(u32, u64), (u64, u64)>, crate::cache::CacheError> {
+    ) -> Result<Result<(u32, u64), (u64, u64)>, CacheError> {
         self.try_spend(bucket, 1).await
     }
 
@@ -224,7 +227,7 @@ impl CacheRateLimitLayer {
         &self,
         bucket: &Bucket,
         cost: u32,
-    ) -> Result<Result<(u32, u64), (u64, u64)>, crate::cache::CacheError> {
+    ) -> Result<Result<(u32, u64), (u64, u64)>, CacheError> {
         let (now, window_start) = self.window_now();
         let cache_key = self.bucket_cache_key(bucket, window_start);
         let ttl = Some(Duration::from_secs(self.window_secs()));
@@ -247,10 +250,7 @@ impl CacheRateLimitLayer {
 
     /// [`Self::try_take`] without counting: `Err(retry_after_secs)` when full.
     #[cfg(feature = "admin")] // only `login_throttle` calls it
-    pub(crate) async fn try_peek(
-        &self,
-        key: &str,
-    ) -> Result<Result<(), u64>, crate::cache::CacheError> {
+    pub(crate) async fn try_peek(&self, key: &str) -> Result<Result<(), u64>, CacheError> {
         let (now, window_start) = self.window_now();
         let count = self
             .cache
@@ -310,7 +310,7 @@ pub trait CacheRateLimitRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> CacheRateLimitRouterExt for Router<S> {
     fn cache_rate_limit(self, layer: CacheRateLimitLayer) -> Self {
-        crate::cache::note_cache(crate::cache::SecurityStore::RateLimit, layer.cache.as_ref());
+        cache::note_cache(crate::cache::SecurityStore::RateLimit, layer.cache.as_ref());
         let cfg = Arc::new(layer);
         self.layer(axum::middleware::from_fn(
             move |req: Request<Body>, next: Next| {
@@ -366,6 +366,8 @@ pub(crate) async fn serve(
 mod tests {
     use super::*;
     use crate::cache::InMemoryCache;
+    use crate::middleware::rate_limit;
+    use axum::routing;
 
     fn layer(capacity: u32, window_secs: u64) -> CacheRateLimitLayer {
         let cache: BoxedCache = Arc::new(InMemoryCache::new());
@@ -389,7 +391,7 @@ mod tests {
         // A secret header value must never appear verbatim in a
         // cache key.
         let secret = "super-secret-api-key-abc123";
-        let h = crate::middleware::rate_limit::hash_discriminator(secret);
+        let h = rate_limit::hash_discriminator(secret);
         assert_ne!(h, secret, "value must be transformed");
         assert!(
             !h.contains("secret"),
@@ -398,12 +400,9 @@ mod tests {
         assert_eq!(h.len(), 16, "expected a 16-hex-char digest prefix");
         assert!(h.chars().all(|c| c.is_ascii_hexdigit()));
         // Deterministic: the same client hashes to the same bucket.
-        assert_eq!(h, crate::middleware::rate_limit::hash_discriminator(secret));
+        assert_eq!(h, rate_limit::hash_discriminator(secret));
         // Distinct values → distinct keys.
-        assert_ne!(
-            h,
-            crate::middleware::rate_limit::hash_discriminator("a-different-key")
-        );
+        assert_ne!(h, rate_limit::hash_discriminator("a-different-key"));
     }
 
     /// `KeyBy::Tenant`: a bucket per tenant, one for unresolved tenants,
@@ -414,8 +413,8 @@ mod tests {
         use crate::core::tenant::{RequestTenant, TenantSlug};
         use tower::ServiceExt as _;
         let marked = |key_by: KeyBy| {
-            axum::Router::new()
-                .route("/", axum::routing::get(|| async { "ok" }))
+            Router::new()
+                .route("/", routing::get(|| async { "ok" }))
                 .cache_rate_limit(layer(1, 60).key_by(key_by))
                 .layer(axum::middleware::from_fn(
                     |mut req: Request<Body>, next: Next| async move {
@@ -429,7 +428,7 @@ mod tests {
                     },
                 ))
         };
-        let status = |app: &axum::Router, org: &'static str| {
+        let status = |app: &Router, org: &'static str| {
             let app = app.clone();
             async move {
                 let req = axum::http::Request::get("/")
@@ -559,7 +558,7 @@ mod tests {
         assert_eq!(l.take("k").await, Ok((0, 0)));
         let hit = |l: CacheRateLimitLayer| async move {
             let app = Router::new()
-                .route("/", axum::routing::get(|| async { "ok" }))
+                .route("/", routing::get(|| async { "ok" }))
                 .cache_rate_limit(l);
             let req = Request::builder().uri("/").body(Body::empty()).unwrap();
             app.oneshot(req).await.unwrap().status()
@@ -568,5 +567,15 @@ mod tests {
         let deny = l.on_store_error(OnStoreError::Deny);
         assert_eq!(deny.take("k").await, Err(1));
         assert_eq!(hit(deny).await, 429);
+    }
+
+    /// Rounded down, `10 per 1.5 s` would let 10 per second through.
+    #[test]
+    fn a_part_of_a_second_makes_the_window_longer() {
+        let window = |ms| {
+            let cache: BoxedCache = Arc::new(InMemoryCache::new());
+            CacheRateLimitLayer::new(cache, 10, Duration::from_millis(ms)).window_secs()
+        };
+        assert_eq!([0, 500, 1000, 1500, 60_000].map(window), [1, 1, 1, 2, 60]);
     }
 }

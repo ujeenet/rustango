@@ -3,6 +3,8 @@
 //! Tables sit behind `Arc`, so a state clone copies pointers and an op copies
 //! only the table it changes. Only database-relevant fields are kept.
 
+use crate::core::ModelScope;
+use crate::sql::DialectKind;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -33,11 +35,11 @@ pub(crate) enum Target {
     Database,
 }
 
-impl From<crate::core::ModelScope> for Target {
-    fn from(s: crate::core::ModelScope) -> Self {
+impl From<ModelScope> for Target {
+    fn from(s: ModelScope) -> Self {
         match s {
-            crate::core::ModelScope::Registry => Self::Registry,
-            crate::core::ModelScope::Tenant => Self::Tenant,
+            ModelScope::Registry => Self::Registry,
+            ModelScope::Tenant => Self::Tenant,
         }
     }
 }
@@ -66,11 +68,11 @@ impl Backend {
     pub(crate) const ALL: [Self; 3] = [Self::Postgres, Self::Mysql, Self::Sqlite];
 
     /// The backend of a dialect.
-    pub(crate) const fn of(kind: crate::sql::DialectKind) -> Self {
+    pub(crate) const fn of(kind: DialectKind) -> Self {
         match kind {
-            crate::sql::DialectKind::Postgres => Self::Postgres,
-            crate::sql::DialectKind::Mysql => Self::Mysql,
-            crate::sql::DialectKind::Sqlite => Self::Sqlite,
+            DialectKind::Postgres => Self::Postgres,
+            DialectKind::Mysql => Self::Mysql,
+            DialectKind::Sqlite => Self::Sqlite,
         }
     }
 
@@ -185,9 +187,10 @@ impl ColumnDef {
         self.default.is_some() || self.portable_default.is_some()
     }
 
-    /// NOT NULL with no default: an insert that leaves it out fails.
+    /// NOT NULL with no default: an insert that leaves it out fails. The
+    /// database computes a generated column, so it is never required.
     pub(crate) fn required(&self) -> bool {
-        !self.nullable && !self.has_default()
+        !self.nullable && !self.has_default() && self.generated_as.is_none()
     }
 }
 

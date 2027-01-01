@@ -1,5 +1,7 @@
 //! `check --deploy` SSO findings across every active tenant.
 
+#[cfg(feature = "admin-sso")]
+use crate::tenancy::sso_central;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -7,7 +9,6 @@ use futures_util::StreamExt as _;
 use crate::auth::sso::check;
 use crate::core::tenant::Org;
 use crate::manage::migrate::DeployAuditFindings;
-use crate::sql::FetcherPool as _;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
@@ -44,7 +45,7 @@ impl TenantFindings {
 #[cfg(feature = "admin-sso")]
 async fn central_warnings(registry: &crate::sql::Pool) -> Vec<String> {
     use crate::tenancy::sso::SharedSsoProvider;
-    if matches!(crate::tenancy::sso_central::sso_central_host(), Ok(Some(_))) {
+    if matches!(sso_central::sso_central_host(), Ok(Some(_))) {
         return Vec::new();
     }
     let rows = crate::auth::sso::provider::load_rows(
@@ -62,12 +63,9 @@ async fn central_warnings(registry: &crate::sql::Pool) -> Vec<String> {
     };
     let mut out = Vec::new();
     for row in rows {
-        let central = crate::tenancy::sso_central::uses_central(
-            registry,
-            crate::auth::sso::link::LinkSource::Shared,
-            row.id,
-        )
-        .await;
+        let central =
+            sso_central::uses_central(registry, crate::auth::sso::link::LinkSource::Shared, row.id)
+                .await;
         if central == Ok(true) {
             out.push(format!(
                 "[sso] shared provider `{}` sends sign-ins to the central SSO host, but \
@@ -81,16 +79,16 @@ async fn central_warnings(registry: &crate::sql::Pool) -> Vec<String> {
 
 /// Providers in each active tenant (own and shared) that refuse every existing user.
 pub(super) async fn findings<DB: TenantDb>(pools: &TenantPools<DB>) -> DeployAuditFindings {
-    use crate::core::Column as _;
+    #[cfg(feature = "admin-sso")]
     let registry = pools.registry_pool();
     let mut out = DeployAuditFindings::default();
     // The rest of `check` still runs and reports the registry itself.
-    let orgs: Vec<Org> = match Org::objects()
-        .where_(Org::active.eq(true))
-        .fetch(&registry)
-        .await
-    {
-        Ok(orgs) => orgs,
+    let orgs = match crate::tenancy::sweep::active_tenants_reporting(pools).await {
+        Ok((orgs, bad)) => {
+            let unread = bad.iter().map(|row| format!("[sso] not checked: {row}"));
+            out.warnings.extend(unread);
+            orgs
+        }
         Err(e) => {
             out.warnings
                 .push(format!("[sso] could not list tenants: {e}"));

@@ -12,14 +12,17 @@
 //! The tree is then deserialized into [`Settings`], so a type
 //! mismatch names the field that caused it.
 
+use crate::env;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::Path;
+use std::{fmt, io};
 
 use super::sections::Settings;
 use crate::env::SettingSource;
 
 /// `path` and the kind of I/O failure, without the OS message.
-fn io_location(path: &str, source: &std::io::Error) -> String {
+fn io_location(path: &str, source: &io::Error) -> String {
     format!("{path} ({})", source.kind())
 }
 
@@ -41,7 +44,7 @@ pub enum ConfigError {
     Io {
         path: String,
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
 
     /// TOML syntax error somewhere in the merged tree.
@@ -68,7 +71,7 @@ impl ConfigError {
     /// `default.toml` is absent: the one error that means "not configured".
     #[must_use]
     pub fn is_missing_config(&self) -> bool {
-        matches!(self, Self::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
+        matches!(self, Self::Io { source, .. } if source.kind() == io::ErrorKind::NotFound)
     }
 
     /// Where loading failed, without the error text: a TOML error
@@ -120,8 +123,8 @@ impl TomlSyntaxError {
     }
 }
 
-impl std::fmt::Display for TomlSyntaxError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for TomlSyntaxError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = self.message.replace('\n', "; ");
         match self.line_col {
             Some((line, col)) => write!(f, "{message} at line {line}, column {col}"),
@@ -140,7 +143,7 @@ pub(super) fn load_with_root(root: &Path, env: &str) -> Result<Settings, ConfigE
 /// UTF-8, so such a var is skipped, with a warning if it is ours.
 fn utf8_env_vars<I>(vars: I) -> Vec<(String, String)>
 where
-    I: IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    I: IntoIterator<Item = (OsString, OsString)>,
 {
     vars.into_iter()
         .filter_map(|(k, v)| match (k.into_string(), v.into_string()) {
@@ -174,7 +177,7 @@ where
     let env_vars: Vec<(String, String)> = env_vars.into_iter().collect();
     let strict = env_vars
         .iter()
-        .any(|(k, v)| k == STRICT_VAR && is_truthy(v));
+        .any(|(k, v)| k == STRICT_VAR && env::parse_flag(v) == Some(true));
     let Loaded {
         settings, ignored, ..
     } = load_report(root, env, env_vars)?;
@@ -210,13 +213,6 @@ where
 /// Turns unknown keys from a warning into a load error.
 const STRICT_VAR: &str = "RUSTANGO_CONFIG_STRICT";
 
-fn is_truthy(v: &str) -> bool {
-    matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
-}
-
 /// What one load read.
 pub(crate) struct Loaded {
     pub(crate) settings: Settings,
@@ -250,7 +246,7 @@ fn load_report(
 ) -> Result<Loaded, ConfigError> {
     let default_path = root.join("default.toml");
     // Canonical name first (`PRODUCTION` → `prod`), then the raw one.
-    let tier = crate::env::canonical_tier(env);
+    let tier = env::canonical_tier(env);
     let names = [tier.as_str(), env.trim()];
     let pick = names
         .iter()
@@ -305,7 +301,7 @@ fn load_report(
     sources.retain(|k, _| {
         let part = k
             .strip_prefix("database.")
-            .filter(|k| crate::env::is_database_part_key(k));
+            .filter(|k| env::is_database_part_key(k));
         part.is_none_or(|k| tree["database"].get(k).is_some())
     });
     let mut overrides = apply_env_overrides(&mut tree, env_vars)?;
@@ -433,7 +429,7 @@ fn read_toml(path: &Path, required: bool) -> Result<Option<toml::Value>, ConfigE
             })?;
             Ok(Some(toml::Value::Table(table)))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !required => Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !required => Ok(None),
         Err(e) => Err(ConfigError::Io {
             path: path.display().to_string(),
             source: e,
@@ -449,7 +445,7 @@ fn merge_tier(dst: &mut toml::Value, overlay: toml::Value) {
         .get("database")
         .is_some_and(|d| d.get("url").is_some() && d.get("name").is_none());
     if let Some(toml::Value::Table(below)) = dst.get_mut("database").filter(|_| by_url) {
-        below.retain(|k, _| !crate::env::is_database_part_key(k));
+        below.retain(|k, _| !env::is_database_part_key(k));
     }
     merge(dst, overlay);
 }
@@ -569,6 +565,7 @@ fn graft(tree: &mut toml::Value, path: &[String], value: toml::Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// A settings file written as UTF-16 (PowerShell 5.1's `>`) still parses.
@@ -582,7 +579,7 @@ mod tests {
                 .encode_utf16()
                 .flat_map(u16::to_le_bytes),
         );
-        std::fs::write(&path, bytes).unwrap();
+        fs::write(&path, bytes).unwrap();
         let v = read_toml(&path, true).unwrap().unwrap();
         assert!(v.get("server").is_some());
     }
@@ -594,13 +591,13 @@ mod tests {
         let pid = std::process::id();
         let mut p = std::env::temp_dir();
         p.push(format!("rustango_config_{label}_{pid}_{n}"));
-        let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).unwrap();
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
         p
     }
 
-    fn write(root: &std::path::Path, name: &str, body: &str) {
-        std::fs::write(root.join(name), body).unwrap();
+    fn write(root: &Path, name: &str, body: &str) {
+        fs::write(root.join(name), body).unwrap();
     }
 
     #[test]
@@ -616,7 +613,7 @@ mod tests {
             cfg.database.url.as_deref(),
             Some("postgres://localhost/dev")
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -635,7 +632,7 @@ mod tests {
             "default url survives"
         );
         assert_eq!(cfg.database.pool_max_size, Some(50), "env file wins");
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -658,7 +655,7 @@ mod tests {
             Some("postgres://from-env"),
             "env var beats file"
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -701,7 +698,7 @@ mod tests {
         )];
         let cfg = load_with_root_and_env(&root, "missing-env", mock_env).unwrap();
         assert_eq!(cfg.database.pool_max_size, Some(42));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// An all-digit secret is a TOML integer, but the field is a string.
@@ -727,7 +724,7 @@ mod tests {
         assert_eq!(cfg.mail.smtp_password.as_deref(), Some("123456"));
         assert_eq!(cfg.mail.smtp_username.as_deref(), Some("true"));
         assert_eq!(cfg.database.pool_max_size, Some(7));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A bad override names its env var, never its value.
@@ -745,7 +742,7 @@ mod tests {
             "{err:?}"
         );
         assert!(!err.to_string().contains("SECRET"), "{err}");
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A tenant pool cap of 0, a negative number or text stops the boot.
@@ -790,7 +787,53 @@ mod tests {
             let err = load_with_root_and_env(&root, "missing-env", env).unwrap_err();
             assert!(err.to_string().contains(&var), "{err}");
         }
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A level gzip does not have stops the boot and names the key.
+    #[test]
+    fn compression_level_is_1_to_9() {
+        let root = fresh_root("compression_level");
+        let load = |n: i64| {
+            let toml = format!("[server]\ncompression_level = {n}\n");
+            write(&root, "default.toml", &toml);
+            load_with_root(&root, "missing-env")
+        };
+        assert_eq!(load(9).unwrap().server.compression_level, Some(9));
+        for bad in [0, 10, -1] {
+            let text = load(bad).unwrap_err().to_string();
+            assert!(text.contains("server.compression_level"), "{text}");
+        }
+    }
+
+    /// A typo in the serve loop's keys, or a 0, stops the boot and names the key.
+    #[test]
+    fn serve_loop_keys_refuse_nonsense() {
+        let root = fresh_root("serve_loop");
+        let refused = |key: &str, value: &str| {
+            write(
+                &root,
+                "default.toml",
+                &format!("[server]\n{key} = {value}\n"),
+            );
+            let err = load_with_root(&root, "missing-env").unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains(&format!("server.{key}")), "{text}");
+            text
+        };
+        for typo in ["\"percore\"", "\"Per-Core\"", "\"\""] {
+            let text = refused("runtime", typo);
+            assert!(text.contains("expected `shared` or `per-core`"), "{text}");
+        }
+        for key in [
+            "max_connections",
+            "header_read_timeout_secs",
+            "keep_alive_timeout_secs",
+        ] {
+            assert!(refused(key, "0").contains("nonzero"), "{key}");
+            refused(key, "\"many\"");
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// One non-UTF-8 env var must not panic the load.
@@ -798,13 +841,10 @@ mod tests {
     #[test]
     fn non_utf8_env_vars_are_skipped() {
         use std::os::unix::ffi::OsStringExt as _;
-        let bad = std::ffi::OsString::from_vec(vec![0xff, 0xfe]);
+        let bad = OsString::from_vec(vec![0xff, 0xfe]);
         let vars = utf8_env_vars(vec![
-            (
-                std::ffi::OsString::from("RUSTANGO__MAIL__SMTP_USERNAME"),
-                bad.clone(),
-            ),
-            (bad, std::ffi::OsString::from("x")),
+            (OsString::from("RUSTANGO__MAIL__SMTP_USERNAME"), bad.clone()),
+            (bad, OsString::from("x")),
             ("OK".into(), "1".into()),
         ]);
         assert_eq!(vars, vec![("OK".to_owned(), "1".to_owned())]);
@@ -824,7 +864,7 @@ mod tests {
             cfg.admin.allowed_tables,
             vec!["user".to_owned(), "post".to_owned()]
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -832,7 +872,7 @@ mod tests {
         let root = fresh_root("missing_default");
         let err = load_with_root(&root, "any").unwrap_err();
         assert!(matches!(err, ConfigError::Io { .. }));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// `prod_settings.toml` is found and overrides the defaults.
@@ -851,7 +891,7 @@ mod tests {
         );
         let cfg = load_with_root(&root, "prod").unwrap();
         assert_eq!(cfg.database.pool_max_size, Some(100));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Every spelling the session code treats as prod loads `prod_settings.toml`.
@@ -868,7 +908,7 @@ mod tests {
             let cfg = load_with_root(&root, tier).unwrap();
             assert_eq!(cfg.database.pool_max_size, Some(100), "{tier:?}");
         }
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A file named after the raw tier still loads.
@@ -883,7 +923,7 @@ mod tests {
         );
         let cfg = load_with_root(&root, "production").unwrap();
         assert_eq!(cfg.database.pool_max_size, Some(7));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// The older `<env>.toml` still loads when no `_settings` file
@@ -895,7 +935,7 @@ mod tests {
         write(&root, "prod.toml", "[database]\npool_max_size = 25\n");
         let cfg = load_with_root(&root, "prod").unwrap();
         assert_eq!(cfg.database.pool_max_size, Some(25));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// When both files exist, `_settings` wins.
@@ -915,7 +955,7 @@ mod tests {
             Some(100),
             "_settings variant must win when both exist"
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// The server, auth, brand, security, routes and audit sections
@@ -983,7 +1023,7 @@ retention_days = 90
         assert_eq!(cfg.routes.admin_url.as_deref(), Some("/admin"));
         assert_eq!(cfg.routes.login_url.as_deref(), Some("/login"));
         assert_eq!(cfg.audit.retention_days, Some(90));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// `Settings::detected_features` reports exactly the compiled-in
@@ -1012,7 +1052,7 @@ retention_days = 90
             ConfigError::Parse { path, .. } => assert!(path.contains("default.toml")),
             other => panic!("expected ConfigError::Parse, got {other:?}"),
         }
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Neither `{e}` nor `{e:?}` quotes the line, which can hold a secret.
@@ -1036,7 +1076,7 @@ retention_days = 90
         }
         assert!(err.to_string().contains("line 2"), "{err}");
         assert!(err.location().contains("line 2"), "{}", err.location());
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A shape error names the key and type, never the value.
@@ -1064,7 +1104,7 @@ retention_days = 90
                 texts[0].contains(key) && texts[0].contains("expected"),
                 "{err}"
             );
-            let _ = std::fs::remove_dir_all(&root);
+            let _ = fs::remove_dir_all(&root);
         }
     }
 
@@ -1092,7 +1132,7 @@ retention_days = 90
                 "top"
             ]
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// The separate `[database]` keys load from a file and from overrides.
@@ -1117,7 +1157,7 @@ retention_days = 90
         assert_eq!(db.host.as_deref(), Some("over"));
         assert_eq!(db.port, Some(3307));
         assert_eq!(db.password.as_deref(), Some("123456"));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A tier's `url` replaces the separate keys of `default.toml`, or the
@@ -1145,7 +1185,7 @@ retention_days = 90
             "{:?}",
             got.sources
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Each key names the last layer that set it.
@@ -1175,7 +1215,7 @@ retention_days = 90
             SettingSource::Override("RUSTANGO__DATABASE__POOL_MIN_SIZE".into())
         );
         assert_eq!(got.len(), 3, "{got:?}");
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1188,7 +1228,7 @@ retention_days = 90
         assert!(err.to_string().contains("security.allowed_host"), "{err}");
         // Without strict mode the same file loads.
         assert!(load_with_root_and_env(&root, "any", Vec::new()).is_ok());
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A removed key fails the load without strict mode, from a file or an
@@ -1228,7 +1268,7 @@ retention_days = 90
         )];
         let s = load_with_root_and_env(&root, "any", env).unwrap();
         assert_eq!(s.admin.session_timeout_minutes, Some(30));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Every tier of every shipped example loads under strict mode.

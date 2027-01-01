@@ -1,5 +1,5 @@
 {% include "style.html" %}
-{% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
+{% include "error.html" %}
 <div class="record-main">
 <form method="post" action="{{ here }}/{% if column %}column/{{ column }}{% else %}new-formula{% endif %}" class="change-form">
 {{ csrf | safe }}<input type="hidden" name="version" value="{{ version }}">

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use super::super::state::{Backend, Target};
-use super::super::LoadError;
+use super::super::state::{Backend, IndexDef, Target};
+use super::super::{make, render, Code, LoadError};
 
 /// Framework table → its system app id. Frozen: deployed ledgers store
 /// the id, so it must not follow the model's module path.
@@ -163,9 +163,9 @@ fn staff_role_seed() -> Vec<Value> {
     // Per backend: MySQL's default collation would match `Staff` too.
     let per_backend = |sql: &dyn Fn(&dyn crate::sql::Dialect) -> String| {
         json!({
-            "postgres": sql(super::super::render::dialect(Backend::Postgres)),
-            "mysql": sql(super::super::render::dialect(Backend::Mysql)),
-            "sqlite": sql(super::super::render::dialect(Backend::Sqlite)),
+            "postgres": sql(render::dialect(Backend::Postgres)),
+            "mysql": sql(render::dialect(Backend::Mysql)),
+            "sqlite": sql(render::dialect(Backend::Sqlite)),
         })
     };
     // Any spelling blocks the insert: MySQL's unique key folds case.
@@ -190,7 +190,7 @@ fn staff_role_seed() -> Vec<Value> {
             "tables": {"read": read, "write": [write]},
             "up": up,
             "down": {"noop": "the seed inserts only what is missing, so a re-run is safe"},
-            "allow": [{"code": super::super::Code::Noop.as_str(),
+            "allow": [{"code": Code::Noop.as_str(),
                 "reason": "the seeded role stays on rollback; a superuser may delete it"}]})
     };
     vec![
@@ -231,7 +231,7 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
     let mut ops: BTreeMap<String, (Target, Vec<Value>, BTreeSet<String>)> = BTreeMap::new();
     for t in snap.tables.iter().filter(|t| owner.contains_key(&t.name)) {
         let (app, target) = owner[&t.name].clone();
-        let mut state = super::super::make::table_of(t, &snap, &backends, "system")?;
+        let mut state = make::table_of(t, &snap, &backends, "system")?;
         state.scope = target;
         let gated: Vec<&(&str, &str, &str)> =
             GATED_COLUMNS.iter().filter(|g| g.0 == t.name).collect();
@@ -243,7 +243,7 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
                     .entry(g.2.to_owned())
                     .or_insert_with(|| (target, Vec::new(), BTreeSet::new()));
                 // The column's own indexes go with it.
-                let own: Vec<&super::super::state::IndexDef> = state
+                let own: Vec<&IndexDef> = state
                     .indexes
                     .iter()
                     .filter(|i| i.columns == [c.column.clone()])
@@ -258,7 +258,7 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
                     continue;
                 }
                 let mut op = json!({"op": "adopt_column", "table": t.name,
-                    "column": super::super::make::field_json(c, None)});
+                    "column": make::field_json(c, None)});
                 if !own.is_empty() {
                     op["indexes"] = serde_json::to_value(&own).expect("indexes");
                 }
@@ -269,7 +269,7 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
                 .fks
                 .iter()
                 .find(|f| f.columns.first() == Some(&c.column));
-            fields.push(super::super::make::field_json(c, fk));
+            fields.push(make::field_json(c, fk));
             if let Some(f) = fk {
                 if let Some((other, _)) = owner.get(&f.to).filter(|(o, _)| *o != app) {
                     deps.insert(format!("{other}:0001_initial"));
@@ -282,7 +282,7 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
         }
         let mut op = json!({"op": "adopt_table", "table": table});
         let gated_cols: Vec<&str> = gated.iter().map(|g| g.1).collect();
-        let mut indexes: Vec<&super::super::state::IndexDef> = Vec::new();
+        let mut indexes: Vec<&IndexDef> = Vec::new();
         for i in &state.indexes {
             if i.columns.len() == 1 && gated_cols.contains(&i.columns[0].as_str()) {
                 continue;
@@ -301,7 +301,7 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
                 .entry((*side).to_owned())
                 .or_insert_with(|| (target, Vec::new(), BTreeSet::new()));
             entry.1.push(json!({"op": "adopt_column", "table": t.name,
-                "column": super::super::make::field_json(c, None), "indexes": [i]}));
+                "column": make::field_json(c, None), "indexes": [i]}));
             entry.2.insert(format!("{app}:0001_initial"));
         }
         if !indexes.is_empty() {
@@ -347,11 +347,11 @@ fn backfill_ops(table: &str, c: &super::super::state::ColumnDef, from: &str) -> 
     defaulted.nullable = true;
     let alter = |a, b| {
         json!({"op": "alter_column", "table": table, "column": col,
-            "changes": super::super::make::changes(a, b)})
+            "changes": make::changes(a, b)})
     };
     vec![
         json!({"op": "adopt_column", "table": table,
-            "column": super::super::make::field_json(&bare, None)}),
+            "column": make::field_json(&bare, None)}),
         alter(&bare, &defaulted),
         json!({"op": "data_sql", "id": format!("{col}_v1"),
             "tables": {"read": [table], "write": [format!("{table}.{col}")]},
@@ -359,7 +359,7 @@ fn backfill_ops(table: &str, c: &super::super::state::ColumnDef, from: &str) -> 
                 "UPDATE {{{{t:{table}}}}} SET {{{{c:{col}}}}} = {{{{c:{from}}}}} \
                  WHERE {{{{c:{col}}}}} IS NULL")},
             "down": {"noop": "the copy fills only NULLs, so a re-run is safe"},
-            "allow": [{"code": super::super::Code::Noop.as_str(),
+            "allow": [{"code": Code::Noop.as_str(),
                 "reason": "adopt_column keeps the column on rollback"}]}),
         alter(&defaulted, c),
     ]

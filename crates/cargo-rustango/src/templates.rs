@@ -147,7 +147,7 @@ pub fn env_example(name: &str, template: Template, backend: Backend) -> String {
     // Only a tenancy project has an operator console and tenant secrets.
     let (apex, reseal) = if template == Template::Tenant {
         (
-            "\n# Apex domain the operator console is served on.\nRUSTANGO_APEX_DOMAIN=localhost\n# Port in tenant links (`create-tenant` output, redirects): the dev\n# server's. Unset or 443 behind a proxy that serves the default port.\nRUSTANGO_TENANT_PORT=8080\n",
+            "\n# Apex domain the operator console is served on.\nRUSTANGO_APEX_DOMAIN=localhost\n# Port in tenant links (`create-tenant` output, redirects): the dev\n# server's. Unset or 443 behind a proxy that serves the default port.\nRUSTANGO_TENANT_PORT=8080\n\n# Key the tenants' database logins get their passwords from: base64 of at\n# least 32 bytes. Outside prod a key is generated and saved in ./var/; on\n# prod set it, the same on every server.\n#   RUSTANGO_TENANT_ROLE_SECRET=$(openssl rand -base64 32)\n# RUSTANGO_TENANT_ROLE_SECRET=\n",
             "\n# Rotation: old key here, new one above, then\n# `cargo run -- reseal-tenant-secrets --apply`.",
         )
     } else {
@@ -159,6 +159,20 @@ pub fn env_example(name: &str, template: Template, backend: Backend) -> String {
     } else {
         "# Bind address. Unset, 127.0.0.1:8080 (0.0.0.0:8080 when RUSTANGO_ENV is
 # staging or prod); docker-compose.yml sets 0.0.0.0 for the container only."
+    };
+    // The others have `[server] runtime`.
+    let threads = if template.reads_settings() {
+        ""
+    } else {
+        "
+# Worker threads. Unset, one per CPU core.
+# TOKIO_WORKER_THREADS=4
+
+# `per-core` gives each of them its own part of the server and of the database
+# pool. It needs handlers that never block, and RUSTANGO_DB_MAX_CONNECTIONS of
+# at least 2 x (threads + 1). Not on Windows. Default `shared`.
+# RUSTANGO_SERVE_RUNTIME=per-core
+"
     };
     // SQLite is a file in the bind mount, so there is no host to swap.
     let host_note = match backend.service() {
@@ -179,7 +193,7 @@ pub fn env_example(name: &str, template: Template, backend: Backend) -> String {
 # your shell wins over this file.
 {database}{bind_note}
 # RUSTANGO_BIND=127.0.0.1:8080
-
+{threads}
 # This is a developer's machine. On a server set `prod`: the server then
 # refuses unsafe settings, and login cookies need HTTPS.
 RUSTANGO_ENV=dev
@@ -452,7 +466,7 @@ pub fn dockerfile_dev() -> &'static str {
 /// `--locked` is deliberate once `Cargo.lock` exists: a deploy image is
 /// exactly where an unnoticed dependency bump should fail the build rather
 /// than ship. A fresh project has no lock yet, so the first build resolves.
-pub fn dockerfile_prod(name: &str, template: Template, engine: Engine) -> String {
+pub fn dockerfile_prod(name: &str, template: Template, backend: Backend, engine: Engine) -> String {
     // Only a template that reads `config/` writes one for the image to copy.
     let config = if template.reads_settings() {
         "COPY config /app/config\n"
@@ -464,6 +478,11 @@ pub fn dockerfile_prod(name: &str, template: Template, engine: Engine) -> String
         (
             "-e RUSTANGO_SECRET_KEY=...",
             "# The image runs on the prod tier, which needs RUSTANGO_SECRET_KEY\n# (`openssl rand -base64 48`).",
+        )
+    } else if template == Template::Tenant {
+        (
+            "-e RUSTANGO_SESSION_SECRET=... -e RUSTANGO_SECRET_KEY=... \\\n#     -e RUSTANGO_TENANT_ROLE_SECRET=...",
+            "# The image runs on the prod tier, which needs RUSTANGO_SESSION_SECRET and\n# RUSTANGO_TENANT_ROLE_SECRET (`openssl rand -base64 32` each) and\n# RUSTANGO_SECRET_KEY (`openssl rand -base64 48`).",
         )
     } else {
         (
@@ -482,19 +501,37 @@ pub fn dockerfile_prod(name: &str, template: Template, engine: Engine) -> String
         .iter()
         .map(|dir| format!("COPY {dir} /app/{dir}\n"))
         .collect();
+    // The volume keeps the owner of the image's folder, so the app can write.
+    let database = match backend {
+        Backend::Sqlite => format!(
+            "-v {name}_data:/home/app \\\n#     -e DATABASE_URL='sqlite:///home/app/{name}.db?mode=rwc' \\"
+        ),
+        _ => {
+            let driver = match backend.feature() {
+                "mysql" => "-e DB_DRIVER=mysql ",
+                _ => "",
+            };
+            format!(
+                "{driver}-e DB_HOST=... -e DB_USER=... \\\n#     -e DB_PASSWORD=... -e DB_NAME=... \\"
+            )
+        }
+    };
+    let other = match backend {
+        Backend::Sqlite => "postgres",
+        _ => "sqlite",
+    };
     format!(
         r#"# The deployable image. `Dockerfile.dev` is the hot-reload one
 # docker-compose.yml uses; this one is for shipping.
 #
 #   docker build -t {name}:latest .
-#   docker run --rm -p 8080:8080 -e DB_HOST=... -e DB_USER=... \
-#     -e DB_PASSWORD=... -e DB_NAME=... \
+#   docker run --rm -p 8080:8080 {database}
 #     {run_keys} {name}:latest
 #
 {keys_note}
 #
 # Pick a non-default backend at build time (NO_DEFAULT drops mimalloc unless listed):
-#   docker build --build-arg FEATURES=sqlite,mimalloc --build-arg NO_DEFAULT=1 .
+#   docker build --build-arg FEATURES={other},mimalloc --build-arg NO_DEFAULT=1 .
 
 FROM rust:1-bookworm AS builder
 # The image's own toolchain, not rust-toolchain.toml's `stable`.
@@ -1369,10 +1406,15 @@ pub fn config_default_toml(name: &str, backend: Backend) -> String {
 # read_only_tables = []
 
 # [server]
-# bind                  = "127.0.0.1:8080"
-# request_timeout_secs  = 30
-# max_body_bytes        = 2097152      # 2 MiB
-# shutdown_timeout_secs = 20           # drain after SIGTERM
+# bind                     = "127.0.0.1:8080"
+# request_timeout_secs     = 30
+# max_body_bytes           = 2097152   # 2 MiB
+# compression_level        = 4         # 1 = fast, 9 = small; unset = off; needs the `compression` feature
+# shutdown_timeout_secs    = 20        # drain after SIGTERM
+# runtime                  = "shared"  # or "per-core"; first read "Switch and switch back" in the speed tuning guide
+# max_connections          = 10000     # open at once; the next client waits
+# header_read_timeout_secs = 30        # for a new connection to send its first request
+# keep_alive_timeout_secs  = 75        # for an idle connection; keep it above your proxy's
 
 # [auth]
 # argon2_memory_kib  = 19456    # OWASP 2024 floor
@@ -1531,6 +1573,10 @@ pub fn config_prod_settings_toml(name: &str) -> String {
 bind                  = "0.0.0.0:8080"
 request_timeout_secs  = 30
 shutdown_timeout_secs = 20
+# "per-core" gives each CPU core its own part of the server and of the
+# database pool. It needs handlers that never block, and a `pool_max_size` of
+# at least 2 x (cores + 1). Not on Windows. "shared" (the default) switches back.
+# runtime               = "per-core"
 
 [security]
 headers_preset    = "strict"

@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use std::{env, fmt};
 
 use crate::http::reqwest::{capped_body, BodyError};
 use crate::http::url_codec::url_encode;
@@ -67,8 +68,8 @@ impl AccessToken {
     }
 }
 
-impl std::fmt::Debug for AccessToken {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for AccessToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("AccessToken(<redacted>)")
     }
 }
@@ -101,8 +102,8 @@ struct Settings {
     authority: String,
 }
 
-impl std::fmt::Debug for AzureCredential {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for AzureCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AzureCredential")
             .field("identity", &self.settings.identity)
             .field("token_url", &self.settings.token_url)
@@ -130,10 +131,10 @@ impl AzureCredential {
     /// [`AzureAuthError::NotConfigured`] when the tenant id is not a GUID
     /// or a domain name.
     pub fn new(identity: AzureIdentity) -> Result<Self, AzureAuthError> {
-        let app_service = std::env::var("IDENTITY_ENDPOINT")
+        let app_service = env::var("IDENTITY_ENDPOINT")
             .ok()
-            .zip(std::env::var("IDENTITY_HEADER").ok());
-        let authority = std::env::var("AZURE_AUTHORITY_HOST")
+            .zip(env::var("IDENTITY_HEADER").ok());
+        let authority = env::var("AZURE_AUTHORITY_HOST")
             .ok()
             .map(|h| h.trim_end_matches('/').to_owned());
         Self::with_settings(identity, None, app_service, authority)
@@ -419,6 +420,7 @@ fn margin(life: Duration) -> Duration {
 mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
+    use tokio::net::TcpListener;
 
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -434,7 +436,7 @@ mod tests {
     async fn serve(
         respond: impl Fn(usize, &str) -> Reply + Send + Sync + 'static,
     ) -> (String, Log) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let log: Log = Arc::default();
         let (seen, respond, n) = (
@@ -708,7 +710,7 @@ mod tests {
     /// The URL is not in the error: a token endpoint's query may name a client.
     #[tokio::test]
     async fn a_connection_error_has_no_url() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
         let err = managed(&url)

@@ -14,14 +14,30 @@
 //! and decrypted only at login. `{login}/sso/{slug}` starts the handshake
 //! for one provider.
 
+#[cfg(feature = "admin-sso")]
+use super::sso_central::Purpose;
+#[cfg(feature = "admin-sso")]
+use super::{admin, console_access, sso_handoff};
+#[cfg(feature = "admin-sso")]
+use crate::auth::login_throttle::LoginAttempt;
+use crate::auth::login_throttle::LoginDoor;
+use crate::auth::object_permissions;
 use crate::auth::sso::link::{LinkSource, ProviderKey};
 use crate::auth::sso::policy::{
     EffectivePolicy, LoginPage, LoginPages, PolicyError, SharedOverride, TenantSettings,
 };
 use crate::auth::sso::provider::{load_rows, lookup_row, resolve_row, Lookup, ResolvedProvider};
-use crate::auth::sso::{ProviderButton, SsoError, SsoProvider};
+#[cfg(feature = "admin-sso")]
+use crate::auth::sso::FlowCookie;
+use crate::auth::sso::{policy, ProviderButton, SsoError, SsoProvider};
+#[cfg(feature = "admin-sso")]
+use crate::auth::{signed_cookie, User};
+use crate::core::tenant::TenantSlug;
+use crate::orm::casts::Cast;
 use crate::query::QuerySet;
-use crate::sql::Pool;
+use crate::sql::{Auto, Pool};
+use chrono::{DateTime, Utc};
+use serde_json::{json, Value};
 
 use crate::auth::sso::policy::{
     admit, refuse, AdmitRequest, Admitted, Denied, Identity, Refusal, RefusalContext, Surface,
@@ -32,11 +48,13 @@ use crate::auth::sso::policy::{
 use crate::auth::sso::link::signal_refused;
 #[cfg(feature = "admin-sso")]
 use crate::auth::sso::{
-    build_provider_for, open_flow, seal_flow, FlowPurpose, FlowScope, SSO_FLOW_COOKIE,
+    build_provider_for, finish_handshake, open_flow, seal_flow, CallbackParams, FlowPurpose,
+    FlowScope, NoCode, SSO_FLOW_COOKIE,
 };
+use crate::orm::signals::auth::meta_of;
 #[cfg(feature = "admin-sso")]
 use crate::orm::signals::auth::{
-    meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
+    send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
 };
 #[cfg(feature = "admin-sso")]
 use axum::{
@@ -46,7 +64,7 @@ use axum::{
 
 /// The auth-signal `source` for a tenant console SSO sign-in.
 #[cfg(feature = "admin-sso")]
-const SIGNAL_SOURCE: &str = super::console_access::SSO_SIGNAL_SOURCE;
+const SIGNAL_SOURCE: &str = console_access::SSO_SIGNAL_SOURCE;
 
 /// The `?sso_error=` of every refused sign-in: the rule stays server-side.
 pub(crate) const REFUSED: &str = "nouser";
@@ -57,15 +75,6 @@ const NO_ACCESS: &str = "no_access";
 /// The `?sso_error=` of a sign-up that waits for approval.
 pub(crate) const PENDING: &str = "pending";
 
-/// IdP callback params (`?code=…&state=…` or `?error=…`).
-#[cfg(feature = "admin-sso")]
-#[derive(serde::Deserialize, Default)]
-struct CallbackParams {
-    code: Option<String>,
-    state: Option<String>,
-    error: Option<String>,
-}
-
 /// SSO start params: where to land after sign-in, sealed into the flow.
 #[cfg(feature = "admin-sso")]
 #[derive(serde::Deserialize, Default)]
@@ -75,6 +84,8 @@ struct BeginParams {
 
 #[cfg(feature = "admin-sso")]
 use super::console_access::{ConsoleAccess, ConsoleRefused, ConsoleSignIn};
+#[cfg(feature = "admin-sso")]
+use super::impersonation_handoff::JtiBlacklist;
 #[cfg(feature = "admin-sso")]
 use super::member_auth;
 #[cfg(feature = "admin-sso")]
@@ -109,7 +120,7 @@ use crate::core::tenant::Org;
 #[non_exhaustive]
 pub struct SharedSsoProvider {
     #[rustango(primary_key)]
-    pub id: crate::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 64, unique)]
     #[rustango(
         help_text = "Short id in this provider's URLs, e.g. `google`: the IdP sends users back to `<login>/sso/<slug>/callback`. Unique; a new slug means a new callback URL at the IdP."
@@ -145,7 +156,7 @@ pub struct SharedSsoProvider {
         help_text = "Client secret from the same app registration. Stored encrypted with `RUSTANGO_SECRET_KEY`."
     )]
     #[rustango(verbose_name = "Client secret")]
-    pub client_secret: crate::orm::casts::Cast<crate::orm::casts::EncryptedString>,
+    pub client_secret: Cast<crate::orm::casts::EncryptedString>,
     #[rustango(default = "true")]
     #[rustango(help_text = "Show this provider's button on the sign-in page.")]
     #[rustango(verbose_name = "Enabled")]
@@ -197,7 +208,7 @@ pub struct SharedSsoProvider {
         help_text = "JSON object of claims a sign-in must carry, each holding one of its values: `{\"roles\": [\"App.User\"]}`. `{}`: no claim is required."
     )]
     #[rustango(verbose_name = "Required claims")]
-    pub required_claims: serde_json::Value,
+    pub required_claims: Value,
     #[rustango(
         max_length = 16,
         choices = "closed:Closed, invite_only:Invite only, allowlist:Allowlist, open:Open"
@@ -225,7 +236,7 @@ pub struct SharedSsoProvider {
         help_text = "JSON object from an IdP group or app role to tenant roles: `{\"Admins\": \"Editor\"}` or `{\"Admins\": [\"Editor\", \"Viewer\"]}`."
     )]
     #[rustango(verbose_name = "Role map")]
-    pub role_map: serde_json::Value,
+    pub role_map: Value,
     #[rustango(max_length = 255)]
     #[rustango(help_text = "Claims the role map reads, comma separated. Empty: `groups,roles`.")]
     #[rustango(verbose_name = "Role claims")]
@@ -304,11 +315,11 @@ pub struct SharedSsoProvider {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     #[rustango(auto_now)]
     #[rustango(help_text = "When the row last changed. Set on every save.")]
     #[rustango(verbose_name = "Updated at")]
-    pub updated_at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Auto<DateTime<Utc>>,
 }
 
 impl SharedSsoProvider {
@@ -323,13 +334,13 @@ impl SharedSsoProvider {
     ) -> Self {
         let slug = slug.into();
         Self {
-            id: crate::sql::Auto::Unset,
+            id: Auto::Unset,
             label: slug.clone(),
             slug,
             kind: kind.into(),
             issuer_url: None,
             client_id: client_id.into(),
-            client_secret: crate::orm::casts::Cast::new(client_secret.into()),
+            client_secret: Cast::new(client_secret.into()),
             enabled: true,
             sort_order: 0,
             scopes: None,
@@ -338,11 +349,11 @@ impl SharedSsoProvider {
             blocked_email_domains: None,
             allowed_idp_tenants: None,
             allowed_hosted_domains: None,
-            required_claims: serde_json::json!({}),
+            required_claims: json!({}),
             signup_mode: None,
             signup_approval: None,
             default_roles: None,
-            role_map: serde_json::json!({}),
+            role_map: json!({}),
             role_claims: None,
             sync_roles_on_login: false,
             username_from: "email_local".into(),
@@ -355,8 +366,8 @@ impl SharedSsoProvider {
             session_ttl_secs: None,
             superuser_session_ttl_secs: None,
             pages: None,
-            created_at: crate::sql::Auto::Unset,
-            updated_at: crate::sql::Auto::Unset,
+            created_at: Auto::Unset,
+            updated_at: Auto::Unset,
         }
     }
 }
@@ -364,7 +375,7 @@ impl SharedSsoProvider {
 inventory::submit! {
     crate::admin::derived_fields::AdminDerivedField {
         table: "rustango_shared_sso_providers",
-        derive: crate::auth::sso::policy::admin_normalise,
+        derive: policy::admin_normalise,
     }
 }
 
@@ -372,22 +383,22 @@ inventory::submit! {
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_shared_sso_providers",
     "add",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_shared_sso_providers",
     "change",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_shared_sso_providers",
     "delete",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_shared_sso_providers",
     "view",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 
 /// One provider resolved for a tenant sign-in: the row, its link key, the
@@ -448,7 +459,7 @@ pub(crate) enum NotAdmitted {
 /// and signalled here.
 pub(crate) async fn admit_on(a: AdmitOn<'_>) -> Result<Admitted, NotAdmitted> {
     // The sign-up hooks see the tenant.
-    let tenant = crate::core::tenant::TenantSlug::of(a.org);
+    let tenant = TenantSlug::of(a.org);
     let mut request =
         AdmitRequest::new(a.pool, a.surface, a.key, a.policy, a.identity).provider(a.slug);
     if let Some(t) = &tenant {
@@ -466,9 +477,7 @@ pub(crate) async fn admit_on(a: AdmitOn<'_>) -> Result<Admitted, NotAdmitted> {
                 key: a.key,
                 identity: a.identity,
                 tenant: Some(a.org.slug.clone()),
-                extensions: &a.parts.extensions,
-                headers: &a.parts.headers,
-                path: a.parts.uri.path(),
+                request: meta_of(&a.parts.uri, &a.parts.extensions, &a.parts.headers),
             };
             refuse(&ctx, &r).await;
             Err(NotAdmitted::Refused)
@@ -696,19 +705,13 @@ fn tenant_policy(
 #[cfg(feature = "admin-sso")]
 /// Derive the absolute per-provider callback URL for this tenant from the
 /// request — tenants are host-based, so the redirect_uri is per-host +
-/// per-slug: `{scheme}://{host}{login_url}/sso/{slug}/callback`. Scheme
-/// honors `X-Forwarded-Proto` from a trusted proxy, else `https`.
+/// per-slug: `{origin}{login_url}/sso/{slug}/callback`, on
+/// [`external_origin`](crate::middleware::real_ip::external_origin).
 fn derive_redirect(parts: &Parts, routes: &RouteConfig, slug: &str) -> Option<String> {
-    let host =
-        crate::http::urls::HostAuthority::parse(parts.headers.get(header::HOST)?.to_str().ok()?)?;
-    let scheme = crate::middleware::real_ip::trusted_forwarded(
-        &parts.headers,
-        &parts.extensions,
-        "x-forwarded-proto",
-    )
-    .unwrap_or("https");
+    let origin =
+        crate::middleware::real_ip::external_origin(&parts.headers, &parts.extensions, &parts.uri)?;
     Some(format!(
-        "{scheme}://{host}{}",
+        "{origin}{}",
         callback_path(&routes.login_url, slug)
     ))
 }
@@ -731,7 +734,7 @@ pub(crate) async fn login_notice(
         .find_map(|p| p.strip_prefix("sso_error="))?;
     let notice = match code {
         REFUSED => "You can't sign in with this account. Ask your administrator for access.",
-        NO_ACCESS => super::console_access::NO_ACCESS,
+        NO_ACCESS => console_access::NO_ACCESS,
         "denied" => "The sign-in was cancelled.",
         "expired" | "callback" | "handshake" => "The sign-in did not finish. Please try again.",
         "config" | "disabled" => "This sign-in option is not available right now.",
@@ -739,7 +742,7 @@ pub(crate) async fn login_notice(
         _ => return None,
     };
     let note = if code == REFUSED || code == NO_ACCESS {
-        super::console_access::denied_note(tenant_pool).await
+        console_access::denied_note(tenant_pool).await
     } else {
         None
     };
@@ -798,7 +801,7 @@ fn login_error(routes: &RouteConfig, code: &str) -> Response {
 /// works — the framework's session-cookie posture (audit H2), same as
 /// the tenant login cookie.
 fn secure_suffix() -> &'static str {
-    if crate::auth::signed_cookie::secure_cookies() {
+    if signed_cookie::secure_cookies() {
         "; Secure"
     } else {
         ""
@@ -808,11 +811,11 @@ fn secure_suffix() -> &'static str {
 #[cfg(feature = "admin-sso")]
 /// The tenant console's flow cookie under `cookie_path`: `__Host-` on the
 /// tenant's own host over HTTPS, the plain name under a path prefix.
-fn flow_cookie(cookie_path: &str) -> crate::auth::sso::FlowCookie<'_> {
-    crate::auth::sso::FlowCookie::new(
+fn flow_cookie(cookie_path: &str) -> FlowCookie<'_> {
+    FlowCookie::new(
         SSO_FLOW_COOKIE,
         cookie_path,
-        crate::auth::signed_cookie::secure_cookies(),
+        signed_cookie::secure_cookies(),
     )
 }
 
@@ -836,10 +839,8 @@ pub(super) async fn tenant_sso_begin(
     cookie_path: &str,
     parts: &Parts,
 ) -> Response {
-    let scope = crate::auth::sso::policy::org_throttle_scope(org);
-    if let Err(refused) =
-        crate::auth::sso::policy::throttle_check(&scope, &parts.extensions, &parts.headers).await
-    {
+    let scope = policy::org_throttle_scope(org);
+    if let Err(refused) = policy::throttle_check(&scope, &parts.extensions, &parts.headers).await {
         return refused;
     }
     let Some(redirect_uri) = derive_redirect(parts, routes, slug) else {
@@ -864,8 +865,8 @@ pub(super) async fn tenant_sso_begin(
     };
     let params: BeginParams =
         serde_urlencoded::from_str(parts.uri.query().unwrap_or("")).unwrap_or_default();
-    let next = super::admin::tenant_next(params.next.as_deref(), routes, cookie_path);
-    use super::sso_central::{self as central, Purpose};
+    let next = admin::tenant_next(params.next.as_deref(), routes, cookie_path);
+    use super::sso_central as central;
     match central::uses_central(registry_pool, found.key.source(), found.resolved.id).await {
         Ok(false) => {}
         Ok(true) => {
@@ -878,7 +879,7 @@ pub(super) async fn tenant_sso_begin(
                 login_path: routes.login_url.clone(),
                 open_signup: false,
                 shared: true,
-                ttl_cap: super::admin::route_ttl(routes),
+                ttl_cap: admin::route_ttl(routes),
                 next,
                 secret,
                 parts,
@@ -894,7 +895,7 @@ pub(super) async fn tenant_sso_begin(
             return login_error(routes, "config");
         }
     };
-    let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
+    let Some(tenant) = TenantSlug::of(org) else {
         return login_error(routes, "config");
     };
     let (url, mut flow) = provider.begin();
@@ -925,16 +926,15 @@ pub(super) async fn tenant_sso_callback(
 ) -> Response {
     let params: CallbackParams =
         serde_urlencoded::from_str(parts.uri.query().unwrap_or("")).unwrap_or_default();
-    if params.error.is_some() {
-        return login_error(routes, "denied");
-    }
-    let (Some(code), Some(cb_state)) = (params.code, params.state) else {
-        return login_error(routes, "callback");
+    let (code, cb_state) = match params.code_and_state(slug) {
+        Ok(got) => got,
+        Err(NoCode::Denied) => return login_error(routes, "denied"),
+        Err(NoCode::Incomplete) => return login_error(routes, "callback"),
     };
     let Some(sealed) = flow_cookie(cookie_path).read(&parts.headers) else {
         return login_error(routes, "expired");
     };
-    let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
+    let Some(tenant) = TenantSlug::of(org) else {
         return login_error(routes, "config");
     };
     let flow = match open_flow(
@@ -945,19 +945,13 @@ pub(super) async fn tenant_sso_callback(
         Ok(f) => f,
         Err(_) => return login_error(routes, "expired"),
     };
-    let scope = crate::auth::sso::policy::org_throttle_scope(org);
+    let scope = policy::org_throttle_scope(org);
     let door = login_door(org, SIGNAL_SOURCE, parts);
-    let attempt = match crate::auth::sso::policy::throttle_begin(
-        &scope,
-        &door,
-        &parts.extensions,
-        &parts.headers,
-    )
-    .await
-    {
-        Ok(a) => a,
-        Err(refused) => return refused,
-    };
+    let attempt =
+        match policy::throttle_begin(&scope, &door, &parts.extensions, &parts.headers).await {
+            Ok(a) => a,
+            Err(refused) => return refused,
+        };
     // Claimed only past the throttle, so a throttled callback can be retried.
     if !crate::auth::sso::claim_flow(&flow) {
         return login_error(routes, "expired");
@@ -990,17 +984,16 @@ pub(super) async fn tenant_sso_callback(
             return login_error(routes, "config");
         }
     };
-    let identity = match provider.complete(&flow, &code, &cb_state).await {
-        Ok((u, tokens)) => Identity::from_handshake(&provider, u, &tokens, &flow).await,
+    let handshake = finish_handshake(&provider, &flow, &code, &cb_state, attempt, &door).await;
+    let (identity, attempt) = match handshake {
+        Ok(done) => done,
         Err(e) => {
             tracing::warn!(target: "rustango::tenancy::sso", "handshake: {e}");
-            attempt.failed().await;
-            door.handshake_failed(&e).await;
             return login_error(routes, "handshake");
         }
     };
     let normalized = &identity.profile;
-    let meta = || meta_from_parts(&parts.extensions, &parts.headers, Some(parts.uri.path()));
+    let meta = || meta_of(&parts.uri, &parts.extensions, &parts.headers);
     let policy = found.policy;
     let admitted = admit_on(AdmitOn {
         org,
@@ -1025,10 +1018,12 @@ pub(super) async fn tenant_sso_callback(
             attempt.failed().await;
             return login_error(routes, REFUSED);
         }
-        Err(NotAdmitted::Failed) => return login_error(routes, REFUSED),
+        Err(NotAdmitted::Failed) => return login_error(routes, "config"),
     };
-    let Some(user) = member_auth::tenant_user(tenant_pool, uid).await else {
-        return login_error(routes, REFUSED);
+    let user = match member_auth::admitted_user(tenant_pool, uid).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return login_error(routes, REFUSED),
+        Err(()) => return login_error(routes, "config"),
     };
     if !user.active {
         signal_refused(
@@ -1062,9 +1057,7 @@ pub(super) async fn tenant_sso_callback(
         key,
         identity: &identity,
         tenant: Some(org.slug.clone()),
-        extensions: &parts.extensions,
-        headers: &parts.headers,
-        path: parts.uri.path(),
+        request: meta(),
     };
     let mut resp = finish_admin_sso(
         AdminFinish {
@@ -1076,7 +1069,7 @@ pub(super) async fn tenant_sso_callback(
             routes,
             cookie_path,
             user: &user,
-            ttl: policy.session_ttl(super::admin::route_ttl(routes), user.is_superuser),
+            ttl: policy.session_ttl(admin::route_ttl(routes), user.is_superuser),
             landing,
             parts,
             provider: slug,
@@ -1099,6 +1092,7 @@ pub(super) async fn tenant_sso_handoff(
     org: &Org,
     slug: &str,
     secret: &SessionSecret,
+    spent: &JtiBlacklist,
     rule: ConsoleAccess,
     tenant_pool: &Pool,
     registry_pool: &Pool,
@@ -1113,10 +1107,23 @@ pub(super) async fn tenant_sso_handoff(
         (Some(code), _) => login_error(routes, known_error(&code)),
         (None, None) => login_error(routes, "expired"),
         (None, Some(token)) => {
+            let scope = policy::org_throttle_scope(org);
+            let door = login_door(org, SIGNAL_SOURCE, parts);
+            let begun =
+                policy::throttle_begin(&scope, &door, &parts.extensions, &parts.headers).await;
+            let attempt = match begun {
+                Ok(a) => a,
+                // The token and the bind cookie stay, so the browser can retry.
+                Err(mut refused) => {
+                    sso_handoff::no_leak(refused.headers_mut());
+                    return refused;
+                }
+            };
             handoff_session(
                 org,
                 slug,
                 secret,
+                spent,
                 rule,
                 tenant_pool,
                 registry_pool,
@@ -1124,6 +1131,7 @@ pub(super) async fn tenant_sso_handoff(
                 cookie_path,
                 parts,
                 &token,
+                attempt,
             )
             .await
         }
@@ -1131,7 +1139,7 @@ pub(super) async fn tenant_sso_handoff(
     for c in central::clear_bind_cookie() {
         set_cookie(&mut resp, &c);
     }
-    super::sso_handoff::no_leak(resp.headers_mut());
+    sso_handoff::no_leak(resp.headers_mut());
     resp
 }
 
@@ -1160,6 +1168,7 @@ async fn handoff_session(
     org: &Org,
     slug: &str,
     secret: &SessionSecret,
+    spent: &JtiBlacklist,
     rule: ConsoleAccess,
     tenant_pool: &Pool,
     registry_pool: &Pool,
@@ -1167,9 +1176,10 @@ async fn handoff_session(
     cookie_path: &str,
     parts: &Parts,
     token: &str,
+    attempt: LoginAttempt,
 ) -> Response {
-    use super::sso_central::{self as central, Purpose};
-    let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
+    use super::sso_central as central;
+    let Some(tenant) = TenantSlug::of(org) else {
         return login_error(routes, "config");
     };
     let expect = central::Expect {
@@ -1179,15 +1189,8 @@ async fn handoff_session(
         slug,
         tenant: &tenant,
     };
-    let handed = match central::redeem_finish(
-        parts,
-        token,
-        &expect,
-        secret,
-        registry_pool,
-        tenant_pool,
-    )
-    .await
+    let handed = match central::redeem_finish(parts, token, &expect, secret, spent, tenant_pool)
+        .await
     {
         Ok(h) => h,
         Err(super::impersonation_handoff::HandoffError::StoreUnavailable) => {
@@ -1214,19 +1217,6 @@ async fn handoff_session(
     };
     let Some(uid) = handed.user.id.get().copied() else {
         return login_error(routes, REFUSED);
-    };
-    let scope = crate::auth::sso::policy::org_throttle_scope(org);
-    let door = login_door(org, SIGNAL_SOURCE, parts);
-    let attempt = match crate::auth::sso::policy::throttle_begin(
-        &scope,
-        &door,
-        &parts.extensions,
-        &parts.headers,
-    )
-    .await
-    {
-        Ok(a) => a,
-        Err(refused) => return refused,
     };
     let landing = tenant_landing(
         handed.next.as_deref(),
@@ -1264,14 +1254,10 @@ pub(super) fn login_door(
     org: &crate::core::tenant::Org,
     source: &'static str,
     parts: &axum::http::request::Parts,
-) -> crate::auth::login_throttle::LoginDoor {
-    crate::auth::login_throttle::LoginDoor {
+) -> LoginDoor {
+    LoginDoor {
         source,
-        request: crate::orm::signals::auth::meta_from_parts(
-            &parts.extensions,
-            &parts.headers,
-            Some(parts.uri.path()),
-        ),
+        request: meta_of(&parts.uri, &parts.extensions, &parts.headers),
         tenant: Some(org.slug.clone()),
     }
 }
@@ -1288,9 +1274,9 @@ pub(super) async fn tenant_landing(
     routes: &RouteConfig,
     cookie_path: &str,
 ) -> String {
-    match super::admin::tenant_next(next, routes, cookie_path) {
+    match admin::tenant_next(next, routes, cookie_path) {
         Some(next) => next,
-        None => super::admin::rule_landing(pool, org, uid, scoped, routes, cookie_path)
+        None => admin::rule_landing(pool, org, uid, scoped, routes, cookie_path)
             .await
             .unwrap_or_else(|| routes.admin_url.clone()),
     }
@@ -1300,13 +1286,13 @@ pub(super) async fn tenant_landing(
 /// A tenant admin SSO sign-in the IdP and the sign-in rules admitted.
 struct AdminFinish<'a> {
     org: &'a Org,
-    tenant: &'a crate::core::tenant::TenantSlug,
+    tenant: &'a TenantSlug,
     secret: &'a SessionSecret,
     rule: ConsoleAccess,
     pool: &'a Pool,
     routes: &'a RouteConfig,
     cookie_path: &'a str,
-    user: &'a crate::auth::User,
+    user: &'a User,
     ttl: i64,
     landing: String,
     parts: &'a Parts,
@@ -1327,18 +1313,9 @@ enum RefusalWho<'a> {
 
 #[cfg(feature = "admin-sso")]
 /// The console finish for both SSO paths: access rule, then the session.
-async fn finish_admin_sso(
-    f: AdminFinish<'_>,
-    attempt: crate::auth::login_throttle::LoginAttempt,
-) -> Response {
-    let meta = || {
-        meta_from_parts(
-            &f.parts.extensions,
-            &f.parts.headers,
-            Some(f.parts.uri.path()),
-        )
-    };
-    let signed_in = super::console_access::finish_tenant_admin(
+async fn finish_admin_sso(f: AdminFinish<'_>, attempt: LoginAttempt) -> Response {
+    let meta = || meta_of(&f.parts.uri, &f.parts.extensions, &f.parts.headers);
+    let signed_in = console_access::finish_tenant_admin(
         ConsoleSignIn {
             org: f.org,
             tenant: f.tenant,
@@ -1392,7 +1369,7 @@ async fn finish_admin_sso(
 pub(super) async fn refuse_console_linked(
     pool: &Pool,
     org: &Org,
-    user: &crate::auth::User,
+    user: &User,
     provider: &str,
     key: Option<&ProviderKey>,
     parts: &Parts,
@@ -1419,9 +1396,7 @@ pub(super) async fn refuse_console_linked(
                 key,
                 identity: &identity,
                 tenant: Some(org.slug.clone()),
-                extensions: &parts.extensions,
-                headers: &parts.headers,
-                path: parts.uri.path(),
+                request: meta_of(&parts.uri, &parts.extensions, &parts.headers),
             };
             refuse(&ctx, &Refusal::NoConsoleAccess).await;
         }
@@ -1432,7 +1407,7 @@ pub(super) async fn refuse_console_linked(
                     SIGNAL_SOURCE,
                     Some(user.username.clone()),
                     AuthFailureReason::NoAccess,
-                    meta_from_parts(&parts.extensions, &parts.headers, Some(parts.uri.path())),
+                    meta_of(&parts.uri, &parts.extensions, &parts.headers),
                 )
                 .with_tenant(Some(org.slug.clone())),
             )
@@ -1445,6 +1420,8 @@ pub(super) async fn refuse_console_linked(
 #[cfg(all(test, feature = "admin-sso"))]
 mod tests {
     use super::ProviderButton;
+    use crate::admin::access::AdminGrant;
+    use axum::http::Request;
 
     /// The merge as the tenant login page renders it.
     fn merge_provider_buttons(
@@ -1524,7 +1501,7 @@ mod tests {
             default_provider: Some("corp".into()),
             ..TenantSettings::default()
         };
-        let go = |s: &TenantSettings, p: &[super::ProviderButton], q: Option<&str>, f| {
+        let go = |s: &TenantSettings, p: &[ProviderButton], q: Option<&str>, f| {
             super::auto_redirect(s, p, q, f)
         };
         assert_eq!(go(&on, &one, None, false), None);
@@ -1548,17 +1525,13 @@ mod tests {
     fn shared_providers_are_superuser_only_in_the_admin() {
         use crate::auth::object_permissions::is_allowed;
         let parts = |scoped: bool| {
-            let mut p = axum::http::Request::builder()
-                .body(())
-                .unwrap()
-                .into_parts()
-                .0;
+            let mut p = Request::builder().body(()).unwrap().into_parts().0;
             p.extensions
                 .insert(crate::admin::access::AdminRequest::TenantUsers);
             p.extensions.insert(if scoped {
-                crate::admin::access::AdminGrant::none()
+                AdminGrant::none()
             } else {
-                crate::admin::access::AdminGrant::Ungated
+                AdminGrant::Ungated
             });
             p
         };
@@ -1582,7 +1555,7 @@ mod tests {
     fn derive_redirect_refuses_a_host_with_userinfo() {
         let routes = super::RouteConfig::default();
         let parts = |host: &str| {
-            axum::http::Request::builder()
+            Request::builder()
                 .header("host", host)
                 .body(())
                 .unwrap()
@@ -1593,5 +1566,7 @@ mod tests {
         assert!(super::derive_redirect(&parts("good.com@evil.com"), &routes, "g").is_none());
         let ok = super::derive_redirect(&parts("good.com:8443"), &routes, "g").unwrap();
         assert!(ok.starts_with("https://good.com:8443/"), "{ok}");
+        let local = super::derive_redirect(&parts("acme.localhost:8000"), &routes, "g").unwrap();
+        assert!(local.starts_with("http://acme.localhost:8000/"), "{local}");
     }
 }

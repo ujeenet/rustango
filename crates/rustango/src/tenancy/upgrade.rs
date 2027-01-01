@@ -2,6 +2,7 @@
 //! migration that adds the new columns, correct what old versions stored
 //! wrong, and refuse to serve on it.
 
+use crate::query::QuerySet;
 use std::collections::HashMap;
 
 use super::db_server::TenantDatabase;
@@ -9,7 +10,7 @@ use super::error::TenancyError;
 use super::pools::{TenantDb, TenantPools};
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::core::{Column as _, Model as _, SqlValue, TextEnum as _};
-use crate::sql::{ExecError, FetcherPool as _, Pool, UpdaterPool as _};
+use crate::sql::{Auto, ExecError, FetcherPool as _, Pool, UpdaterPool as _};
 
 /// What migrating a tenant reads of its row. A column the registry lacks
 /// keeps [`Org::new`]'s value, which is the new column's default.
@@ -74,10 +75,7 @@ pub(crate) async fn active_orgs(registry: &Pool) -> Result<Vec<Org>, TenancyErro
 }
 
 /// The rows of `query`, or every row when the registry lacks a column.
-async fn orgs_of(
-    registry: &Pool,
-    query: crate::query::QuerySet<Org>,
-) -> Result<Vec<Org>, TenancyError> {
+async fn orgs_of(registry: &Pool, query: QuerySet<Org>) -> Result<Vec<Org>, TenancyError> {
     match query.fetch(registry).await {
         Err(e) if e.is_missing_column() => {
             let (orgs, unreadable) = orgs_before_migration(registry).await?;
@@ -97,7 +95,7 @@ pub(crate) async fn own_database_before_migration(
     registry: &Pool,
     org: &Org,
 ) -> Result<Option<TenantDatabase>, ExecError> {
-    let first = |own: crate::query::QuerySet<TenantDatabase>| async move {
+    let first = |own: QuerySet<TenantDatabase>| async move {
         let rows = own.limit(1).values_dict(OWN_DATABASE).fetch(registry);
         Ok::<_, ExecError>(rows.await?.first().and_then(database_of))
     };
@@ -116,12 +114,12 @@ pub(crate) async fn own_database_before_migration(
 fn database_of(row: &HashMap<String, SqlValue>) -> Option<TenantDatabase> {
     let (slug, server) = (text(row, "org_slug")?, text(row, "server_name")?);
     let mut record = TenantDatabase::new(slug, server, text(row, "database_name")?);
-    record.id = crate::sql::Auto::Set(int(row, "id")?);
+    record.id = Auto::Set(int(row, "id")?);
     record.org_id = int(row, "org_id");
     record.login_name = text(row, "login_name");
     record.created = int(row, "created")? != 0;
     if let Some(SqlValue::DateTime(at)) = row.get("created_at") {
-        record.created_at = crate::sql::Auto::Set(*at);
+        record.created_at = Auto::Set(*at);
     }
     Some(record)
 }
@@ -171,7 +169,7 @@ fn int(row: &HashMap<String, SqlValue>, col: &str) -> Option<i64> {
 
 fn org_of(row: &HashMap<String, SqlValue>) -> Option<Org> {
     let mut org = Org::new(text(row, "slug")?);
-    org.id = crate::sql::Auto::Set(int(row, "id")?);
+    org.id = Auto::Set(int(row, "id")?);
     org.storage_mode = StorageMode::from_db(&text(row, "storage_mode")?).ok()?;
     if row.contains_key("backend_kind") {
         org.backend_kind = BackendKind::from_db(&text(row, "backend_kind")?).ok()?;
@@ -236,6 +234,7 @@ pub(crate) async fn correct_backends<DB: TenantDb>(
 mod tests {
     use super::*;
     use crate::testkit::matrix::OwnDatabase;
+    use crate::{sql, testkit};
 
     /// The scenario opens a database of its own.
     async fn nothing(_: &Pool) {}
@@ -245,16 +244,14 @@ mod tests {
         let pool = &db.pool;
         // Fresh: no table is not an old one.
         refuse_old_registry(pool).await.expect("no table yet");
-        crate::testkit::create_tables_for::<Org>(pool)
-            .await
-            .unwrap();
+        testkit::create_tables_for::<Org>(pool).await.unwrap();
         let mut org = Org::new("acme");
         org.active = false;
         org.database_url = Some("env:ACME_URL".into());
         org.insert(pool).await.unwrap();
         refuse_old_registry(pool).await.expect("up to date");
 
-        crate::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             "ALTER TABLE rustango_orgs DROP COLUMN login_generation",
             Vec::new(),
             pool,
@@ -280,8 +277,8 @@ mod tests {
         let db = OwnDatabase::on(pool).await;
         let pool = &db.pool;
         for made in [
-            crate::testkit::create_tables_for::<Org>(pool).await,
-            crate::testkit::create_tables_for::<TenantDatabase>(pool).await,
+            testkit::create_tables_for::<Org>(pool).await,
+            testkit::create_tables_for::<TenantDatabase>(pool).await,
         ] {
             made.unwrap();
         }
@@ -299,7 +296,7 @@ mod tests {
         other.insert(pool).await.unwrap();
         refuse_old_registry(pool).await.expect("up to date");
 
-        crate::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             "ALTER TABLE rustango_tenant_databases DROP COLUMN made_by_app",
             Vec::new(),
             pool,

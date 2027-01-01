@@ -1,11 +1,15 @@
 //! Relation edges on every backend: a `ForeignKey<T>` to a renamed PK column,
 //! the FK key `select_related` stores, join labels past 63 bytes, ad-hoc join
-//! aliases, PG prefetch past the bind cap, and concurrent M2M `set`.
+//! aliases, PG prefetch past the bind cap, concurrent M2M `set`, and
+//! correlated subqueries whose joins share a name with the outer table.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::core::{joins::aliased, Join, Model as _, Op, Relation, SqlValue, WhereExpr};
-use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool};
+use rustango::core::subquery::{exists, in_subquery, not_exists, outer_ref};
+use rustango::core::{joins::aliased, Expr, Join, Model as _, Op, Relation, SqlValue, WhereExpr};
+use rustango::query::QuerySet;
+use rustango::sql::{Auto, DialectKind, FetcherPool as _, ForeignKey, Pool, UpdaterPool as _};
+use rustango::testkit::matrix;
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -144,9 +148,43 @@ pub struct ShareTag {
     pub tag_id: i64,
 }
 
+/// Its table is named like the FK of [`Work`], so is that FK's join.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "author",
+    app = "edg",
+    reverse_has(name = "works", child = "Work", child_fk_column = "author")
+)]
+pub struct Writer {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(max_length = 20)]
+    pub name: String,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "edg_work", app = "edg")]
+pub struct Work {
+    #[rustango(primary_key)]
+    pub id: i64,
+    pub author: ForeignKey<Writer>,
+    #[rustango(max_length = 20)]
+    pub title: String,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "edg_remark", app = "edg")]
+pub struct Remark {
+    #[rustango(primary_key)]
+    pub id: i64,
+    pub work: ForeignKey<Work>,
+}
+
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
     for t in [
+        Remark::SCHEMA,
+        Work::SCHEMA,
         Txn::SCHEMA,
         City::SCHEMA,
         LongChild::SCHEMA,
@@ -167,12 +205,15 @@ async fn setup(pool: &Pool) {
     fresh_table::<ShareA>(pool).await;
     fresh_table::<ShareB>(pool).await;
     fresh_table::<ShareTag>(pool).await;
+    fresh_table::<Writer>(pool).await;
+    fresh_table::<Work>(pool).await;
+    fresh_table::<Remark>(pool).await;
 }
 
 /// No `on`: the FK references the target's PK column, not `id`.
 async fn fk_targets_a_renamed_pk_column(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Txn::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Acct>(pool).await;
+    matrix::drop_table(pool, Txn::SCHEMA.table).await;
+    matrix::fresh_table::<Acct>(pool).await;
     let created = rustango::testkit::create_tables(pool, &[Txn::SCHEMA]).await;
     let field = Txn::SCHEMA.field("acct").expect("acct");
     assert!(
@@ -368,6 +409,167 @@ async fn race_sets(pool: &Pool, manager: impl Fn() -> rustango::sql::M2MManager)
     }
 }
 
+/// Ann wrote `sea` (with a remark) and `sun`, Bob `sea`, Cid nothing.
+async fn seed_writers(pool: &Pool) {
+    for (id, name) in [(1, "Ann"), (2, "Bob"), (3, "Cid")] {
+        let name = name.into();
+        Writer { id, name }.insert(pool).await.expect("writer");
+    }
+    for (id, author, title) in [(1, 1, "sea"), (2, 1, "sun"), (3, 2, "sea")] {
+        let work = Work {
+            id,
+            author: ForeignKey::new(author),
+            title: title.into(),
+        };
+        work.insert(pool).await.expect("work");
+    }
+    let work = ForeignKey::new(1);
+    Remark { id: 1, work }.insert(pool).await.expect("remark");
+}
+
+async fn names(qs: QuerySet<Writer>, pool: &Pool) -> Vec<String> {
+    let rows = qs.order_by(&[("id", false)]).fetch(pool).await;
+    let rows = rows.expect("writers");
+    rows.into_iter().map(|w| w.name).collect()
+}
+
+/// `<column> = <the outer row's outer column>`.
+fn correlated(column: &'static str, outer: &'static str) -> WhereExpr {
+    WhereExpr::ExprCompare {
+        lhs: Expr::Column(column),
+        op: Op::Eq,
+        rhs: outer_ref(outer),
+    }
+}
+
+/// Works of the writer in the row outside.
+fn own_works() -> QuerySet<Work> {
+    Work::objects().where_raw(correlated("author", "id"))
+}
+
+/// A join in the subquery named like the outer table does not hide the
+/// outer row.
+async fn a_subquery_join_named_like_the_outer_table(pool: &Pool) {
+    seed_writers(pool).await;
+    let by_ann = || Work::objects().filter("author__name", "Ann");
+    let writers = Writer::objects;
+
+    let has = writers().where_has_filter("works", by_ann().compile().unwrap());
+    assert_eq!(names(has, pool).await, ["Ann"], "relation filter");
+    let has_not = writers().where_doesnt_have_filter("works", by_ann().compile().unwrap());
+    assert_eq!(names(has_not, pool).await, ["Bob", "Cid"], "its opposite");
+
+    let related = own_works().select_related("author").compile().unwrap();
+    let related = writers().where_raw(exists(related));
+    assert_eq!(names(related, pool).await, ["Ann", "Bob"], "select_related");
+
+    let first = own_works().order_by(&[("author__name", true), ("title", true)]);
+    let first = first.limit(1).values_list(&["title"]).compile().unwrap();
+    let first = WhereExpr::ExprCompare {
+        lhs: Expr::Subquery(Box::new(first)),
+        op: Op::Eq,
+        rhs: Expr::Literal("sun".into()),
+    };
+    assert_eq!(
+        names(writers().where_raw(first), pool).await,
+        ["Ann"],
+        "order_by"
+    );
+
+    let same_writer = Join::inner(
+        Writer::SCHEMA,
+        "author",
+        WhereExpr::ExprCompare {
+            lhs: aliased("author", "id"),
+            op: Op::Eq,
+            rhs: aliased("edg_work", "author"),
+        },
+    );
+    let named = WhereExpr::ExprCompare {
+        lhs: aliased("author", "name"),
+        op: Op::Eq,
+        rhs: Expr::Literal("Ann".into()),
+    };
+    let written = own_works().join(same_writer).where_raw(named).compile();
+    let written = writers().where_raw(not_exists(written.unwrap()));
+    assert_eq!(names(written, pool).await, ["Bob", "Cid"], "a written join");
+
+    let ids = own_works().filter("author__name", "Ann");
+    let ids = ids.values_list(&["author"]).compile().unwrap();
+    let ids = writers().where_raw(in_subquery("id", ids));
+    assert_eq!(names(ids, pool).await, ["Ann"], "IN");
+}
+
+/// The same two and three queries deep, where the hidden row is not the
+/// nearest one's.
+async fn a_nested_subquery_join_named_like_the_outer_table(pool: &Pool) {
+    seed_writers(pool).await;
+    let remarks = Remark::objects()
+        .filter("work__author__name", "Ann")
+        .where_raw(correlated("work", "id"));
+    let works = own_works()
+        .filter("author__name", "Ann")
+        .where_raw(exists(remarks.compile().unwrap()));
+    let works = works.compile().unwrap();
+    let with = Writer::objects().where_raw(exists(works.clone()));
+    assert_eq!(names(with, pool).await, ["Ann"]);
+    let without = Writer::objects().where_raw(not_exists(works));
+    assert_eq!(names(without, pool).await, ["Bob", "Cid"]);
+}
+
+/// A write with such a filter touches only the rows it names.
+async fn a_write_filtered_by_a_join_named_like_the_table(pool: &Pool) {
+    seed_writers(pool).await;
+    let by = |name: &str| {
+        let works = Work::objects().filter("author__name", name.to_owned());
+        works.compile().unwrap()
+    };
+    let bob = Writer::objects().where_has_filter("works", by("Bob"));
+    let n = bob.update().set("name", "Rob").execute(pool).await;
+    assert_eq!(n.expect("update"), 1);
+    assert_eq!(names(Writer::objects(), pool).await, ["Ann", "Rob", "Cid"]);
+
+    Remark::objects().delete_on(pool).await.expect("remarks");
+    let of_ann = Work::objects().filter("author", 1_i64);
+    assert_eq!(of_ann.delete_on(pool).await.expect("works"), 2);
+    let idle = Writer::objects().where_doesnt_have_filter("works", by("Rob"));
+    assert_eq!(idle.delete_on(pool).await.expect("delete"), 2);
+    assert_eq!(names(Writer::objects(), pool).await, ["Rob"]);
+}
+
+/// Every branch of a set operation reads only the outer row's children.
+async fn a_relation_filter_over_a_set_operation(pool: &Pool) {
+    seed_writers(pool).await;
+    let titled = |t: &str| Work::objects().filter("title", t.to_owned());
+    let has = |inner: QuerySet<Work>| {
+        Writer::objects().where_has_filter("works", inner.compile().unwrap())
+    };
+    let has_not = |inner: QuerySet<Work>| {
+        Writer::objects().where_doesnt_have_filter("works", inner.compile().unwrap())
+    };
+    let either = || titled("moon").union(titled("sun"));
+    assert_eq!(names(has(either()), pool).await, ["Ann"], "union");
+    assert_eq!(names(has_not(either()), pool).await, ["Bob", "Cid"]);
+    let nested = || titled("moon").union_all(titled("tide").union(titled("sun")));
+    // MySQL refuses a nested set operation inside `EXISTS` (1222).
+    if pool.dialect().kind() != DialectKind::Mysql {
+        assert_eq!(names(has(nested()), pool).await, ["Ann"], "nested");
+    }
+    let rest = || titled("sea").difference(titled("sea").filter("author__name", "Bob"));
+    assert_eq!(names(has(rest()), pool).await, ["Ann"], "difference");
+    let both = || Work::objects().intersection(titled("sun"));
+    assert_eq!(names(has(both()), pool).await, ["Ann"], "intersection");
+
+    Remark::objects().delete_on(pool).await.expect("remarks");
+    Work::objects()
+        .filter("author", 2_i64)
+        .delete_on(pool)
+        .await
+        .expect("works");
+    assert_eq!(has_not(either()).delete_on(pool).await.expect("delete"), 2);
+    assert_eq!(names(Writer::objects(), pool).await, ["Ann"]);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -379,5 +581,9 @@ tri_dialect_test! {
         long_join_labels_keep_their_key,
         concurrent_m2m_sets_keep_one,
         concurrent_sets_on_a_shared_junction,
+        a_subquery_join_named_like_the_outer_table,
+        a_nested_subquery_join_named_like_the_outer_table,
+        a_write_filtered_by_a_join_named_like_the_table,
+        a_relation_filter_over_a_set_operation,
     ],
 }

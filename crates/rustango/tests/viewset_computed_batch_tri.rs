@@ -3,6 +3,7 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "serializer"))]
 
+use axum::Extension;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -192,7 +193,7 @@ async fn one_call_fills_every_row(pool: &Pool) {
     assert_eq!(SECRET_CALLS.load(Ordering::SeqCst), secrets, "skipped");
 
     let root = AuthenticatedUser::new(UserId::new(1), "root").superuser(true);
-    let app = app.layer(axum::Extension(root));
+    let app = app.layer(Extension(root));
     let (_, v) = send(&app, "GET /shops/2", None, Value::Null).await;
     assert_eq!(
         (&v["orders"], &v["secret"]),
@@ -300,7 +301,7 @@ async fn the_function_gets_the_tenants_pool<DB: rustango::tenancy::TenantDb>(tt:
         SessionSecret::from_bytes(vec![3; 32]),
         SessionSecret::from_bytes(vec![4; 32]),
     ));
-    let app = shops().tenant_router("/shops").layer(axum::Extension(ctx));
+    let app = shops().tenant_router("/shops").layer(Extension(ctx));
     let (status, v) = send(&app, "GET /shops", Some(tt.slug(Side::A)), Value::Null).await;
     assert_eq!((status, orders_of(&v)), (200, vec![2, 1, 0]), "{v}");
     let (status, v) = send(&app, "GET /shops", Some(tt.slug(Side::B)), Value::Null).await;

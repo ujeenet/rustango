@@ -7,7 +7,13 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use super::RowRef;
-use crate::core::{FieldType, SqlValue};
+#[cfg(feature = "postgres")]
+use crate::core::{ArrayElem, RangeElem};
+use crate::core::{DecimalSpec, FieldType, SqlValue};
+#[cfg(feature = "postgres")]
+use crate::sql::{range, HStore, Point, Range, Vector};
+#[cfg(feature = "postgres")]
+use sqlx::postgres::PgRow;
 
 /// A leading result column: its output name and what its model declares.
 pub(super) type TypedCol = (Cow<'static, str>, Option<Declared>);
@@ -36,7 +42,7 @@ pub(super) enum Cell {
     /// A whole decimal MySQL calls an integer (`FLOOR(price)`).
     IntDecimal,
     /// A sized `Decimal` field: read as `Decimal`, then at its scale.
-    ScaledDecimal(crate::core::DecimalSpec),
+    ScaledDecimal(DecimalSpec),
     Uuid,
     /// A UUID kept as text (MySQL `CHAR(36)`).
     UuidText,
@@ -50,9 +56,10 @@ pub(super) enum Cell {
     NaiveDateTime,
     Date,
     Time,
-    TextArray,
-    I64Array,
-    I32Array,
+    /// An array, range, hstore, vector or point; see [`pg_only_value`].
+    PgOnly(FieldType),
+    /// An array of `FieldType`s that no model field has, as `array_agg` gives.
+    PgList(FieldType),
     /// SQLite with no declared type: the cell's storage class decides.
     Dynamic,
 }
@@ -62,7 +69,10 @@ pub(super) trait DecodeRow: sqlx::Row {
     /// The decoder for column `i`, given the type its model declares.
     fn plan_cell(&self, i: usize, declared: Option<FieldType>) -> Cell;
     /// Column `i` read as `cell`. NULL or a failed read gives `Null`.
-    fn decode_cell(&self, i: usize, cell: Cell) -> SqlValue;
+    ///
+    /// # Errors
+    /// An empty PG range: it is a value, and as NULL it would be lost.
+    fn decode_cell(&self, i: usize, cell: Cell) -> Result<SqlValue, sqlx::Error>;
     /// The type the table itself declares for column `i`, where
     /// [`Self::plan_cell`] cannot see it.
     fn own_type(&self, _i: usize) -> Option<FieldType> {
@@ -111,7 +121,10 @@ impl RowPlan {
         Self { names, cells }
     }
 
-    fn row<'a, R: DecodeRow>(&'a self, row: &'a R) -> impl Iterator<Item = SqlValue> + 'a {
+    fn row<'a, R: DecodeRow>(
+        &'a self,
+        row: &'a R,
+    ) -> impl Iterator<Item = Result<SqlValue, sqlx::Error>> + 'a {
         self.cells
             .iter()
             .enumerate()
@@ -127,6 +140,7 @@ impl RowPlan {
         usize: sqlx::ColumnIndex<R>,
     {
         self.row(row).enumerate().map(move |(i, v)| {
+            let v = v?;
             if v == SqlValue::Null && !super::row_to_json::cell_is_null(row, i) {
                 return Err(unreadable(row, i));
             }
@@ -135,12 +149,21 @@ impl RowPlan {
     }
 
     /// The public type needs an owned key per cell; each map is sized up front.
-    fn dict<R: DecodeRow>(&self, row: &R) -> HashMap<String, SqlValue> {
+    fn dict<R: DecodeRow>(&self, row: &R) -> Result<HashMap<String, SqlValue>, sqlx::Error> {
         let mut map = HashMap::with_capacity(self.names.len());
         for (name, v) in self.names.iter().zip(self.row(row)) {
-            map.insert(name.clone(), v);
+            map.insert(name.clone(), v?);
         }
-        map
+        Ok(map)
+    }
+
+    /// Sized up front too: collecting `Result`s would grow the list step by step.
+    fn list<R: DecodeRow>(&self, row: &R) -> Result<Vec<SqlValue>, sqlx::Error> {
+        let mut out = Vec::with_capacity(self.cells.len());
+        for v in self.row(row) {
+            out.push(v?);
+        }
+        Ok(out)
     }
 
     #[cfg(feature = "_dynmodels")]
@@ -179,19 +202,22 @@ impl<F: Fn() -> Vec<TypedCol>> RowReader<F> {
     }
 
     /// The row as its first `width` cells, in column order.
-    pub(super) fn list(&mut self, row: RowRef<'_>) -> Vec<SqlValue> {
+    pub(super) fn list(&mut self, row: RowRef<'_>) -> Result<Vec<SqlValue>, sqlx::Error> {
         match row {
             #[cfg(feature = "postgres")]
-            RowRef::Postgres(r) => self.plan(r, false).row(r).collect(),
+            RowRef::Postgres(r) => self.plan(r, false).list(r),
             #[cfg(feature = "mysql")]
-            RowRef::Mysql(r) => self.plan(r, true).row(r).collect(),
+            RowRef::Mysql(r) => self.plan(r, true).list(r),
             #[cfg(feature = "sqlite")]
-            RowRef::Sqlite(r) => self.plan(r, true).row(r).collect(),
+            RowRef::Sqlite(r) => self.plan(r, true).list(r),
         }
     }
 
     /// The row as a map from column name to its first `width` cells.
-    pub(super) fn dict(&mut self, row: RowRef<'_>) -> HashMap<String, SqlValue> {
+    pub(super) fn dict(
+        &mut self,
+        row: RowRef<'_>,
+    ) -> Result<HashMap<String, SqlValue>, sqlx::Error> {
         match row {
             #[cfg(feature = "postgres")]
             RowRef::Postgres(r) => self.plan(r, false).dict(r),
@@ -268,7 +294,7 @@ fn unreadable<R: sqlx::Row>(row: &R, i: usize) -> sqlx::Error {
 
 /// `cell` at a sized decimal's scale. Planned once per result set, so a
 /// column without one costs nothing per row.
-fn scaled(cell: Cell, scale: Option<crate::core::DecimalSpec>) -> Cell {
+fn scaled(cell: Cell, scale: Option<DecimalSpec>) -> Cell {
     match (cell, scale) {
         (Cell::Decimal, Some(spec)) => Cell::ScaledDecimal(spec),
         _ => cell,
@@ -276,7 +302,7 @@ fn scaled(cell: Cell, scale: Option<crate::core::DecimalSpec>) -> Cell {
 }
 
 /// A decoded decimal at `spec`'s scale; NULL or unparsed text stays as is.
-fn rescaled(v: SqlValue, spec: crate::core::DecimalSpec) -> SqlValue {
+fn rescaled(v: SqlValue, spec: DecimalSpec) -> SqlValue {
     match v {
         SqlValue::Decimal(d) => SqlValue::Decimal(spec.rescale(d)),
         other => other,
@@ -294,20 +320,20 @@ where
 {
     use sqlx::Column as _;
     let i = row.try_column(name)?.ordinal();
-    Ok(row.decode_cell(i, row.plan_cell(i, declared)))
+    row.decode_cell(i, row.plan_cell(i, declared))
 }
 
-/// The first type in the list sqlx would decode a `ty` column as.
+/// The first type in the list sqlx would decode a `ty` column as, or `$other`.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 macro_rules! first_compatible {
-    ($db:ty, $ty:expr, [$($t:ty => $cell:ident),* $(,)?]) => {{
+    ($db:ty, $ty:expr, [$($t:ty => $cell:expr),* $(,)?], $other:expr) => {
         $(
             if <$t as sqlx::Type<$db>>::compatible($ty) {
-                return Cell::$cell;
-            }
+                $cell
+            } else
         )*
-        Cell::Null
-    }};
+        { $other }
+    };
 }
 
 /// One typed read; NULL and a failed read are both `None`. Unchecked:
@@ -365,49 +391,146 @@ where
     }
 }
 
+/// The PG-only type a `ty` column reads as.
 #[cfg(feature = "postgres")]
-impl DecodeRow for sqlx::postgres::PgRow {
+fn pg_only_type(ty: &sqlx::postgres::PgTypeInfo) -> Option<FieldType> {
+    first_compatible!(sqlx::Postgres, ty, [
+        Vec<String> => Some(FieldType::Array(ArrayElem::Text)),
+        Vec<i64> => Some(FieldType::Array(ArrayElem::BigInt)),
+        Vec<i32> => Some(FieldType::Array(ArrayElem::Int)),
+        Range<i32> => Some(FieldType::Range(RangeElem::Int)),
+        Range<i64> => Some(FieldType::Range(RangeElem::BigInt)),
+        Range<rust_decimal::Decimal> => Some(FieldType::Range(RangeElem::Numeric)),
+        Range<chrono::NaiveDate> => Some(FieldType::Range(RangeElem::Date)),
+        Range<chrono::DateTime<chrono::Utc>> => Some(FieldType::Range(RangeElem::DateTime)),
+        HStore => Some(FieldType::HStore),
+        // The size and the SRID are the value's own.
+        Vector => Some(FieldType::Vector(0)),
+        Point => Some(FieldType::Geometry(0)),
+    ], None)
+}
+
+/// The element type of an array that [`pg_only_type`] does not name.
+#[cfg(feature = "postgres")]
+fn pg_list_type(ty: &sqlx::postgres::PgTypeInfo) -> Option<FieldType> {
+    first_compatible!(sqlx::Postgres, ty, [
+        Vec<bool> => Some(FieldType::Bool),
+        Vec<i16> => Some(FieldType::I16),
+        Vec<f32> => Some(FieldType::F32),
+        Vec<f64> => Some(FieldType::F64),
+        Vec<uuid::Uuid> => Some(FieldType::Uuid),
+        Vec<rust_decimal::Decimal> => Some(FieldType::Decimal),
+        Vec<chrono::NaiveDate> => Some(FieldType::Date),
+        Vec<chrono::DateTime<chrono::Utc>> => Some(FieldType::DateTime),
+    ], None)
+}
+
+/// Reads a [`Cell::PgList`] column.
+#[cfg(feature = "postgres")]
+fn pg_list(row: &PgRow, i: usize, elem: FieldType) -> Result<SqlValue, sqlx::Error> {
+    match elem {
+        FieldType::Bool => array::<bool, _>(row, i),
+        FieldType::I16 => array::<i16, _>(row, i),
+        FieldType::F32 => array::<f32, _>(row, i),
+        FieldType::F64 => array::<f64, _>(row, i),
+        FieldType::Uuid => array::<uuid::Uuid, _>(row, i),
+        FieldType::Decimal => array::<rust_decimal::Decimal, _>(row, i),
+        FieldType::Date => array::<chrono::NaiveDate, _>(row, i),
+        FieldType::DateTime => array::<chrono::DateTime<chrono::Utc>, _>(row, i),
+        _ => Ok(SqlValue::Null),
+    }
+}
+
+/// An array column as a JSON array, its NULLs kept.
+#[cfg(feature = "postgres")]
+fn array<'r, T, I>(row: &'r PgRow, index: I) -> Result<SqlValue, sqlx::Error>
+where
+    I: sqlx::ColumnIndex<PgRow>,
+    T: Into<SqlValue>,
+    Vec<Option<T>>: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+{
+    let items = sqlx::Row::try_get::<Option<Vec<Option<T>>>, _>(row, index)?;
+    let items = items.map(|v| v.into_iter().map(|e| e.map_or(SqlValue::Null, Into::into)));
+    let json = items.and_then(|v| SqlValue::Array(v.collect()).into_json());
+    Ok(json.map_or(SqlValue::Null, SqlValue::Json))
+}
+
+/// A column of the PG-only type `ty` as the value its model field gives. An
+/// array reads as a JSON array, its NULLs kept.
+#[cfg(feature = "postgres")]
+pub(super) fn pg_only_value<I: sqlx::ColumnIndex<PgRow>>(
+    row: &PgRow,
+    index: I,
+    ty: FieldType,
+) -> Result<SqlValue, sqlx::Error> {
+    fn read<'r, T, I>(row: &'r PgRow, index: I) -> Result<SqlValue, sqlx::Error>
+    where
+        I: sqlx::ColumnIndex<PgRow>,
+        T: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Into<SqlValue>,
+    {
+        let value = sqlx::Row::try_get::<Option<T>, _>(row, index)?;
+        Ok(value.map_or(SqlValue::Null, Into::into))
+    }
+    match ty {
+        FieldType::Array(ArrayElem::Text) => array::<String, _>(row, index),
+        FieldType::Array(ArrayElem::Int) => array::<i32, _>(row, index),
+        FieldType::Array(ArrayElem::BigInt) => array::<i64, _>(row, index),
+        FieldType::Range(RangeElem::Int) => read::<Range<i32>, _>(row, index),
+        FieldType::Range(RangeElem::BigInt) => read::<Range<i64>, _>(row, index),
+        FieldType::Range(RangeElem::Numeric) => read::<Range<rust_decimal::Decimal>, _>(row, index),
+        FieldType::Range(RangeElem::Date) => read::<Range<chrono::NaiveDate>, _>(row, index),
+        FieldType::Range(RangeElem::DateTime) => {
+            read::<Range<chrono::DateTime<chrono::Utc>>, _>(row, index)
+        }
+        FieldType::HStore => read::<HStore, _>(row, index),
+        FieldType::Vector(_) => read::<Vector, _>(row, index),
+        FieldType::Geometry(_) => read::<Point, _>(row, index),
+        _ => Ok(SqlValue::Null),
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl DecodeRow for PgRow {
     /// PG reports the exact column type, so it alone decides.
     fn plan_cell(&self, i: usize, _declared: Option<FieldType>) -> Cell {
         use sqlx::{Column as _, Row as _};
-        first_compatible!(sqlx::Postgres, self.column(i).type_info(), [
-            i64 => I64,
-            i32 => I32,
-            i16 => I16,
-            f64 => F64,
-            f32 => F32,
-            bool => Bool,
-            rust_decimal::Decimal => Decimal,
-            uuid::Uuid => Uuid,
-            chrono::DateTime<chrono::Utc> => DateTime,
-            chrono::NaiveDateTime => NaiveDateTime,
-            chrono::NaiveDate => Date,
-            chrono::NaiveTime => Time,
-            String => String,
-            serde_json::Value => Json,
-            Vec<u8> => Binary,
-            Vec<String> => TextArray,
-            Vec<i64> => I64Array,
-            Vec<i32> => I32Array,
-        ])
+        let ty = self.column(i).type_info();
+        first_compatible!(sqlx::Postgres, ty, [
+            i64 => Cell::I64,
+            i32 => Cell::I32,
+            i16 => Cell::I16,
+            f64 => Cell::F64,
+            f32 => Cell::F32,
+            bool => Cell::Bool,
+            rust_decimal::Decimal => Cell::Decimal,
+            uuid::Uuid => Cell::Uuid,
+            chrono::DateTime<chrono::Utc> => Cell::DateTime,
+            chrono::NaiveDateTime => Cell::NaiveDateTime,
+            chrono::NaiveDate => Cell::Date,
+            chrono::NaiveTime => Cell::Time,
+            String => Cell::String,
+            serde_json::Value => Cell::Json,
+            Vec<u8> => Cell::Binary,
+        ], pg_only_type(ty)
+            .map(Cell::PgOnly)
+            .or_else(|| pg_list_type(ty).map(Cell::PgList))
+            .unwrap_or(Cell::Null))
     }
 
-    fn decode_cell(&self, i: usize, cell: Cell) -> SqlValue {
-        // `SqlValue` has no list variant, so an `array_agg` reads as a JSON array.
-        fn array<T: Into<serde_json::Value>>(v: Vec<T>) -> SqlValue {
-            SqlValue::Json(serde_json::Value::Array(
-                v.into_iter().map(Into::into).collect(),
-            ))
-        }
-        match cell {
+    fn decode_cell(&self, i: usize, cell: Cell) -> Result<SqlValue, sqlx::Error> {
+        let value = match cell {
             Cell::Uuid => get(self, i).map(SqlValue::Uuid),
-            Cell::TextArray => get::<_, Vec<String>>(self, i).map(array),
-            Cell::I64Array => get::<_, Vec<i64>>(self, i).map(array),
-            Cell::I32Array => get::<_, Vec<i32>>(self, i).map(array),
-            Cell::ScaledDecimal(spec) => return rescaled(self.decode_cell(i, Cell::Decimal), spec),
+            Cell::PgOnly(ty) => match pg_only_value(self, i, ty) {
+                Err(e) if range::is_empty_range(&e) => return Err(e),
+                read => read.ok(),
+            },
+            Cell::PgList(elem) => pg_list(self, i, elem).ok(),
+            Cell::ScaledDecimal(spec) => {
+                return Ok(rescaled(self.decode_cell(i, Cell::Decimal)?, spec))
+            }
             other => decode_common(self, i, other),
-        }
-        .unwrap_or(SqlValue::Null)
+        };
+        Ok(value.unwrap_or(SqlValue::Null))
     }
 }
 
@@ -461,21 +584,21 @@ impl DecodeRow for sqlx::mysql::MySqlRow {
             _ => {}
         }
         first_compatible!(sqlx::MySql, ty, [
-            i64 => I64,
-            f64 => F64,
-            bool => Bool,
-            rust_decimal::Decimal => Decimal,
-            chrono::DateTime<chrono::Utc> => DateTime,
-            chrono::NaiveDateTime => NaiveDateTime,
-            chrono::NaiveDate => Date,
-            chrono::NaiveTime => Time,
-            String => String,
-            Vec<u8> => Binary,
-        ])
+            i64 => Cell::I64,
+            f64 => Cell::F64,
+            bool => Cell::Bool,
+            rust_decimal::Decimal => Cell::Decimal,
+            chrono::DateTime<chrono::Utc> => Cell::DateTime,
+            chrono::NaiveDateTime => Cell::NaiveDateTime,
+            chrono::NaiveDate => Cell::Date,
+            chrono::NaiveTime => Cell::Time,
+            String => Cell::String,
+            Vec<u8> => Cell::Binary,
+        ], Cell::Null)
     }
 
-    fn decode_cell(&self, i: usize, cell: Cell) -> SqlValue {
-        match cell {
+    fn decode_cell(&self, i: usize, cell: Cell) -> Result<SqlValue, sqlx::Error> {
+        let value = match cell {
             Cell::U64 => get::<_, u64>(self, i).map(|v| {
                 i64::try_from(v).map_or_else(|_| SqlValue::String(v.to_string()), SqlValue::I64)
             }),
@@ -487,10 +610,12 @@ impl DecodeRow for sqlx::mysql::MySqlRow {
             Cell::Decimal => {
                 get::<_, super::values::DecimalCell>(self, i).map(|d| SqlValue::Decimal(d.0))
             }
-            Cell::ScaledDecimal(spec) => return rescaled(self.decode_cell(i, Cell::Decimal), spec),
+            Cell::ScaledDecimal(spec) => {
+                return Ok(rescaled(self.decode_cell(i, Cell::Decimal)?, spec))
+            }
             other => decode_common(self, i, other),
-        }
-        .unwrap_or(SqlValue::Null)
+        };
+        Ok(value.unwrap_or(SqlValue::Null))
     }
 }
 
@@ -526,38 +651,43 @@ impl DecodeRow for sqlx::sqlite::SqliteRow {
         }
     }
 
-    /// Read by the cell's storage class, then shape it by `cell`. Typed
-    /// reads use `try_get_unchecked`: sqlx checks the declared type, which
-    /// for an expression column is wrong (a scalar subquery reads as INTEGER).
-    fn decode_cell(&self, i: usize, cell: Cell) -> SqlValue {
-        use sqlx::{Row as _, TypeInfo as _, ValueRef as _};
-        let Ok(raw) = self.try_get_raw(i) else {
-            return SqlValue::Null;
-        };
-        // A NULL would decode as `0`.
-        if raw.is_null() {
-            return SqlValue::Null;
-        }
-        match raw.type_info().name() {
-            "TEXT" => sqlite_text(self, i, cell),
-            "BLOB" => match self.try_get_unchecked::<Vec<u8>, _>(i) {
-                // sqlx binds a Uuid as 16 raw bytes.
-                Ok(b) if cell == Cell::Uuid && b.len() == 16 => {
-                    uuid::Uuid::from_slice(&b).map_or(SqlValue::Binary(b), SqlValue::Uuid)
-                }
-                Ok(b) => SqlValue::Binary(b),
-                Err(_) => SqlValue::Null,
-            },
-            "INTEGER" => match self.try_get_unchecked::<i64, _>(i) {
-                Ok(v) => sqlite_int(v, cell),
-                Err(_) => SqlValue::Null,
-            },
-            "REAL" => match self.try_get_unchecked::<f64, _>(i) {
-                Ok(v) => sqlite_real(v, cell),
-                Err(_) => SqlValue::Null,
-            },
-            _ => SqlValue::Null,
-        }
+    fn decode_cell(&self, i: usize, cell: Cell) -> Result<SqlValue, sqlx::Error> {
+        Ok(sqlite_cell(self, i, cell))
+    }
+}
+
+/// Read by the cell's storage class, then shape it by `cell`. Typed
+/// reads use `try_get_unchecked`: sqlx checks the declared type, which
+/// for an expression column is wrong (a scalar subquery reads as INTEGER).
+#[cfg(feature = "sqlite")]
+fn sqlite_cell(row: &sqlx::sqlite::SqliteRow, i: usize, cell: Cell) -> SqlValue {
+    use sqlx::{Row as _, TypeInfo as _, ValueRef as _};
+    let Ok(raw) = row.try_get_raw(i) else {
+        return SqlValue::Null;
+    };
+    // A NULL would decode as `0`.
+    if raw.is_null() {
+        return SqlValue::Null;
+    }
+    match raw.type_info().name() {
+        "TEXT" => sqlite_text(row, i, cell),
+        "BLOB" => match row.try_get_unchecked::<Vec<u8>, _>(i) {
+            // sqlx binds a Uuid as 16 raw bytes.
+            Ok(b) if cell == Cell::Uuid && b.len() == 16 => {
+                uuid::Uuid::from_slice(&b).map_or(SqlValue::Binary(b), SqlValue::Uuid)
+            }
+            Ok(b) => SqlValue::Binary(b),
+            Err(_) => SqlValue::Null,
+        },
+        "INTEGER" => match row.try_get_unchecked::<i64, _>(i) {
+            Ok(v) => sqlite_int(v, cell),
+            Err(_) => SqlValue::Null,
+        },
+        "REAL" => match row.try_get_unchecked::<f64, _>(i) {
+            Ok(v) => sqlite_real(v, cell),
+            Err(_) => SqlValue::Null,
+        },
+        _ => SqlValue::Null,
     }
 }
 
@@ -646,7 +776,7 @@ mod tests {
     /// A sized field's cell prints at its scale, as PG and MySQL send it.
     #[test]
     fn sqlite_scaled_decimal_cells_print_at_scale() {
-        let cell = Cell::ScaledDecimal(crate::core::DecimalSpec::new(10, 2));
+        let cell = Cell::ScaledDecimal(DecimalSpec::new(10, 2));
         let text = |v: SqlValue| match v {
             SqlValue::Decimal(d) => d.to_string(),
             other => panic!("{other:?}"),

@@ -54,6 +54,9 @@
 //!
 //! [`DistributedLock::once_per_period`]: crate::cache::distributed_lock::DistributedLock::once_per_period
 
+#[cfg(feature = "cache")]
+use crate::cache::distributed_lock::ReleaseRegistry;
+use crate::core::task_context::TaskContext;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -73,7 +76,7 @@ struct Task {
     period: Duration,
     factory: JobFactory,
     /// Captured at `every()`: a tick has no caller to inherit from.
-    context: crate::core::task_context::TaskContext,
+    context: TaskContext,
 }
 
 /// Scheduler configuration — register tasks, then `start()` to spawn the runner.
@@ -149,7 +152,7 @@ impl Scheduler {
                 name: name.to_owned(),
                 period,
                 factory,
-                context: crate::core::task_context::TaskContext::capture(),
+                context: TaskContext::capture(),
             });
     }
 
@@ -164,7 +167,7 @@ impl Scheduler {
     pub fn start(self) -> Handle {
         let tasks = self.tasks.into_inner().expect("scheduler tasks poisoned");
         #[cfg(feature = "cache")]
-        let releases = crate::cache::distributed_lock::ReleaseRegistry::default();
+        let releases = ReleaseRegistry::default();
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let mut handles = Vec::with_capacity(tasks.len());
         for t in tasks {
@@ -199,7 +202,7 @@ impl<T> Drop for AbortOnDrop<T> {
 fn spawn_task_loop(
     task: Task,
     mut stopped: tokio::sync::watch::Receiver<bool>,
-    #[cfg(feature = "cache")] releases: crate::cache::distributed_lock::ReleaseRegistry,
+    #[cfg(feature = "cache")] releases: ReleaseRegistry,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = interval(task.period);
@@ -259,7 +262,7 @@ pub struct Handle {
     stop: tokio::sync::watch::Sender<bool>,
     shutdown_grace: Duration,
     #[cfg(feature = "cache")]
-    releases: crate::cache::distributed_lock::ReleaseRegistry,
+    releases: ReleaseRegistry,
 }
 
 const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
@@ -304,7 +307,16 @@ impl Drop for Handle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "cache")]
+    use crate::cache::distributed_lock::DistributedLock;
+    #[cfg(feature = "cache")]
+    use crate::cache::{BoxedCache, CacheError, InMemoryCache};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    #[cfg(feature = "cache")]
+    use std::sync::Barrier;
+    use std::time::Instant;
+    #[cfg(feature = "cache")]
+    use tokio::runtime::Runtime;
 
     /// A zero period must not panic the task loop. Before the
     /// clamp, `interval(Duration::ZERO)` panicked at spawn, silently
@@ -324,7 +336,6 @@ mod tests {
     /// allowed to finish; shutting down mid-run must prevent that.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutdown_aborts_in_flight_job() {
-        use std::sync::Arc;
         let finished = Arc::new(AtomicUsize::new(0));
         let f = finished.clone();
         let s = Scheduler::new();
@@ -354,64 +365,45 @@ mod tests {
     /// A cache whose `delete` is slow, so a release not awaited by `shutdown`
     /// is still running when the runtime drops.
     #[cfg(feature = "cache")]
-    struct SlowDelete(crate::cache::InMemoryCache);
+    struct SlowDelete(InMemoryCache);
 
     #[cfg(feature = "cache")]
     #[async_trait::async_trait]
     impl crate::cache::Cache for SlowDelete {
-        async fn get(&self, k: &str) -> Result<Option<String>, crate::cache::CacheError> {
+        async fn get(&self, k: &str) -> Result<Option<String>, CacheError> {
             self.0.get(k).await
         }
-        async fn set(
-            &self,
-            k: &str,
-            v: &str,
-            ttl: Option<Duration>,
-        ) -> Result<(), crate::cache::CacheError> {
+        async fn set(&self, k: &str, v: &str, ttl: Option<Duration>) -> Result<(), CacheError> {
             self.0.set(k, v, ttl).await
         }
-        async fn add(
-            &self,
-            k: &str,
-            v: &str,
-            ttl: Option<Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+        async fn add(&self, k: &str, v: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
             self.0.add(k, v, ttl).await
         }
-        async fn delete(&self, k: &str) -> Result<(), crate::cache::CacheError> {
+        async fn delete(&self, k: &str) -> Result<(), CacheError> {
             tokio::time::sleep(Duration::from_millis(100)).await;
             self.0.delete(k).await
         }
-        async fn exists(&self, k: &str) -> Result<bool, crate::cache::CacheError> {
+        async fn exists(&self, k: &str) -> Result<bool, CacheError> {
             self.0.exists(k).await
         }
-        async fn touch(
-            &self,
-            k: &str,
-            ttl: Option<Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+        async fn touch(&self, k: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
             self.0.touch(k, ttl).await
         }
-        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+        async fn clear(&self) -> Result<(), CacheError> {
             self.0.clear().await
         }
     }
 
     #[cfg(feature = "cache")]
-    fn slow_lock() -> crate::cache::distributed_lock::DistributedLock {
-        let cache: crate::cache::BoxedCache =
-            Arc::new(SlowDelete(crate::cache::InMemoryCache::new()));
-        crate::cache::distributed_lock::DistributedLock::new(cache)
+    fn slow_lock() -> DistributedLock {
+        let cache: BoxedCache = Arc::new(SlowDelete(InMemoryCache::new()));
+        DistributedLock::new(cache)
     }
 
     /// Start a scheduler on `rt` whose job holds `name` inside `once_per_period`;
     /// returns once the job is running.
     #[cfg(feature = "cache")]
-    fn start_holding(
-        rt: &tokio::runtime::Runtime,
-        lock: &crate::cache::distributed_lock::DistributedLock,
-        name: &'static str,
-    ) -> Handle {
+    fn start_holding(rt: &Runtime, lock: &DistributedLock, name: &'static str) -> Handle {
         let day = Duration::from_secs(86_400);
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let l = lock.clone();
@@ -436,7 +428,7 @@ mod tests {
     }
 
     #[cfg(feature = "cache")]
-    fn new_rt() -> tokio::runtime::Runtime {
+    fn new_rt() -> Runtime {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -470,8 +462,8 @@ mod tests {
         let (rt_a, rt_b) = (new_rt(), new_rt());
         let a = start_holding(&rt_a, &lock, "a");
         let b = start_holding(&rt_b, &lock, "b");
-        let go = Arc::new(std::sync::Barrier::new(2));
-        let spawn = |rt: tokio::runtime::Runtime, h: Handle, go: Arc<std::sync::Barrier>| {
+        let go = Arc::new(Barrier::new(2));
+        let spawn = |rt: Runtime, h: Handle, go: Arc<Barrier>| {
             std::thread::spawn(move || {
                 go.wait();
                 rt.block_on(h.shutdown());
@@ -516,8 +508,8 @@ mod tests {
             async move { b.lock().unwrap().push(current_source().as_token()) }
         });
         let handle = s.start();
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while seen.lock().unwrap().len() < 2 && std::time::Instant::now() < deadline {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while seen.lock().unwrap().len() < 2 && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         handle.shutdown().await;
@@ -553,12 +545,12 @@ mod tests {
         // 50ms+ late, leaving the assertion at 1 fire and red. Polling
         // converges as soon as the assertion holds; the upper bound
         // is generous so we don't false-fail under heavy load.
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             if counter.load(Ordering::SeqCst) >= 2 {
                 break;
             }
-            if std::time::Instant::now() >= deadline {
+            if Instant::now() >= deadline {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -613,12 +605,12 @@ mod tests {
         // assertion landed at 0 and red-tagged main. Polling converges
         // as soon as `counter >= 1`. Same shape as the on_commit_tri /
         // jobs_pg_live / job_fires_after_one_period flake fixes.
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             if counter.load(Ordering::SeqCst) >= 1 {
                 break;
             }
-            if std::time::Instant::now() >= deadline {
+            if Instant::now() >= deadline {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -655,12 +647,12 @@ mod tests {
         // Same poll-loop pattern as the other timing tests in this
         // file — CI's busy runner can blow well past a fixed 50ms
         // sleep before delivering the first tick.
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             if a_count.load(Ordering::SeqCst) >= 1 && b_count.load(Ordering::SeqCst) >= 1 {
                 break;
             }
-            if std::time::Instant::now() >= deadline {
+            if Instant::now() >= deadline {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -675,8 +667,6 @@ mod tests {
     #[cfg(feature = "cache")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn staggered_pods_run_a_locked_job_once_per_window() {
-        use crate::cache::distributed_lock::DistributedLock;
-        use crate::cache::{BoxedCache, InMemoryCache};
         const PERIOD: Duration = Duration::from_millis(100);
         // Ticks well inside the window; ticking once per period skips windows.
         const TICK: Duration = Duration::from_millis(10);

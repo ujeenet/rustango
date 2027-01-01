@@ -12,7 +12,8 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::Model as _;
 use rustango::sql::{ForeignKey, Pool};
-use rustango::Model;
+use rustango::{sql, testkit, Auto, Model};
+use serde_json::Value;
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -20,7 +21,7 @@ use tower::ServiceExt;
 #[allow(dead_code)]
 pub struct AcAuthor {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     name: String,
 }
@@ -33,7 +34,7 @@ pub struct AcAuthor {
 #[allow(dead_code)]
 pub struct AcPost {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
     author_id: ForeignKey<AcAuthor, i64>,
@@ -52,12 +53,12 @@ async fn build_pool() -> Pool {
             "author_id" INTEGER NOT NULL REFERENCES "ac_author"("id")
         )"#,
     ] {
-        rustango::sql::raw_execute_pool(ddl, Vec::new(), &pool)
+        sql::raw_execute_pool(ddl, Vec::new(), &pool)
             .await
             .expect("create");
     }
     for name in ["Asimov", "Le Guin", "Bradbury"] {
-        rustango::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             r#"INSERT INTO "ac_author" ("name") VALUES (?)"#,
             vec![rustango::core::SqlValue::String(name.into())],
             &pool,
@@ -111,7 +112,7 @@ async fn create_form_emits_typeahead_widget() {
 async fn autocomplete_endpoint_returns_matches() {
     let pool = build_pool().await;
     let json = fetch_text(pool, "/ac_author/__autocomplete?q=Asi").await;
-    let v: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+    let v: Value = serde_json::from_str(&json).expect("valid JSON");
     let results = v["results"].as_array().expect("results array");
     assert_eq!(results.len(), 1, "expected 1 match, got: {results:?}");
     assert_eq!(results[0]["text"], "Asimov");
@@ -121,7 +122,7 @@ async fn autocomplete_endpoint_returns_matches() {
 async fn autocomplete_endpoint_empty_query_returns_all_capped() {
     let pool = build_pool().await;
     let json = fetch_text(pool, "/ac_author/__autocomplete?q=").await;
-    let v: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+    let v: Value = serde_json::from_str(&json).expect("valid JSON");
     let results = v["results"].as_array().expect("results array");
     // All 3 seeded authors come back when q is empty.
     assert_eq!(results.len(), 3);
@@ -130,7 +131,7 @@ async fn autocomplete_endpoint_empty_query_returns_all_capped() {
 /// The typeahead's inline script carries the CSP nonce.
 #[tokio::test]
 async fn typeahead_script_passes_a_strict_csp() {
-    let app = rustango::testkit::with_strict_csp(build_app(build_pool().await));
+    let app = testkit::with_strict_csp(build_app(build_pool().await));
     let resp = app
         .oneshot(
             Request::builder()
@@ -140,6 +141,6 @@ async fn typeahead_script_passes_a_strict_csp() {
         )
         .await
         .unwrap();
-    let html = rustango::testkit::assert_strict_csp_page(resp, "/ac_post/new").await;
+    let html = testkit::assert_strict_csp_page(resp, "/ac_post/new").await;
     assert!(html.contains("__autocomplete"), "the script is on the page");
 }

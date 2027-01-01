@@ -14,6 +14,8 @@
 
 use rustango::core::Model;
 use rustango::migrate::ddl::create_table_sql_with_dialect;
+#[cfg(feature = "postgres")]
+use rustango::sql::{raw_execute_pool, Pool};
 use rustango::sql::{Dialect as _, MySql, Postgres, Sqlite};
 use rustango::Model;
 
@@ -99,8 +101,7 @@ fn postgres_extension_prelude_is_available() {
 
 /// A fresh PG database, its pool and an admin pool to drop it with.
 #[cfg(feature = "postgres")]
-async fn fresh_pg(tag: &str) -> Option<(rustango::sql::Pool, rustango::sql::Pool, String)> {
-    use rustango::sql::{raw_execute_pool, Pool};
+async fn fresh_pg(tag: &str) -> Option<(Pool, Pool, String)> {
     let url = std::env::var("DATABASE_URL").ok()?;
     let admin = Pool::connect(&url).await.unwrap();
     let db = format!("rustango_citext_{tag}_{}", std::process::id());
@@ -115,8 +116,7 @@ async fn fresh_pg(tag: &str) -> Option<(rustango::sql::Pool, rustango::sql::Pool
 
 /// `email` compares ignoring case in the fresh database.
 #[cfg(feature = "postgres")]
-async fn assert_citext_works(admin: rustango::sql::Pool, pool: rustango::sql::Pool, db: String) {
-    use rustango::sql::raw_execute_pool;
+async fn assert_citext_works(admin: Pool, pool: Pool, db: String) {
     raw_execute_pool(
         "INSERT INTO ci_users (id, email, bio) VALUES (1, 'A@x.com', '')",
         Vec::new(),

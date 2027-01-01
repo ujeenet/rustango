@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use rustango::core::aggregates::{count_all, sum};
 use rustango::core::SqlValue;
-use rustango::sql::fetch_aggregate_on;
+use rustango::sql::{fetch_aggregate_on, PgPool};
 use rustango::sql::{sqlx, Auto};
 use rustango::Model;
 use tokio::sync::Mutex;
@@ -32,16 +32,16 @@ pub struct Sale {
     pub amount: i64,
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn fresh(pool: &rustango::sql::PgPool) {
+async fn fresh(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "gbi_sale" CASCADE"#)
         .execute(pool)
         .await
@@ -72,7 +72,7 @@ async fn fresh(pool: &rustango::sql::PgPool) {
     .unwrap();
 }
 
-async fn cleanup(pool: &rustango::sql::PgPool) {
+async fn cleanup(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "gbi_sale" CASCADE"#)
         .execute(pool)
         .await

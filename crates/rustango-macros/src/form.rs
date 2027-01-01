@@ -1,11 +1,11 @@
 //! `#[derive(Form)]`.
 
 use crate::rustango_root;
-use crate::util::parse::ident_name;
+use crate::util::parse::{ident_name, ident_value};
 use crate::util::types::generic_inner;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
-use syn::{spanned::Spanned, Data, DeriveInput, Fields, LitStr, Type, TypePath};
+use syn::{spanned::Spanned, Data, DeriveInput, Fields, Type, TypePath};
 
 /// Per-field `#[form(...)]` attributes recognised by the derive.
 #[derive(Default)]
@@ -195,8 +195,7 @@ pub(crate) fn parse_form_container_attrs(input: &DeriveInput) -> syn::Result<For
         }
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("validate") {
-                let s: LitStr = meta.value()?.parse()?;
-                out.validate = Some(syn::Ident::new(&s.value(), s.span()));
+                out.validate = Some(ident_value(&meta)?);
                 return Ok(());
             }
             Err(meta.error("unknown form container attribute (supported: `validate`)"))
@@ -233,8 +232,7 @@ pub(crate) fn parse_form_field_attrs(field: &syn::Field) -> syn::Result<FormFiel
                 return Ok(());
             }
             if meta.path.is_ident("clean") {
-                let s: LitStr = meta.value()?.parse()?;
-                out.clean = Some(syn::Ident::new(&s.value(), s.span()));
+                out.clean = Some(ident_value(&meta)?);
                 return Ok(());
             }
             Err(meta.error(
@@ -533,5 +531,38 @@ pub(crate) fn render_form_validators(
         }
     }
 
-    quote! { #( #checks )* }
+    if checks.is_empty() {
+        return quote! {};
+    }
+    // A value that did not parse is a stand-in: its rules say nothing true.
+    quote! {
+        if #errs.fields().get(#name_lit).is_none() {
+            #( #checks )*
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use quote::quote;
+
+    /// `syn::Ident::new` panicked on these.
+    #[test]
+    fn a_hook_that_is_no_ident_is_refused() {
+        for (container, field) in [
+            (quote!(validate = "Self::ok"), quote!(clean = "trim")),
+            (quote!(validate = "ok"), quote!(clean = "str::trim")),
+        ] {
+            let input = syn::parse2(quote! {
+                #[form(#container)]
+                struct F {
+                    #[form(#field)]
+                    title: String,
+                }
+            });
+            let said = super::expand_form(&input.expect("a struct"));
+            let said = said.expect_err("no ident").to_string();
+            assert!(said.contains("not a valid Rust name"), "{said}");
+        }
+    }
 }

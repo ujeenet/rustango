@@ -1,6 +1,8 @@
 //! `startapp`.
 
 use super::*;
+use crate::migrate::scaffold;
+use crate::migrate::scaffold::StartAppReport;
 
 /// `startapp <name> [--into <dir>] [--with-manage-bin]` — scaffold an app
 /// module under `src/<name>/` (`models.rs` + `views.rs` + `urls.rs` +
@@ -39,8 +41,8 @@ pub(super) fn startapp<W: Write>(args: &[String], w: &mut W) -> Result<(), Migra
     }
     let opts = crate::migrate::scaffold::StartAppOptions {
         app_name: app_name.clone(),
-        manage_bin: with_manage_bin.then_some(crate::migrate::scaffold::SINGLE_TENANT_MANAGE_BIN),
-        base_dir: into.as_deref().map(crate::migrate::scaffold::into_base_dir),
+        manage_bin: with_manage_bin.then_some(scaffold::SINGLE_TENANT_MANAGE_BIN),
+        base_dir: into.as_deref().map(scaffold::into_base_dir),
         crate_root: None,
     };
     // Project root = current working directory. Most users run
@@ -48,21 +50,46 @@ pub(super) fn startapp<W: Write>(args: &[String], w: &mut W) -> Result<(), Migra
     // which is exactly where Cargo.toml lives. Document this in the
     // help string so non-default invocations are an explicit `cd`.
     let cwd = std::env::current_dir()?;
-    let report = crate::migrate::scaffold::startapp(&cwd, &opts)?;
-    write_startapp_report(w, &app_name, &report, &cwd)
+    let report = scaffold::startapp(&cwd, &opts)?;
+    let title = format!("startapp `{app_name}`");
+    write_startapp_report(w, &title, &report, &[], &cwd)
 }
 
-pub(super) fn write_startapp_report<W: Write>(
+/// What `startapp` did, under `title`; `extra` lines are files the caller
+/// wrote beside the app.
+pub(crate) fn write_startapp_report<W: Write>(
     w: &mut W,
-    app_name: &str,
-    report: &crate::migrate::scaffold::StartAppReport,
+    title: &str,
+    report: &StartAppReport,
+    extra: &[String],
     project_root: &Path,
 ) -> Result<(), MigrateError> {
-    if report.written.is_empty() && report.skipped.is_empty() {
+    if report.written.is_empty() && report.skipped.is_empty() && extra.is_empty() {
         writeln!(w, "startapp: nothing to do")?;
         return Ok(());
     }
-    writeln!(w, "startapp `{app_name}`")?;
+    writeln!(w, "{title}")?;
+    write_startapp_files(w, report)?;
+    for line in extra {
+        writeln!(w, "  {line}")?;
+    }
+    if report.written.iter().any(|f| f.ends_with("bin/manage.rs")) {
+        generate::note_default_run(w, project_root)?;
+    }
+    if !report.written.is_empty() {
+        writeln!(w, "next:")?;
+        for cmd in crate::migrate::scaffold::startapp_next(project_root) {
+            writeln!(w, "  {cmd}")?;
+        }
+    }
+    Ok(())
+}
+
+/// The files of a `startapp` run, a line each, and the steps left to do.
+pub(crate) fn write_startapp_files<W: Write>(
+    w: &mut W,
+    report: &StartAppReport,
+) -> std::io::Result<()> {
     for path in &report.written {
         writeln!(w, "  + wrote {path}")?;
     }
@@ -74,12 +101,6 @@ pub(super) fn write_startapp_report<W: Write>(
     }
     for hint in &report.manual_steps {
         writeln!(w, "  ! manual: {hint}")?;
-    }
-    if !report.written.is_empty() {
-        writeln!(w, "next:")?;
-        for cmd in crate::migrate::scaffold::startapp_next(project_root) {
-            writeln!(w, "  {cmd}")?;
-        }
     }
     Ok(())
 }

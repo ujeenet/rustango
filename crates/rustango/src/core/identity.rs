@@ -1,6 +1,9 @@
 //! Typed ids for who acts: a user or an agent. Ungated, so sessions and
 //! audit can name a user without the `tenancy` feature.
 
+use super::SqlValue;
+use std::fmt;
+
 /// A `rustango_users.id`, as the auth and permission APIs take it.
 ///
 /// Distinct from `RoleId` and [`AgentId`] so a swapped call does not compile.
@@ -22,13 +25,13 @@ impl UserId {
     }
 }
 
-impl std::fmt::Display for UserId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for UserId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
 }
 
-impl From<UserId> for super::SqlValue {
+impl From<UserId> for SqlValue {
     fn from(id: UserId) -> Self {
         Self::I64(id.0)
     }
@@ -52,13 +55,13 @@ impl AgentId {
     }
 }
 
-impl std::fmt::Display for AgentId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for AgentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
 }
 
-impl From<AgentId> for super::SqlValue {
+impl From<AgentId> for SqlValue {
     fn from(id: AgentId) -> Self {
         Self::I64(id.0)
     }

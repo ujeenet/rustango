@@ -44,9 +44,17 @@
 //!
 //! [`Backend::pool`]: crate::testkit::matrix::Backend::pool
 
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::BackendKind;
+use crate::sql;
+use crate::sql::server::DatabaseName;
 use std::sync::OnceLock;
+use std::time::SystemTime;
+use std::{env, process, thread};
+use tokio::runtime::Builder;
+use tokio::sync::Mutex;
 
-use crate::sql::Pool;
+use crate::sql::{DialectKind, Pool};
 
 /// A backend a tri-dialect test can run against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -77,19 +85,18 @@ impl Backend {
     /// This backend's [`crate::sql::DialectKind`], so a test can match a
     /// pool back to its `Backend`.
     #[must_use]
-    pub fn kind(self) -> crate::sql::DialectKind {
+    pub fn kind(self) -> DialectKind {
         match self {
-            Backend::Postgres => crate::sql::DialectKind::Postgres,
-            Backend::MySql => crate::sql::DialectKind::Mysql,
-            Backend::Sqlite => crate::sql::DialectKind::Sqlite,
+            Backend::Postgres => DialectKind::Postgres,
+            Backend::MySql => DialectKind::Mysql,
+            Backend::Sqlite => DialectKind::Sqlite,
         }
     }
 
     /// The backend a tenant of `kind` runs on.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn of_tenant(kind: crate::core::tenant::BackendKind) -> Self {
-        use crate::core::tenant::BackendKind;
+    pub fn of_tenant(kind: BackendKind) -> Self {
         match kind {
             BackendKind::Postgres => Backend::Postgres,
             BackendKind::MySql => Backend::MySql,
@@ -155,7 +162,7 @@ impl Backend {
     #[must_use]
     pub fn url(self) -> Option<String> {
         let var = self.env_var()?;
-        let url = std::env::var(var).ok()?;
+        let url = env::var(var).ok()?;
         Some(match nextest_slot() {
             Some(slot) => SlotDatabase::of(var, &url, slot).url,
             None => url,
@@ -205,8 +212,8 @@ pub const REQUIRE_LIVE_VAR: &str = "RUSTANGO_REQUIRE_LIVE";
 #[must_use]
 pub fn live_url(var: &str, backend: &str) -> Option<String> {
     required_url(
-        std::env::var(var).ok(),
-        std::env::var(REQUIRE_LIVE_VAR).ok().as_deref(),
+        env::var(var).ok(),
+        env::var(REQUIRE_LIVE_VAR).ok().as_deref(),
         var,
         backend,
     )
@@ -225,17 +232,32 @@ fn required_url(
     url
 }
 
+/// `url` cut around its database: the server part, the database name, and
+/// the query with its `?`, which may hold a `/` (`sslrootcert=/ca.pem`).
+fn split_database(url: &str) -> Option<(&str, &str, &str)> {
+    let (main, query) = url.split_at(url.find('?').unwrap_or(url.len()));
+    let host = main.find("://")? + "://".len();
+    let slash = host + main[host..].find('/')?;
+    Some((&main[..slash], &main[slash + 1..], query))
+}
+
+/// `url` with `name` as its database; `None` when it names none.
+fn with_database(url: &str, name: &str) -> Option<String> {
+    let (server, _, query) = split_database(url)?;
+    Some(format!("{server}/{name}{query}"))
+}
+
 /// nextest's global slot: unique among the tests running at one moment,
 /// across every binary. Unset under `cargo test`.
 fn nextest_slot() -> Option<u64> {
-    std::env::var("NEXTEST_TEST_GLOBAL_SLOT").ok()?.parse().ok()
+    env::var("NEXTEST_TEST_GLOBAL_SLOT").ok()?.parse().ok()
 }
 
 /// The database a test in one nextest slot runs on: `<db>-s<slot>` next
 /// to the configured one, so parallel tests never share tables.
 #[derive(Debug, PartialEq, Eq)]
 struct SlotDatabase {
-    name: crate::sql::server::DatabaseName,
+    name: DatabaseName,
     url: String,
 }
 
@@ -243,21 +265,13 @@ impl SlotDatabase {
     /// # Panics
     /// When `url` names no database, or one that cannot become a slug.
     fn of(var: &str, url: &str, slot: u64) -> Self {
-        let (scheme, rest) = url
-            .split_once("://")
-            .unwrap_or_else(|| panic!("{var} `{url}` has no scheme"));
-        let (main, query) = rest
-            .split_once('?')
-            .map_or((rest, None), |(m, q)| (m, Some(q)));
-        let (authority, db) = main
-            .split_once('/')
-            .filter(|(_, db)| !db.is_empty())
+        let (server, db, query) = split_database(url)
+            .filter(|(_, db, _)| !db.is_empty())
             .unwrap_or_else(|| panic!("{var} `{url}` must name a database"));
         let slug = format!("{}-s{slot}", db.to_ascii_lowercase().replace('_', "-"));
-        let name = crate::sql::server::DatabaseName::new(slug)
+        let name = DatabaseName::new(slug)
             .unwrap_or_else(|e| panic!("{var}: no slot database for `{db}`: {e}"));
-        let query = query.map_or(String::new(), |q| format!("?{q}"));
-        let url = format!("{scheme}://{authority}/{}{query}", name.as_str());
+        let url = format!("{server}/{}{query}", name.as_str());
         Self { name, url }
     }
 
@@ -271,7 +285,7 @@ impl SlotDatabase {
         let d = admin.dialect();
         let exists = || async {
             let stmt = d.database_exists_sql(&self.name).expect("a server backend");
-            let rows: Vec<(i64,)> = crate::sql::raw_query_stmt(stmt, &admin)
+            let rows: Vec<(i64,)> = sql::raw_query_stmt(stmt, &admin)
                 .await
                 .unwrap_or_else(|e| panic!("looking up {}: {e}", self.name));
             rows.first().is_some_and(|(n,)| *n > 0)
@@ -284,7 +298,7 @@ impl SlotDatabase {
             if exists().await {
                 break;
             }
-            match crate::sql::raw_execute_pool(&sql, Vec::new(), &admin).await {
+            match sql::raw_execute_pool(&sql, Vec::new(), &admin).await {
                 Ok(_) => break,
                 Err(e) if attempt == 5 => {
                     assert!(exists().await, "creating {}: {e}", self.name);
@@ -347,10 +361,7 @@ fn assert_scheme(backend: Backend, var: &str, url: &str, expected: &[&str]) {
 ///
 /// When the `CI` env var is set.
 pub fn skip_outside_ci(why: &str) {
-    assert!(
-        std::env::var_os("CI").is_none(),
-        "{why} — CI must provide it"
-    );
+    assert!(env::var_os("CI").is_none(), "{why} — CI must provide it");
     eprintln!("skipping: {why}");
 }
 
@@ -375,7 +386,7 @@ impl Needs {
     ///
     /// # Panics
     /// When the server cannot be read: a failed read never skips.
-    pub async fn refused(self, pool: &crate::sql::Pool) -> Option<String> {
+    pub async fn refused(self, pool: &Pool) -> Option<String> {
         match self {
             Needs::EngineV2 => crate::migrate::v2::ledger::refuse_unsupported(pool)
                 .await
@@ -398,7 +409,7 @@ impl Needs {
                 .await
                 .expect("server caps")
             {
-                Some(caps) if pool.dialect().kind() == crate::sql::DialectKind::Mysql => {
+                Some(caps) if pool.dialect().kind() == DialectKind::Mysql => {
                     (!caps.system_user).then(|| format!("{} has no SYSTEM_USER", caps.version))
                 }
                 _ => None,
@@ -410,7 +421,7 @@ impl Needs {
     ///
     /// # Panics
     /// As [`Self::refused`].
-    pub async fn unmet(self, pool: &crate::sql::Pool, test: &str) -> bool {
+    pub async fn unmet(self, pool: &Pool, test: &str) -> bool {
         let Some(why) = self.refused(pool).await else {
             return false;
         };
@@ -422,7 +433,7 @@ impl Needs {
 /// `env::var(var)`, or a skip that fails in CI. For suites whose only
 /// backend is this server, so every CI job running them sets `var`.
 pub fn required_env(var: &str) -> Option<String> {
-    let v = std::env::var(var).ok();
+    let v = env::var(var).ok();
     if v.is_none() {
         skip_outside_ci(&format!("{var} is not set"));
     }
@@ -440,7 +451,7 @@ pub async fn tenant_roles_in(url: &str) -> Vec<String> {
     let Ok(pool) = Pool::connect(url).await else {
         return Vec::new();
     };
-    let roles: Vec<(String,)> = crate::sql::raw_query_pool(
+    let roles: Vec<(String,)> = sql::raw_query_pool(
         "SELECT r.rolname::text FROM pg_roles r WHERE r.rolname LIKE 'rgo\\_t\\_%' \
          AND EXISTS (SELECT 1 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a \
                      WHERE a.grantee = r.oid)",
@@ -477,8 +488,8 @@ pub async fn pg_extension(pool: &Pool, name: &str) -> bool {
     let Err(e) = crate::migrate::ensure::run_statements(pool, &[sql]).await else {
         return true;
     };
-    let ci = std::env::var_os("CI").is_some();
-    let missing = std::env::var(MISSING_PG_EXTENSIONS).ok();
+    let ci = env::var_os("CI").is_some();
+    let missing = env::var(MISSING_PG_EXTENSIONS).ok();
     assert!(
         extension_may_skip(ci, missing.as_deref(), name),
         "`{name}` extension unavailable in CI ({e}); use an image that ships it \
@@ -505,11 +516,11 @@ pub async fn pg_extension(pool: &Pool, name: &str) -> bool {
 /// Cross-process isolation comes from [`Backend::pool`] instead: under
 /// nextest each slot runs on its own database.
 #[must_use]
-pub fn live_lock() -> &'static tokio::sync::Mutex<()> {
+pub fn live_lock() -> &'static Mutex<()> {
     #[cfg(feature = "tenancy")]
     super::skip_purge_settle();
-    static M: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    M.get_or_init(|| tokio::sync::Mutex::new(()))
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(()))
 }
 
 /// Drop `table` if it exists, quoted for this pool's dialect.
@@ -523,7 +534,7 @@ pub fn live_lock() -> &'static tokio::sync::Mutex<()> {
 pub async fn drop_table(pool: &Pool, table: &str) {
     let d = pool.dialect();
     let sql = format!("DROP TABLE IF EXISTS {}", d.quote_ident(table));
-    crate::sql::raw_execute_pool(&sql, Vec::new(), pool)
+    sql::raw_execute_pool(&sql, Vec::new(), pool)
         .await
         .unwrap_or_else(|e| panic!("dropping {table} on {}: {e}", d.name()));
 }
@@ -541,7 +552,6 @@ pub(crate) struct OwnDatabase {
 impl OwnDatabase {
     /// SQLite's in-memory pool is already private, so it is used as is.
     pub(crate) async fn on(pool: &Pool) -> Self {
-        use crate::sql::server::DatabaseName;
         let Some(var) = [Backend::Postgres, Backend::MySql]
             .into_iter()
             .find(|b| b.kind() == pool.dialect().kind())
@@ -552,24 +562,22 @@ impl OwnDatabase {
                 drop: None,
             };
         };
-        let admin_url = std::env::var(var).expect("the arm's URL is set");
-        let nanos = std::time::SystemTime::now()
+        let admin_url = env::var(var).expect("the arm's URL is set");
+        let nanos = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock after 1970")
             .as_nanos();
-        let name = DatabaseName::new(format!("rgo-own-{}-{nanos}", std::process::id()))
-            .expect("a legal name");
+        let name =
+            DatabaseName::new(format!("rgo-own-{}-{nanos}", process::id())).expect("a legal name");
         let sql = pool
             .dialect()
             .create_database_sql(&name, None)
             .expect("a server backend");
-        crate::sql::raw_execute_pool(&sql, Vec::new(), pool)
+        sql::raw_execute_pool(&sql, Vec::new(), pool)
             .await
             .expect("create database");
-        let (base, _) = admin_url.rsplit_once('/').expect("URL names a database");
-        let own = Pool::connect(&format!("{base}/{}", name.as_str()))
-            .await
-            .expect("connect own database");
+        let url = with_database(&admin_url, name.as_str()).expect("URL names a database");
+        let own = Pool::connect(&url).await.expect("connect own database");
         let drop = pool
             .dialect()
             .force_drop_database_sql(&name)
@@ -589,15 +597,15 @@ impl Drop for OwnDatabase {
             return;
         };
         // Own thread and runtime: this may run inside a test's runtime or its unwind.
-        let done = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
+        let done = thread::spawn(move || {
+            let rt = Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())?;
             rt.block_on(async {
                 let admin = Pool::connect(&admin_url).await.map_err(|e| e.to_string())?;
                 end_mysql_sessions(&admin, &name).await;
-                let res = crate::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
+                let res = sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
                 admin.close().await;
                 res.map(drop).map_err(|e| e.to_string())
             })
@@ -675,10 +683,10 @@ pub async fn sqlite_file_pool() -> Pool {
 
     // pid + a counter: two suites in one process must not share a file,
     // and two processes must not either.
-    let mut path = std::env::temp_dir();
+    let mut path = env::temp_dir();
     path.push(format!(
         "rustango-testkit-{}-{}.db",
-        std::process::id(),
+        process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     // A leftover from a previous run with the same pid would otherwise
@@ -1026,6 +1034,7 @@ pub struct ScratchDb {
     name: String,
     admin_url: String,
     url: String,
+    logins: Vec<String>,
 }
 
 impl ScratchDb {
@@ -1044,14 +1053,10 @@ impl ScratchDb {
     /// # Errors
     /// The connect or `CREATE DATABASE` failure.
     pub async fn try_create(admin_url: &str, prefix: &str) -> Result<Self, FixtureError> {
-        let nanos = std::time::SystemTime::now()
+        let nanos = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        Self::try_named(
-            admin_url,
-            &format!("{prefix}_{}_{nanos}", std::process::id()),
-        )
-        .await
+        Self::try_named(admin_url, &format!("{prefix}_{}_{nanos}", process::id())).await
     }
 
     /// Creates `name` exactly, dropping a copy an earlier run left.
@@ -1065,17 +1070,15 @@ impl ScratchDb {
     }
 
     async fn try_named(admin_url: &str, name: &str) -> Result<Self, FixtureError> {
-        let (base, _) = admin_url
-            .rsplit_once('/')
+        let url = with_database(admin_url, name)
             .ok_or_else(|| FixtureError::NoDatabaseInUrl(admin_url.to_owned()))?;
-        let url = format!("{base}/{name}");
         let admin = Pool::connect(admin_url).await?;
         let quoted = admin.dialect().quote_ident(name);
         for sql in [
             format!("DROP DATABASE IF EXISTS {quoted}"),
             format!("CREATE DATABASE {quoted}"),
         ] {
-            let done = crate::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
+            let done = sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
             if let Err(e) = done {
                 admin.close().await;
                 return Err(e.into());
@@ -1086,6 +1089,7 @@ impl ScratchDb {
             url,
             name: name.to_owned(),
             admin_url: admin_url.to_owned(),
+            logins: Vec::new(),
         })
     }
 
@@ -1098,11 +1102,17 @@ impl ScratchDb {
         let made = Self::named(admin_url, name).await;
         let admin = Pool::connect(admin_url).await.expect("connect admin");
         let sql = format!("DROP DATABASE {}", admin.dialect().quote_ident(name));
-        crate::sql::raw_execute_pool(&sql, Vec::new(), &admin)
+        sql::raw_execute_pool(&sql, Vec::new(), &admin)
             .await
             .expect("drop database");
         admin.close().await;
         made
+    }
+
+    /// Drops `login`, a PG role or a MySQL user, with the database. Call it
+    /// before the login is made, so a test that fails leaves none behind.
+    pub fn owns_login(&mut self, login: &str) {
+        self.logins.push(login.to_owned());
     }
 
     /// The database's name.
@@ -1122,18 +1132,16 @@ impl ScratchDb {
 /// waits for an open transaction, and the drop blocks the test's runtime: a
 /// rollback still queued there would never be sent.
 async fn end_mysql_sessions(admin: &Pool, database: &str) {
-    if admin.dialect().kind() != crate::sql::DialectKind::Mysql {
+    if admin.dialect().kind() != DialectKind::Mysql {
         return;
     }
     let sql = "SELECT CAST(ID AS SIGNED) FROM information_schema.PROCESSLIST WHERE DB = ?";
-    let open: Result<Vec<(i64,)>, _> =
-        crate::sql::raw_query_pool(sql, vec![database.into()], admin).await;
+    let open: Result<Vec<(i64,)>, _> = sql::raw_query_pool(sql, vec![database.into()], admin).await;
     match open {
         Ok(ids) => {
             for (id,) in ids {
                 // One that ended by itself meanwhile is an error, and fine.
-                let _ =
-                    crate::sql::raw_execute_pool(&format!("KILL {id}"), Vec::new(), admin).await;
+                let _ = sql::raw_execute_pool(&format!("KILL {id}"), Vec::new(), admin).await;
             }
         }
         Err(e) => eprintln!("could not list the sessions on {database}: {e}"),
@@ -1143,9 +1151,10 @@ async fn end_mysql_sessions(admin: &Pool, database: &str) {
 impl Drop for ScratchDb {
     fn drop(&mut self) {
         let (admin_url, name, url) = (self.admin_url.clone(), self.name.clone(), self.url.clone());
+        let logins = std::mem::take(&mut self.logins);
         // Own thread and runtime: this may run inside a test's runtime or its unwind.
-        let dropped = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
+        let dropped = thread::spawn(move || {
+            let rt = Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())?;
@@ -1159,7 +1168,7 @@ impl Drop for ScratchDb {
                 };
                 let admin = Pool::connect(&admin_url).await.map_err(|e| e.to_string())?;
                 let dialect = admin.dialect();
-                let force = if dialect.kind() == crate::sql::DialectKind::Postgres {
+                let force = if dialect.kind() == DialectKind::Postgres {
                     " WITH (FORCE)"
                 } else {
                     ""
@@ -1169,11 +1178,19 @@ impl Drop for ScratchDb {
                     dialect.quote_ident(&name)
                 );
                 end_mysql_sessions(&admin, &name).await;
-                let res = crate::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
-                // Roles are server-wide; once the database is gone nothing holds them.
-                for role in roles {
-                    let sql = format!("DROP ROLE IF EXISTS {}", dialect.quote_ident(&role));
-                    let _ = crate::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
+                let res = sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
+                // MySQL refuses `DROP ROLE` as a prepared statement.
+                let login_kind = match dialect.kind() {
+                    DialectKind::Mysql => "USER",
+                    _ => "ROLE",
+                };
+                // Logins are server-wide; once the database is gone nothing holds them.
+                for login in roles.into_iter().chain(logins) {
+                    let quoted = dialect.quote_ident(&login);
+                    let sql = format!("DROP {login_kind} IF EXISTS {quoted}");
+                    if let Err(e) = sql::raw_execute_pool(&sql, Vec::new(), &admin).await {
+                        eprintln!("could not drop the login {login}: {e}");
+                    }
                 }
                 admin.close().await;
                 res.map(drop).map_err(|e| e.to_string())
@@ -1189,6 +1206,8 @@ impl Drop for ScratchDb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "sqlite")]
+    use crate::sql::Auto;
 
     #[test]
     fn a_required_backend_without_a_url_panics() {
@@ -1235,6 +1254,21 @@ mod tests {
         );
         let db = SlotDatabase::of("V", "postgres://u@h/Live_Iso", 0);
         assert_eq!(db.url, "postgres://u@h/live-iso-s0");
+    }
+
+    /// A `/` in the query does not start the database name.
+    #[test]
+    fn a_path_in_the_query_stays_there() {
+        let url = "postgres://u:p@h:5432/app?sslrootcert=/etc/ca.pem";
+        assert_eq!(
+            with_database(url, "own").as_deref(),
+            Some("postgres://u:p@h:5432/own?sslrootcert=/etc/ca.pem")
+        );
+        assert_eq!(
+            with_database("mysql://h/app", "own").as_deref(),
+            Some("mysql://h/own")
+        );
+        assert_eq!(with_database("postgres://u@h:5432?a=/b", "own"), None);
     }
 
     #[test]
@@ -1330,7 +1364,7 @@ mod tests {
     async fn an_unconfigured_backend_yields_no_pool() {
         // Guarded rather than assumed: if the developer running this has
         // MYSQL_TEST_URL exported, the correct outcome is a pool.
-        if std::env::var("MYSQL_TEST_URL").is_ok() {
+        if env::var("MYSQL_TEST_URL").is_ok() {
             eprintln!("MYSQL_TEST_URL is set — skipping the unset-path assertion");
             return;
         }
@@ -1350,7 +1384,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     pub struct Row {
         #[rustango(primary_key)]
-        id: crate::sql::Auto<i64>,
+        id: Auto<i64>,
         #[rustango(max_length = 32)]
         label: String,
     }
@@ -1388,7 +1422,7 @@ mod tests {
         fresh_table::<Row>(&pool).await;
 
         let barrier = Arc::new(tokio::sync::Barrier::new(N));
-        let turn = Arc::new(tokio::sync::Mutex::new(()));
+        let turn = Arc::new(Mutex::new(()));
         let mut tasks = Vec::new();
         for i in 0..N {
             let pool = pool.clone();
@@ -1438,7 +1472,7 @@ mod tests {
         // Round-trip through the ORM, not a raw statement: the point is
         // that the emitted DDL matches what the ORM expects to write.
         let mut row = Row {
-            id: crate::sql::Auto::Unset,
+            id: Auto::Unset,
             label: "hello".into(),
         };
         row.save(&pool).await.expect("insert into emitted table");

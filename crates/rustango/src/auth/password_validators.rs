@@ -602,6 +602,7 @@ impl PasswordValidator for CommonPasswordValidator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::secrets;
 
     #[test]
     fn minimum_length_rejects_short() {
@@ -609,10 +610,7 @@ mod tests {
         let err = v.validate("short", &UserAttributes::new()).unwrap_err();
         assert_eq!(err.code, "password_too_short");
         assert!(v
-            .validate(
-                &crate::testkit::secrets::password("user"),
-                &UserAttributes::new()
-            )
+            .validate(&secrets::password("user"), &UserAttributes::new())
             .is_ok());
     }
 
@@ -652,9 +650,7 @@ mod tests {
         let err = v.validate("alice12345", &attrs).unwrap_err();
         assert_eq!(err.code, "password_too_similar");
         // password unrelated — pass.
-        assert!(v
-            .validate(&crate::testkit::secrets::password("user"), &attrs)
-            .is_ok());
+        assert!(v.validate(&secrets::password("user"), &attrs).is_ok());
     }
 
     #[test]
@@ -711,10 +707,7 @@ mod tests {
             );
         }
         assert!(v
-            .validate(
-                &crate::testkit::secrets::password("user"),
-                &UserAttributes::new()
-            )
+            .validate(&secrets::password("user"), &UserAttributes::new())
             .is_ok());
     }
 
@@ -725,10 +718,7 @@ mod tests {
         assert!(v.validate("MY-SECRET", &UserAttributes::new()).is_err());
         // not on the custom list — pass.
         assert!(v
-            .validate(
-                &crate::testkit::secrets::password("user"),
-                &UserAttributes::new()
-            )
+            .validate(&secrets::password("user"), &UserAttributes::new())
             .is_ok());
     }
 
@@ -755,10 +745,7 @@ mod tests {
             .with(Box::new(NumericPasswordValidator))
             .with(Box::new(CommonPasswordValidator::new()));
         assert!(chain
-            .validate(
-                &crate::testkit::secrets::password("user"),
-                &UserAttributes::new()
-            )
+            .validate(&secrets::password("user"), &UserAttributes::new())
             .is_ok());
     }
 

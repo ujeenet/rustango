@@ -1,5 +1,6 @@
 use super::super::form::{Form, Line, KINDS, ON_DELETE};
 use super::*;
+use std::fs;
 
 fn filled(name: &str, values: Value) -> String {
     filled_as(name, name, values)
@@ -26,10 +27,10 @@ fn golden(name: &str, page: &str) {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     let file = dir.join(format!("console__{name}"));
     if std::env::var_os("RUSTANGO_BLESS_CONSOLE").is_some() {
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&file, page).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&file, page).unwrap();
     }
-    let agreed = std::fs::read_to_string(&file).unwrap_or_default();
+    let agreed = fs::read_to_string(&file).unwrap_or_default();
     assert!(agreed == page, "{} differs from the page", file.display());
 }
 
@@ -185,4 +186,18 @@ fn every_template_parses_and_escapes() {
     });
     let page = filled("question.html", question);
     assert!(page.contains(r#"aria-invalid="true""#), "{page}");
+}
+
+#[test]
+fn a_size_is_rounded() {
+    for (n, text) in [
+        (900, "900 bytes"),
+        (1_500, "1 KB"),
+        (1_600, "2 KB"),
+        ((1 << 20) - 1, "1 MB"),
+        ((2 << 20) - 1, "2 MB"),
+        (20 << 20, "20 MB"),
+    ] {
+        assert_eq!(import::size_text(n), text, "{n}");
+    }
 }

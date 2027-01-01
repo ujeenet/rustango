@@ -33,6 +33,32 @@ pub mod jwt;
 #[cfg(any(feature = "sso", feature = "jwt-asym"))]
 pub(crate) mod jwks;
 
+/// A present claim that is no NumericDate.
+#[cfg(any(feature = "jwt", feature = "sso"))]
+#[derive(Debug)]
+pub(crate) struct NotADate;
+
+/// A NumericDate claim, integer or not (RFC 7519 allows a fraction);
+/// `round` picks the safe whole second.
+#[cfg(any(feature = "jwt", feature = "sso"))]
+pub(crate) fn numeric_date(
+    claim: Option<&serde_json::Value>,
+    round: fn(f64) -> f64,
+) -> Result<Option<u64>, NotADate> {
+    let Some(v) = claim else {
+        return Ok(None);
+    };
+    if let Some(n) = v.as_u64() {
+        return Ok(Some(n));
+    }
+    match v.as_f64().map(round) {
+        // Saturates past u64::MAX, which no clock reaches.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Some(f) if f >= 0.0 => Ok(Some(f as u64)),
+        _ => Err(NotADate),
+    }
+}
+
 /// Pluggable JTI revocation / single-use store. The JWT routers default
 /// to `tenancy::DbJtiStore`; implement [`jti_store::JtiStore`] for another.
 pub mod jti_store;
@@ -65,6 +91,9 @@ mod api_key_id;
 #[cfg(any(feature = "tenancy", feature = "hmac-auth"))]
 pub use api_key_id::ApiKeyId;
 
+#[cfg(any(feature = "admin", feature = "tenancy", feature = "mcp"))]
+pub(crate) mod basic;
+
 /// The `Authorization: Bearer` credential: [`bearer::token`] reads it the
 /// way every built-in token login does.
 #[cfg(feature = "_axum")]
@@ -81,6 +110,8 @@ pub mod decorators;
 pub mod flows;
 
 /// Whose grants and what they hold: the one reader every check shares.
+#[cfg(feature = "admin")]
+pub(crate) mod account_audit;
 #[cfg(feature = "admin")]
 pub(crate) mod grants;
 

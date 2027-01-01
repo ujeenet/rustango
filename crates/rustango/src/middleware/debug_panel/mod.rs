@@ -46,6 +46,8 @@
 //!
 //! [`RouteAccess`]: crate::auth::access::RouteAccess
 
+use chrono::Utc;
+use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -57,7 +59,7 @@ use axum::http::Response;
 use axum::middleware::Next;
 use axum::response::Html;
 use axum::routing::get;
-use axum::Router;
+use axum::{Extension, Json, Router};
 use tokio::sync::RwLock;
 
 const DEFAULT_BUFFER_SIZE: usize = 100;
@@ -73,7 +75,7 @@ pub struct RequestRecord {
     pub path: String,
     pub status: u16,
     pub duration_ms: u64,
-    pub timestamp: chrono::DateTime<chrono::Utc>,
+    pub timestamp: chrono::DateTime<Utc>,
     pub query_count: usize,
     pub total_query_ms: u64,
     pub cache_hits: usize,
@@ -82,7 +84,6 @@ pub struct RequestRecord {
 }
 
 /// Shared in-memory capture buffer.
-#[derive(Default)]
 struct Buffer {
     records: VecDeque<RequestRecord>,
     capacity: usize,
@@ -105,7 +106,7 @@ impl Buffer {
 }
 
 /// Shared state — wrap in Arc to clone across handlers.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct DebugPanelState {
     buffer: Arc<RwLock<Buffer>>,
     /// Counter — increment from your code via `state.bump_query()`, etc.
@@ -113,6 +114,12 @@ pub struct DebugPanelState {
     pub cache_hits: Arc<AtomicUsize>,
     pub cache_misses: Arc<AtomicUsize>,
     pub signals: Arc<AtomicUsize>,
+}
+
+impl Default for DebugPanelState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DebugPanelState {
@@ -126,7 +133,10 @@ impl DebugPanelState {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             buffer: Arc::new(RwLock::new(Buffer::new(capacity))),
-            ..Self::default()
+            queries: Arc::default(),
+            cache_hits: Arc::default(),
+            cache_misses: Arc::default(),
+            signals: Arc::default(),
         }
     }
 
@@ -217,7 +227,7 @@ impl<S: Clone + Send + Sync + 'static> DebugPanelRouterExt for Router<S> {
                 async move { capture(state, req, next).await }
             },
         ))
-        .layer(axum::Extension(layer.state))
+        .layer(Extension(layer.state))
     }
 }
 
@@ -249,7 +259,7 @@ async fn capture(state: DebugPanelState, req: Request<Body>, next: Next) -> Resp
         path,
         status: response.status().as_u16(),
         duration_ms: started.elapsed().as_millis() as u64,
-        timestamp: chrono::Utc::now(),
+        timestamp: Utc::now(),
         query_count: q_after.saturating_sub(q_before),
         total_query_ms: 0, // not yet wired to sqlx logging
         cache_hits: h_after.saturating_sub(h_before),
@@ -273,20 +283,18 @@ pub fn debug_router(access: crate::auth::access::RouteAccess) -> Router {
     )
 }
 
-async fn panel_index(axum::Extension(state): axum::Extension<DebugPanelState>) -> Html<String> {
+async fn panel_index(Extension(state): Extension<DebugPanelState>) -> Html<String> {
     let records = state.records().await;
     Html(render_panel(&records))
 }
 
-async fn panel_json(
-    axum::Extension(state): axum::Extension<DebugPanelState>,
-) -> axum::Json<Vec<serde_json::Value>> {
+async fn panel_json(Extension(state): Extension<DebugPanelState>) -> Json<Vec<Value>> {
     let records = state.records().await;
     let json: Vec<_> = records.iter().map(record_to_json).collect();
-    axum::Json(json)
+    Json(json)
 }
 
-fn record_to_json(r: &RequestRecord) -> serde_json::Value {
+fn record_to_json(r: &RequestRecord) -> Value {
     serde_json::json!({
         "request_id": r.request_id,
         "method": r.method,
@@ -393,7 +401,7 @@ mod tests {
                     path: "/".into(),
                     status: 200,
                     duration_ms: 0,
-                    timestamp: chrono::Utc::now(),
+                    timestamp: Utc::now(),
                     query_count: 0,
                     total_query_ms: 0,
                     cache_hits: 0,
@@ -406,6 +414,15 @@ mod tests {
         assert_eq!(records.len(), 3);
         assert_eq!(records[0].request_id, "r2");
         assert_eq!(records[2].request_id, "r4");
+    }
+
+    #[test]
+    fn default_keeps_as_many_records_as_new() {
+        let kept = |s: DebugPanelState| s.buffer.try_read().unwrap().capacity;
+        assert_eq!(
+            kept(DebugPanelState::default()),
+            kept(DebugPanelState::new())
+        );
     }
 
     #[tokio::test]
@@ -437,7 +454,7 @@ mod tests {
             path: "/api/posts".into(),
             status: 201,
             duration_ms: 42,
-            timestamp: chrono::Utc::now(),
+            timestamp: Utc::now(),
             query_count: 3,
             total_query_ms: 0,
             cache_hits: 1,
@@ -460,7 +477,7 @@ mod tests {
             path: "/slow".into(),
             status: 200,
             duration_ms: 800,
-            timestamp: chrono::Utc::now(),
+            timestamp: Utc::now(),
             query_count: 0,
             total_query_ms: 0,
             cache_hits: 0,
@@ -479,7 +496,7 @@ mod tests {
             path: "/<script>alert(1)</script>".into(),
             status: 200,
             duration_ms: 1,
-            timestamp: chrono::Utc::now(),
+            timestamp: Utc::now(),
             query_count: 0,
             total_query_ms: 0,
             cache_hits: 0,
@@ -500,7 +517,7 @@ mod tests {
             path: "/".into(),
             status: 200,
             duration_ms: 1,
-            timestamp: chrono::Utc::now(),
+            timestamp: Utc::now(),
             query_count: 0,
             total_query_ms: 0,
             cache_hits: 0,
@@ -519,9 +536,9 @@ mod tests {
         use crate::auth::AuthenticatedUser;
         use tower::ServiceExt as _;
         let status = |access: RouteAccess, user: Option<bool>| async move {
-            let mut app = debug_router(access).layer(axum::Extension(DebugPanelState::new()));
+            let mut app = debug_router(access).layer(Extension(DebugPanelState::new()));
             if let Some(is_superuser) = user {
-                app = app.layer(axum::Extension(
+                app = app.layer(Extension(
                     AuthenticatedUser::new(crate::core::UserId::new(1), "u")
                         .superuser(is_superuser),
                 ));

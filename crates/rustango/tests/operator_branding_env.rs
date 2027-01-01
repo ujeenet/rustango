@@ -9,6 +9,9 @@
 
 #![cfg(feature = "tenancy")]
 
+use rustango::sql::PgPool;
+use rustango::tenancy::TenantPools;
+use std::env;
 use std::sync::Mutex;
 
 use axum::body::{to_bytes, Body};
@@ -37,14 +40,14 @@ const ENV_VARS: &[&str] = &[
 
 fn clear_env() {
     for v in ENV_VARS {
-        std::env::remove_var(v);
+        env::remove_var(v);
     }
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+async fn pool() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
@@ -64,7 +67,7 @@ async fn login_form_renders_default_brand_when_env_unset() {
         return;
     };
     let secret = SessionSecret::from_env_or_random();
-    let pools = Arc::new(rustango::tenancy::TenantPools::new(pool.clone()));
+    let pools = Arc::new(TenantPools::new(pool.clone()));
     let app = OperatorConsole::new(pools, secret).router();
 
     let resp = app
@@ -102,15 +105,15 @@ async fn login_form_renders_default_brand_when_env_unset() {
 async fn login_form_picks_up_env_brand_name_and_tagline() {
     let _g = env_lock().lock().unwrap();
     clear_env();
-    std::env::set_var("RUSTANGO_OPERATOR_BRAND_NAME", "Acme Operations");
-    std::env::set_var("RUSTANGO_OPERATOR_TAGLINE", "Internal admin");
+    env::set_var("RUSTANGO_OPERATOR_BRAND_NAME", "Acme Operations");
+    env::set_var("RUSTANGO_OPERATOR_TAGLINE", "Internal admin");
     let Some(pool) = pool().await else {
         clear_env();
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
     let secret = SessionSecret::from_env_or_random();
-    let pools = Arc::new(rustango::tenancy::TenantPools::new(pool.clone()));
+    let pools = Arc::new(TenantPools::new(pool.clone()));
     let app = OperatorConsole::new(pools, secret).router();
 
     let resp = app
@@ -139,14 +142,14 @@ async fn login_form_picks_up_env_brand_name_and_tagline() {
 async fn login_form_picks_up_env_primary_color() {
     let _g = env_lock().lock().unwrap();
     clear_env();
-    std::env::set_var("RUSTANGO_OPERATOR_PRIMARY_COLOR", "#2c5fb0");
+    env::set_var("RUSTANGO_OPERATOR_PRIMARY_COLOR", "#2c5fb0");
     let Some(pool) = pool().await else {
         clear_env();
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
     let secret = SessionSecret::from_env_or_random();
-    let pools = Arc::new(rustango::tenancy::TenantPools::new(pool.clone()));
+    let pools = Arc::new(TenantPools::new(pool.clone()));
     let app = OperatorConsole::new(pools, secret).router();
 
     let resp = app
@@ -171,14 +174,14 @@ async fn login_form_picks_up_env_primary_color() {
 async fn login_form_picks_up_env_theme_mode_dark() {
     let _g = env_lock().lock().unwrap();
     clear_env();
-    std::env::set_var("RUSTANGO_OPERATOR_THEME_MODE", "dark");
+    env::set_var("RUSTANGO_OPERATOR_THEME_MODE", "dark");
     let Some(pool) = pool().await else {
         clear_env();
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
     let secret = SessionSecret::from_env_or_random();
-    let pools = Arc::new(rustango::tenancy::TenantPools::new(pool.clone()));
+    let pools = Arc::new(TenantPools::new(pool.clone()));
     let app = OperatorConsole::new(pools, secret).router();
 
     let resp = app
@@ -205,14 +208,14 @@ async fn login_form_rejects_invalid_env_primary_color() {
     clear_env();
     // `javascript:alert(1)` doesn't match the hex shape — must be
     // dropped, not interpolated into the output.
-    std::env::set_var("RUSTANGO_OPERATOR_PRIMARY_COLOR", "javascript:alert(1)");
+    env::set_var("RUSTANGO_OPERATOR_PRIMARY_COLOR", "javascript:alert(1)");
     let Some(pool) = pool().await else {
         clear_env();
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
     let secret = SessionSecret::from_env_or_random();
-    let pools = Arc::new(rustango::tenancy::TenantPools::new(pool.clone()));
+    let pools = Arc::new(TenantPools::new(pool.clone()));
     let app = OperatorConsole::new(pools, secret).router();
 
     let resp = app
@@ -237,14 +240,14 @@ async fn login_form_rejects_invalid_env_primary_color() {
 async fn login_form_rejects_invalid_env_theme_mode() {
     let _g = env_lock().lock().unwrap();
     clear_env();
-    std::env::set_var("RUSTANGO_OPERATOR_THEME_MODE", "solarized-pony");
+    env::set_var("RUSTANGO_OPERATOR_THEME_MODE", "solarized-pony");
     let Some(pool) = pool().await else {
         clear_env();
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
     let secret = SessionSecret::from_env_or_random();
-    let pools = Arc::new(rustango::tenancy::TenantPools::new(pool.clone()));
+    let pools = Arc::new(TenantPools::new(pool.clone()));
     let app = OperatorConsole::new(pools, secret).router();
 
     let resp = app

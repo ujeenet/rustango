@@ -5,9 +5,10 @@
 #![cfg(all(feature = "tenancy", feature = "sso", feature = "testkit"))]
 
 use rustango::auth::oauth2::NormalizedUser;
+use rustango::auth::permissions;
 use rustango::auth::sso::policy::{
-    admit, AdmitRequest, Admitted, Denied, Identity, SignupMode, SsoInvite, SsoSharedOverride,
-    SsoTenantPolicy, Surface,
+    admit, AdmitRequest, Admitted, Denied, Identity, LoginPage, SignupMode, SsoInvite,
+    SsoSharedOverride, SsoTenantPolicy, Surface,
 };
 use rustango::auth::sso::{LinkSource, SsoLink, SsoProvider};
 use rustango::sql::{Auto, Pool};
@@ -96,21 +97,19 @@ async fn override_row(pool: &Pool, slug: &str, n: Narrow) {
 }
 
 async fn role(pool: &Pool, name: &str) {
-    rustango::auth::permissions::get_or_create_role(name, "", pool)
+    permissions::get_or_create_role(name, "", pool)
         .await
         .unwrap();
 }
 
 async fn roles_of(pool: &Pool, user_id: i64) -> Vec<String> {
-    let mut names: Vec<String> = rustango::auth::permissions::user_roles(
-        rustango::auth::permissions::UserId::new(user_id),
-        pool,
-    )
-    .await
-    .unwrap()
-    .into_iter()
-    .map(|(_, n)| n)
-    .collect();
+    let mut names: Vec<String> =
+        permissions::user_roles(rustango::auth::permissions::UserId::new(user_id), pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
     names.sort();
     names
 }
@@ -146,8 +145,8 @@ fn person(sub: &str, email: &str) -> Identity {
 }
 
 /// A sign-in page by name.
-fn page(name: &'static str) -> rustango::auth::sso::policy::LoginPage {
-    rustango::auth::sso::policy::LoginPage::new(name).unwrap()
+fn page(name: &'static str) -> LoginPage {
+    LoginPage::new(name).unwrap()
 }
 
 /// A member sign-in through `slug` on `surface`, as the member routes run it

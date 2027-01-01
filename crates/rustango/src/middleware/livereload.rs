@@ -28,7 +28,7 @@
 //!
 //! ## How it works
 //!
-//! 1. The layer picks a random session ID at startup.
+//! 1. The process picks a random session ID, one for the layer and the endpoint.
 //! 2. Each HTML response gets a `<script>` before `</body>`, carrying the
 //!    request's CSP nonce when `.csp_nonce(...)` is layered outside it.
 //! 3. The script polls `/__livereload__/check` every `poll_ms`.
@@ -50,16 +50,20 @@
 //! };
 //! ```
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use axum::body::{to_bytes, Body};
+use axum::body::Body;
 use axum::extract::Request;
-use axum::http::header::{HeaderValue, CONTENT_TYPE};
-use axum::http::Response;
+use axum::http::header::{HeaderValue, CONTENT_ENCODING, CONTENT_TYPE};
+use axum::http::{Response, StatusCode};
 use axum::middleware::Next;
 use axum::response::IntoResponse;
 use axum::routing::get;
-use axum::Router;
+use axum::{Extension, Router};
+
+use crate::http::api_errors::ApiError;
+use crate::http::body::collect_capped;
+use crate::http::content_negotiation::media_type;
 
 const ENDPOINT: &str = "/__livereload__/check";
 const SESSION_HEADER: &str = "X-LiveReload-Session";
@@ -73,11 +77,11 @@ pub struct LiveReloadLayer {
 }
 
 impl LiveReloadLayer {
-    /// Dev defaults: 1-second poll, HTML injection on, new session ID.
+    /// Dev defaults: 1-second poll, HTML injection on, this process's session ID.
     #[must_use]
     pub fn dev() -> Self {
         Self {
-            session: random_session(),
+            session: process_session().to_owned(),
             poll_ms: 1000,
             inject_into_html: true,
         }
@@ -148,10 +152,10 @@ pub fn livereload_router_with(layer: LiveReloadLayer) -> Router {
     let session = layer.session.clone();
     Router::new()
         .route(ENDPOINT, get(check))
-        .layer(axum::Extension(EndpointSession { session }))
+        .layer(Extension(EndpointSession { session }))
 }
 
-async fn check(axum::Extension(es): axum::Extension<EndpointSession>) -> impl IntoResponse {
+async fn check(Extension(es): Extension<EndpointSession>) -> impl IntoResponse {
     (
         [(
             SESSION_HEADER,
@@ -176,15 +180,23 @@ async fn handle(cfg: Arc<LiveReloadLayer>, req: Request<Body>, next: Next) -> Re
         .headers()
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .map_or(false, |ct| ct.starts_with("text/html"));
-    if !is_html {
+        .is_some_and(|ct| media_type(ct) == "text/html");
+    // Encoded bytes are not HTML text, and a 206 body is only a slice.
+    if !is_html
+        || response.status() == StatusCode::PARTIAL_CONTENT
+        || response.headers().contains_key(CONTENT_ENCODING)
+    {
         return response;
     }
 
     let (parts, body) = response.into_parts();
-    let bytes = match to_bytes(body, 16 * 1024 * 1024).await {
-        Ok(b) => b,
-        Err(_) => return Response::from_parts(parts, Body::empty()),
+    let bytes = match collect_capped(body, 16 * 1024 * 1024).await {
+        Ok(Ok(b)) => b,
+        Ok(Err(whole)) => return Response::from_parts(parts, whole),
+        Err(e) => {
+            let status = StatusCode::INTERNAL_SERVER_ERROR;
+            return ApiError::logged(status, "livereload", e).into_response();
+        }
     };
 
     let html = String::from_utf8_lossy(&bytes);
@@ -216,6 +228,12 @@ fn inject_script(html: &str, session: &str, poll_ms: u32, nonce: &str) -> String
     }
 }
 
+/// One per process: the injected script and the endpoint must agree.
+fn process_session() -> &'static str {
+    static SESSION: OnceLock<String> = OnceLock::new();
+    SESSION.get_or_init(random_session)
+}
+
 fn random_session() -> String {
     crate::crypto::random::token_b64url(8)
 }
@@ -223,6 +241,9 @@ fn random_session() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::secrets;
+    use axum::body::to_bytes;
+    use axum::response::Html;
 
     #[test]
     fn random_session_unique() {
@@ -256,7 +277,7 @@ mod tests {
     #[test]
     fn inject_script_inserts_before_body_close() {
         let html = "<html><body>Hello</body></html>";
-        let session = crate::testkit::secrets::password("session");
+        let session = secrets::password("session");
         let out = inject_script(html, &session, 1000, "");
         assert!(out.contains("<script>"));
         let body_close = out.find("</body>").unwrap();
@@ -269,19 +290,14 @@ mod tests {
     #[test]
     fn inject_script_appends_when_no_body_tag() {
         let html = "<p>fragment</p>";
-        let out = inject_script(html, &crate::testkit::secrets::password("session"), 500, "");
+        let out = inject_script(html, &secrets::password("session"), 500, "");
         assert!(out.starts_with("<p>fragment</p>"));
         assert!(out.contains("<script>"));
     }
 
     #[test]
     fn inject_script_uses_endpoint_constant() {
-        let out = inject_script(
-            "<body></body>",
-            &crate::testkit::secrets::password("session"),
-            100,
-            "",
-        );
+        let out = inject_script("<body></body>", &secrets::password("session"), 100, "");
         assert!(out.contains(ENDPOINT));
     }
 
@@ -297,7 +313,7 @@ mod tests {
         use crate::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt};
         use tower::ServiceExt;
         let app = Router::new()
-            .route("/", get(|| async { axum::response::Html("<body></body>") }))
+            .route("/", get(|| async { Html("<body></body>") }))
             .livereload(LiveReloadLayer::dev())
             .csp_nonce(CspNonceLayer::default());
         let resp = app
@@ -307,5 +323,76 @@ mod tests {
         let body = to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         let body = std::str::from_utf8(&body).unwrap();
         assert!(body.contains("<script nonce=\""), "{body}");
+    }
+
+    async fn answer(app: Router, uri: &str) -> Response<Body> {
+        use tower::ServiceExt;
+        let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        app.oneshot(req).await.unwrap()
+    }
+
+    async fn text(resp: Response<Body>) -> String {
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        String::from_utf8_lossy(&body).into_owned()
+    }
+
+    /// The documented setup: the script's session is the endpoint's, or the
+    /// page reloads for ever.
+    #[tokio::test]
+    async fn the_script_and_the_endpoint_share_a_session() {
+        let app = Router::new()
+            .route("/", get(|| async { Html("<body></body>") }))
+            .merge(livereload_router())
+            .livereload(LiveReloadLayer::dev());
+        let page = text(answer(app.clone(), "/").await).await;
+        let session = text(answer(app, ENDPOINT).await).await;
+        assert!(page.contains(&format!("var s=\"{session}\"")), "{page}");
+    }
+
+    /// An encoded body and a slice are not HTML text, a big page is sent as it
+    /// is, and any letter case of the type counts.
+    #[tokio::test]
+    async fn only_whole_plain_html_gets_the_script() {
+        const BIG: usize = 17 << 20;
+        let html = |name: &'static str, value: &'static str| {
+            get(move || async move { ([(name, value)], Html("<body></body>")) })
+        };
+        let app = Router::new()
+            .route("/gzip", html("content-encoding", "gzip"))
+            .route(
+                "/part",
+                get(|| async {
+                    let page = Html("<body></body>");
+                    (StatusCode::PARTIAL_CONTENT, page)
+                }),
+            )
+            .route("/big", get(|| async { Html("x".repeat(BIG)) }))
+            .route(
+                "/case",
+                get(|| async { ([("content-type", "Text/HTML")], "<body></body>") }),
+            )
+            .livereload(LiveReloadLayer::dev());
+        for uri in ["/gzip", "/part"] {
+            let page = text(answer(app.clone(), uri).await).await;
+            assert_eq!(page, "<body></body>", "{uri}");
+        }
+        assert_eq!(text(answer(app.clone(), "/big").await).await.len(), BIG);
+        let page = text(answer(app, "/case").await).await;
+        assert!(page.contains("<script"), "{page}");
+    }
+
+    /// A body that breaks off is a `500`, not an empty `200`.
+    #[tokio::test]
+    async fn a_broken_page_is_a_500() {
+        let app = Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    let parts = [Ok("<body>"), Err(std::io::Error::other("broken"))];
+                    Html(Body::from_stream(futures_util::stream::iter(parts)))
+                }),
+            )
+            .livereload(LiveReloadLayer::dev());
+        assert_eq!(answer(app, "/").await.status(), 500);
     }
 }

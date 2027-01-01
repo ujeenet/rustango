@@ -122,7 +122,8 @@ pub(crate) use writers::{
     inline_query, routines, COLUMN_SLOT,
 };
 pub(crate) use writers::{
-    compile_date_buckets, compile_delete_plan, compile_update_returning, DateBucket,
+    compile_date_buckets, compile_delete_plan, compile_update_returning, keep_read_joins,
+    DateBucket,
 };
 
 pub use array::Array;
@@ -148,6 +149,7 @@ pub(crate) use mysql::{ByServer, DATA_TYPE as MYSQL_DATA_TYPE};
 #[allow(unused_imports)]
 pub(crate) use dialect::quote_with;
 pub(crate) use dialect::split_qualified;
+pub(crate) use dialect::strip_pg_cast;
 #[doc(hidden)]
 pub use dialect::ListBind;
 pub use dialect::{Dialect, DialectKind, TableTarget};
@@ -214,11 +216,13 @@ pub use executor::row_to_json_sqlite;
 pub(crate) use executor::select_key_batches;
 #[cfg(feature = "template_views")]
 pub(crate) use executor::select_stored_uuids;
+#[cfg(feature = "admin")]
+pub(crate) use executor::stored_json;
 pub(crate) use executor::{
-    bulk_insert_pks_tx, compile_bulk_update_batches, count_rows_on, count_stmt_on,
-    execute_batches_tx, fetch_in_chunks, fetch_select_in_chunks, fetch_values_list_on, inserted_pk,
-    rows_per_batch, run_delete_statements_tx, truncate_refusal, truncate_refused, truncate_tx,
-    write_tx,
+    bulk_insert_pks_tx, compile_bulk_insert_batches, compile_bulk_update_batches, count_rows_on,
+    count_stmt_on, execute_batches_tx, fetch_in_chunks, fetch_select_in_chunks,
+    fetch_values_list_on, inserted_pk, rows_per_batch, run_delete_statements_tx, truncate_refusal,
+    truncate_refused, truncate_tx, write_tx,
 };
 pub(crate) use executor::{caught, in_block, refuse_ddl_in_block, Ddl};
 #[cfg(feature = "serializer")]
@@ -311,23 +315,27 @@ pub use executor::{bulk_insert_on, insert_on, update_on};
 /// The write path the `#[derive(Model)]` methods share. Not public API.
 #[doc(hidden)]
 pub mod __macro_internals {
+    use chrono::Utc;
+
     pub use super::executor::refuse_audited;
+    pub use super::executor::refuse_unreadable_pk;
     pub use super::executor::{
         bulk_insert_on, bulk_insert_owned_on, delete_on, insert_on, insert_owned_on,
         insert_returning_on, update_on,
     };
-    pub use super::executor::{refuse_unreadable_pk, returned_uuid};
     pub use super::executor::{row_saved, save_if_outcome, write_tx, WriteTx};
 
     /// The clock for `auto_now*` and soft-delete stamps, cut to the
     /// microseconds every backend stores, so the copy kept on `self` equals the row.
     #[must_use]
-    pub fn now_micros() -> chrono::DateTime<chrono::Utc> {
+    pub fn now_micros() -> chrono::DateTime<Utc> {
         use chrono::SubsecRound as _;
-        chrono::Utc::now().trunc_subsecs(6)
+        Utc::now().trunc_subsecs(6)
     }
 }
 
+#[cfg(feature = "tenancy")]
+pub(crate) use db_pool::smallest_split_pool;
 pub use db_pool::{DbConn, DbPool, DbPoolOptions, DbTx};
 /// The per-dialect binders, so nothing outside `executor` copies them.
 #[cfg(feature = "mysql")]
@@ -341,17 +349,20 @@ pub(crate) use executor::{raw_execute_stmt_tx, raw_query_stmt};
 pub use foreign_key::{ForeignKey, __FkField};
 pub use m2m::{GenericM2MManager, M2MManager};
 pub use mysql::MySql;
+pub(crate) use pool::scheme_kind;
 #[cfg(all(feature = "postgres", feature = "tenancy"))]
 pub(crate) use pool::tag_role;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::tag_tenant_database;
-#[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
+#[cfg(any(feature = "jobs-postgres", feature = "tenancy", feature = "sse"))]
 pub(crate) use pool::within;
 pub(crate) use pool::PoolId;
 #[cfg(any(feature = "_dynmodels", feature = "cache"))]
 pub(crate) use pool::PoolRef;
 pub(crate) use pool::PoolRole;
 pub(crate) use pool::TenantPlace;
+#[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
+pub(crate) use pool::MAX_CONNECTIONS_ENV;
 #[cfg(feature = "jobs-postgres")]
 pub(crate) use pool::STEP_TIMEOUT;
 #[cfg(feature = "tenancy")]

@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use rustango::cache::{Cache, DatabaseCache};
-use rustango::sql::Pool;
+use rustango::sql::{DialectKind, Pool};
 use rustango::tri_dialect_test;
 
 async fn noop(_: &Pool) {}
@@ -124,9 +124,9 @@ async fn keys_compare_exactly(pool: &Pool) {
 /// The schema (database on MySQL) the pool's unqualified names land in.
 async fn home_schema(pool: &Pool) -> String {
     match pool.dialect().kind() {
-        rustango::sql::DialectKind::Postgres => "public".into(),
-        rustango::sql::DialectKind::Sqlite => "main".into(),
-        rustango::sql::DialectKind::Mysql => {
+        DialectKind::Postgres => "public".into(),
+        DialectKind::Sqlite => "main".into(),
+        DialectKind::Mysql => {
             let rows: Vec<(String,)> =
                 rustango::sql::raw_query_pool("SELECT DATABASE()", Vec::new(), pool)
                     .await

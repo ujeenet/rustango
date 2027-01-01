@@ -1,6 +1,7 @@
 //! FK fields on a form: a `<select>` of the target rows this user may link,
 //! or the search input when the target has too many.
 
+use serde_json::Value;
 use std::collections::HashMap;
 
 use axum::http::request::Parts;
@@ -185,12 +186,8 @@ fn select_target(
 }
 
 /// Numbers by value, everything else as text without case.
-fn by_label(
-    a: &serde_json::Value,
-    b: &serde_json::Value,
-    label: &'static FieldSchema,
-) -> std::cmp::Ordering {
-    let number = |row: &serde_json::Value| row.get(label.name)?.as_f64();
+fn by_label(a: &Value, b: &Value, label: &'static FieldSchema) -> std::cmp::Ordering {
+    let number = |row: &Value| row.get(label.name)?.as_f64();
     let text = |row| render::render_value_for_input_json(row, label).to_lowercase();
     match (number(a), number(b)) {
         (Some(a), Some(b)) => a.total_cmp(&b),
@@ -201,7 +198,7 @@ fn by_label(
 /// `(stored value, label)` per row. A blank label shows the key, and rows
 /// that share a label show it too, so the right one can be picked.
 fn options(
-    rows: &[serde_json::Value],
+    rows: &[Value],
     on: &'static FieldSchema,
     label: &'static FieldSchema,
 ) -> Vec<(String, String)> {

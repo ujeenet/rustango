@@ -1,6 +1,29 @@
-use crate::core::ModelSchema;
-use crate::migrate::{ddl, MigrateError};
+#[cfg(feature = "admin")]
+use crate::admin::AdminUser;
+#[cfg(all(feature = "tenancy", feature = "totp"))]
+use crate::auth::totp::TotpSecret;
+#[cfg(feature = "tenancy")]
+use crate::auth::User;
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::Org;
+use crate::core::{Model, ModelSchema};
+use crate::migrate::{ddl, ensure, MigrateError, SchemaChange, SchemaSnapshot};
+#[cfg(all(feature = "postgres", feature = "tenancy"))]
+use crate::sql::sqlx::Postgres;
 use crate::sql::Pool;
+#[cfg(feature = "tenancy")]
+use crate::tenancy;
+#[cfg(feature = "tenancy")]
+use crate::tenancy::manage::api::CreateTenantOpts;
+#[cfg(feature = "tenancy")]
+use crate::tenancy::provision::ProvisionRequest;
+#[cfg(feature = "tenancy")]
+use crate::tenancy::{provision, Authenticated};
+#[cfg(all(feature = "postgres", feature = "tenancy"))]
+use crate::tenancy::{TenancyError, TenantPools};
+use crate::{migrate, sql};
+#[cfg(feature = "admin")]
+use axum::Router;
 
 /// Create every managed framework table (`rustango_*`) for the pool's
 /// dialect, sourced from each model's `SCHEMA`.
@@ -49,7 +72,7 @@ pub async fn create_tables(
 ///
 /// # Errors
 /// Any DDL failure ([`MigrateError`]).
-pub async fn create_tables_for<M: crate::core::Model>(pool: &Pool) -> Result<(), MigrateError> {
+pub async fn create_tables_for<M: Model>(pool: &Pool) -> Result<(), MigrateError> {
     emit_tables(pool, &[M::SCHEMA]).await
 }
 
@@ -63,12 +86,12 @@ pub async fn create_junctions(
     pool: &Pool,
     models: &[&'static ModelSchema],
 ) -> Result<(), MigrateError> {
-    let snapshot = crate::migrate::SchemaSnapshot::from_models_forced(models);
-    let junctions: Vec<crate::migrate::SchemaChange> =
-        crate::migrate::detect_changes(&crate::migrate::SchemaSnapshot::default(), &snapshot)
+    let snapshot = SchemaSnapshot::from_models_forced(models);
+    let junctions: Vec<SchemaChange> =
+        migrate::detect_changes(&SchemaSnapshot::default(), &snapshot)
             .into_iter()
             .filter(|c| match c {
-                crate::migrate::SchemaChange::CreateM2MTable {
+                SchemaChange::CreateM2MTable {
                     src_table,
                     dst_table,
                     ..
@@ -78,7 +101,7 @@ pub async fn create_junctions(
                 _ => false,
             })
             .collect();
-    crate::migrate::ensure::apply_changes_idempotent(pool, &snapshot, &junctions).await?;
+    ensure::apply_changes_idempotent(pool, &snapshot, &junctions).await?;
     Ok(())
 }
 
@@ -107,7 +130,7 @@ pub async fn create_tables_in_schema(
         // later references untouched — safe for the FK-less in-schema
         // tables the suite creates.
         let sql = bare.replacen(&quoted, &qualified_target, 1);
-        crate::migrate::ensure::run_statements(pool, &[sql]).await?;
+        ensure::run_statements(pool, &[sql]).await?;
     }
     emit_indexes(pool, models, Some(schema)).await
 }
@@ -119,18 +142,16 @@ async fn emit_indexes(
     models: &[&'static ModelSchema],
     schema: Option<&str>,
 ) -> Result<(), MigrateError> {
-    let snapshot = crate::migrate::SchemaSnapshot::from_models_forced(models);
-    let indexes: Vec<crate::migrate::SchemaChange> =
-        crate::migrate::detect_changes(&crate::migrate::SchemaSnapshot::default(), &snapshot)
-            .into_iter()
-            .filter(|c| matches!(c, crate::migrate::SchemaChange::CreateIndex { .. }))
-            .collect();
+    let snapshot = SchemaSnapshot::from_models_forced(models);
+    let indexes: Vec<SchemaChange> = migrate::detect_changes(&SchemaSnapshot::default(), &snapshot)
+        .into_iter()
+        .filter(|c| matches!(c, SchemaChange::CreateIndex { .. }))
+        .collect();
     match schema {
         Some(s) => {
-            crate::migrate::ensure::apply_changes_idempotent_in(pool, &snapshot, &indexes, Some(s))
-                .await?;
+            ensure::apply_changes_idempotent_in(pool, &snapshot, &indexes, Some(s)).await?;
         }
-        None => crate::migrate::ensure::apply_changes_idempotent(pool, &snapshot, &indexes).await?,
+        None => ensure::apply_changes_idempotent(pool, &snapshot, &indexes).await?,
     }
     Ok(())
 }
@@ -144,26 +165,26 @@ async fn emit_tables(pool: &Pool, models: &[&'static ModelSchema]) -> Result<(),
     }
     // Suites boot in parallel: PG's `IF NOT EXISTS` loses races on catalog rows.
     if let Some(sql) = ddl::ci_text_extension_sql(dialect, models) {
-        crate::migrate::ensure::run_statements(pool, &[sql.to_owned()]).await?;
+        ensure::run_statements(pool, &[sql.to_owned()]).await?;
     }
     let tables: Vec<String> = models
         .iter()
         .map(|model| ddl::create_table_if_not_exists_sql_with_dialect(dialect, model))
         .collect();
-    crate::migrate::ensure::run_statements(pool, &tables).await?;
+    ensure::run_statements(pool, &tables).await?;
     for model in models {
         // A re-run finds the FK already there, quietly on PG.
         let constraints = ddl::create_constraints_sql_with_dialect(dialect, model);
-        crate::migrate::ensure::run_statements(pool, &constraints).await?;
+        ensure::run_statements(pool, &constraints).await?;
     }
     for model in models {
         for sql in ddl::column_comment_statements_with_dialect(dialect, model) {
-            crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
+            sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
         }
     }
     for model in models {
         for sql in ddl::table_comment_statements_with_dialect(dialect, model) {
-            crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
+            sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
         }
     }
     emit_indexes(pool, models, None).await
@@ -185,10 +206,10 @@ pub async fn migrate_framework(pool: &Pool) -> Result<(), MigrateError> {
     // shared audit/content_types tables appear once — materialized in one
     // pass (tables → indexes → FK ALTERs), exactly what the migration
     // engine emits. Fresh-DB use only (tests).
-    let snapshot = crate::migrate::SchemaSnapshot::from_models(&framework_models());
+    let snapshot = SchemaSnapshot::from_models(&framework_models());
     // `apply_idempotent` judges errors by number, not English text, so a
     // failed setup is not reported as `Ok`.
-    crate::migrate::apply_idempotent(pool, &snapshot)
+    migrate::apply_idempotent(pool, &snapshot)
         .await
         .map_err(|e| MigrateError::Validation(format!("{e}")))?;
     Ok(())
@@ -201,14 +222,13 @@ pub async fn migrate_framework(pool: &Pool) -> Result<(), MigrateError> {
 /// Anything [`crate::tenancy::migrate_one_tenant`] raises.
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 pub async fn migrate_schema_tenant(
-    pools: &crate::tenancy::TenantPools<crate::sql::sqlx::Postgres>,
-    org: &crate::core::tenant::Org,
+    pools: &TenantPools<Postgres>,
+    org: &Org,
     registry_url: &str,
-) -> Result<(), crate::tenancy::TenancyError> {
-    let dir = tempfile::tempdir().map_err(|e| {
-        crate::tenancy::TenancyError::Validation(format!("no temp dir for migrations: {e}"))
-    })?;
-    crate::tenancy::migrate_one_tenant(pools, org, dir.path(), registry_url, None).await?;
+) -> Result<(), TenancyError> {
+    let dir = tempfile::tempdir()
+        .map_err(|e| TenancyError::Validation(format!("no temp dir for migrations: {e}")))?;
+    tenancy::migrate_one_tenant(pools, org, dir.path(), registry_url, None).await?;
     Ok(())
 }
 
@@ -218,10 +238,10 @@ pub async fn migrate_schema_tenant(
 /// As [`migrate_schema_tenant`].
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 pub async fn migrate_schema(
-    pools: &crate::tenancy::TenantPools<crate::sql::sqlx::Postgres>,
+    pools: &TenantPools<Postgres>,
     schema: &str,
     registry_url: &str,
-) -> Result<(), crate::tenancy::TenancyError> {
+) -> Result<(), TenancyError> {
     let org = org_with(|o| {
         o.slug = schema.to_owned();
         o.storage_mode = crate::core::tenant::StorageMode::Schema;
@@ -235,16 +255,16 @@ pub async fn migrate_schema(
 ///
 /// # Errors
 /// Any catalog read or DDL failure ([`MigrateError`]).
-pub async fn add_missing_columns<M: crate::core::Model>(pool: &Pool) -> Result<(), MigrateError> {
+pub async fn add_missing_columns<M: Model>(pool: &Pool) -> Result<(), MigrateError> {
     let table = M::SCHEMA.table;
-    let have = crate::migrate::ensure::live_columns(pool, table).await?;
-    let snapshot = crate::migrate::SchemaSnapshot::from_models(&[M::SCHEMA]);
+    let have = ensure::live_columns(pool, table).await?;
+    let snapshot = SchemaSnapshot::from_models(&[M::SCHEMA]);
     let changes: Vec<_> = snapshot
         .tables
         .iter()
         .flat_map(|t| &t.fields)
         .filter(|f| !have.contains(&f.column))
-        .map(|f| crate::migrate::SchemaChange::AddColumn {
+        .map(|f| SchemaChange::AddColumn {
             table: table.to_owned(),
             column: f.column.clone(),
         })
@@ -252,7 +272,7 @@ pub async fn add_missing_columns<M: crate::core::Model>(pool: &Pool) -> Result<(
     if changes.is_empty() {
         return Ok(());
     }
-    crate::migrate::ensure::apply_changes_idempotent(pool, &snapshot, &changes)
+    ensure::apply_changes_idempotent(pool, &snapshot, &changes)
         .await
         .map_err(|e| MigrateError::Validation(format!("{e}")))
 }
@@ -272,11 +292,9 @@ pub fn skip_purge_settle() {
 /// provisioning refuses such a tenant.
 #[cfg(feature = "tenancy")]
 #[must_use]
-pub fn routed(
-    mut request: crate::tenancy::provision::ProvisionRequest,
-) -> crate::tenancy::provision::ProvisionRequest {
+pub fn routed(mut request: ProvisionRequest) -> ProvisionRequest {
     skip_purge_settle();
-    let routable = crate::tenancy::provision::is_routable(
+    let routable = provision::is_routable(
         request.host_pattern.as_deref(),
         request.path_prefix.as_deref(),
         request.port,
@@ -290,12 +308,9 @@ pub fn routed(
 /// `opts` for `api::create_tenant` with `<slug>.localhost`, as [`routed`].
 #[cfg(feature = "tenancy")]
 #[must_use]
-pub fn routed_opts(
-    slug: &str,
-    mut opts: crate::tenancy::manage::api::CreateTenantOpts,
-) -> crate::tenancy::manage::api::CreateTenantOpts {
+pub fn routed_opts(slug: &str, mut opts: CreateTenantOpts) -> CreateTenantOpts {
     skip_purge_settle();
-    let routable = crate::tenancy::provision::is_routable(
+    let routable = provision::is_routable(
         opts.host_pattern.as_deref(),
         opts.path_prefix.as_deref(),
         opts.port,
@@ -331,9 +346,9 @@ pub fn routed_args<S: AsRef<str>>(args: &[S]) -> Vec<String> {
 /// for `acme`, shown as `Acme`. Tweak it with [`org_with`].
 #[cfg(feature = "tenancy")]
 #[must_use]
-pub fn org() -> crate::core::tenant::Org {
+pub fn org() -> Org {
     skip_purge_settle();
-    let mut org = crate::core::tenant::Org::new("acme");
+    let mut org = Org::new("acme");
     org.display_name = "Acme".into();
     org
 }
@@ -341,7 +356,7 @@ pub fn org() -> crate::core::tenant::Org {
 /// [`org`] with `f` applied: `org_with(|o| o.slug = "x".into())`.
 #[cfg(feature = "tenancy")]
 #[must_use]
-pub fn org_with(f: impl FnOnce(&mut crate::core::tenant::Org)) -> crate::core::tenant::Org {
+pub fn org_with(f: impl FnOnce(&mut Org)) -> Org {
     let mut org = org();
     f(&mut org);
     org
@@ -352,8 +367,8 @@ pub fn org_with(f: impl FnOnce(&mut crate::core::tenant::Org)) -> crate::core::t
 /// when the test authenticates.
 #[cfg(feature = "tenancy")]
 #[must_use]
-pub fn user() -> crate::auth::User {
-    crate::auth::User::new("alice", "")
+pub fn user() -> User {
+    User::new("alice", "")
 }
 
 /// A superuser [`AdminUser`](crate::admin::AdminUser) named `admin`; set
@@ -362,8 +377,8 @@ pub fn user() -> crate::auth::User {
 /// is needed.
 #[cfg(feature = "admin")]
 #[must_use]
-pub fn admin_user() -> crate::admin::AdminUser {
-    let mut user = crate::admin::AdminUser::new("admin", "");
+pub fn admin_user() -> AdminUser {
+    let mut user = AdminUser::new("admin", "");
     user.is_superuser = true;
     user
 }
@@ -372,7 +387,7 @@ pub fn admin_user() -> crate::admin::AdminUser {
 /// run only with the per-request nonce.
 #[cfg(feature = "admin")]
 #[must_use]
-pub fn with_strict_csp(router: axum::Router) -> axum::Router {
+pub fn with_strict_csp(router: Router) -> Router {
     use crate::middleware::csp_nonce::{
         CspNonceLayer, CspNonceRouterExt as _, CSP_NONCE_PLACEHOLDER,
     };
@@ -463,7 +478,7 @@ pub fn assert_strict_csp_html(html: &str, nonce: &str, what: &str) {
 /// alongside `invalidate_host_cache()`.
 #[cfg(feature = "tenancy")]
 pub fn reset_host_generation() {
-    crate::tenancy::reset_generation();
+    tenancy::reset_generation();
 }
 
 /// Make the next resolve re-read the host fingerprint immediately rather
@@ -474,7 +489,7 @@ pub fn reset_host_generation() {
 /// has been recorded yet.
 #[cfg(feature = "tenancy")]
 pub fn expire_host_generation() {
-    crate::tenancy::expire_generation();
+    tenancy::expire_generation();
 }
 
 /// Forget this process's "registry is unreachable" breaker.
@@ -486,7 +501,7 @@ pub fn expire_host_generation() {
 /// test ran next.
 #[cfg(feature = "tenancy")]
 pub fn reset_registry_breaker() {
-    crate::tenancy::reset_registry_breaker();
+    tenancy::reset_registry_breaker();
 }
 
 /// Forget this process's base-host resolution cache and its
@@ -499,7 +514,7 @@ pub fn reset_registry_breaker() {
 /// pointed at the next test's brand-new one.
 #[cfg(feature = "tenancy")]
 pub fn reset_org_cache() {
-    crate::tenancy::reset_org_cache();
+    tenancy::reset_org_cache();
 }
 
 /// The `check --deploy` SSO scan, reachable from integration tests.
@@ -574,13 +589,16 @@ mod org_tests {
 #[cfg(all(test, feature = "sqlite", feature = "tenancy", feature = "admin"))]
 mod tests {
     use super::*;
+    use crate::admin::AdminUser;
+    use crate::auth::User;
+    use std::fs;
 
     #[tokio::test]
     async fn framework_tables_and_factories_roundtrip() {
         let path = std::env::temp_dir().join("rustango_testkit_selftest.db");
-        let _ = std::fs::remove_file(&path);
+        let _ = fs::remove_file(&path);
         let url = format!("sqlite:{}?mode=rwc", path.display());
-        let pool = crate::sql::Pool::connect(&url).await.expect("connect");
+        let pool = Pool::connect(&url).await.expect("connect");
 
         // Tables come straight from Model::SCHEMA — no hand-written DDL.
         // Build the specific models this test inserts (not
@@ -590,10 +608,8 @@ mod tests {
         create_tables_for::<crate::core::tenant::Org>(&pool)
             .await
             .expect("orgs");
-        create_tables_for::<crate::auth::User>(&pool)
-            .await
-            .expect("users");
-        create_tables_for::<crate::admin::AdminUser>(&pool)
+        create_tables_for::<User>(&pool).await.expect("users");
+        create_tables_for::<AdminUser>(&pool)
             .await
             .expect("admin_users");
 
@@ -603,12 +619,12 @@ mod tests {
             o.slug = "acme".into();
         });
         org.insert(&pool).await.expect("insert org");
-        let mut admin = crate::admin::AdminUser {
+        let mut admin = AdminUser {
             username: "root".into(),
             ..admin_user()
         };
         admin.insert(&pool).await.expect("insert admin");
-        let mut user = crate::auth::User {
+        let mut user = User {
             username: "alice".into(),
             ..user()
         };
@@ -617,7 +633,7 @@ mod tests {
         // All three inserts succeeding proves the tables exist with the
         // full column set (from SCHEMA) and the factories are
         // insert-valid on every framework model.
-        let _ = std::fs::remove_file(&path);
+        let _ = fs::remove_file(&path);
     }
 }
 
@@ -646,10 +662,10 @@ mod owner_tests {
 #[cfg(feature = "tenancy")]
 #[must_use]
 pub fn password_verified(
-    found: Option<crate::tenancy::Authenticated>,
-) -> Option<crate::tenancy::PasswordVerified<crate::auth::User>> {
+    found: Option<Authenticated>,
+) -> Option<crate::tenancy::PasswordVerified<User>> {
     found.map(|a| match a {
-        crate::tenancy::Authenticated::Done(v) => v,
+        Authenticated::Done(v) => v,
         #[allow(unreachable_patterns)]
         other => panic!("a second factor is owed: {other:?}"),
     })
@@ -662,13 +678,13 @@ pub fn password_verified(
 /// When the device table is missing or a write fails.
 #[cfg(all(feature = "tenancy", feature = "totp"))]
 pub async fn enrol_user_totp(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     tenant: &crate::core::tenant::TenantSlug,
     user_id: i64,
-) -> crate::auth::totp::TotpSecret {
+) -> TotpSecret {
     use crate::tenancy::user_totp::{self, Owner};
     let owner = Owner::new(tenant, user_id);
-    let secret = crate::auth::totp::TotpSecret::generate();
+    let secret = TotpSecret::generate();
     user_totp::start(pool, owner, &secret)
         .await
         .expect("start enrolment");

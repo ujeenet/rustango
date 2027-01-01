@@ -6,6 +6,7 @@ use rustango::core::{
     BinOp, CaseBranch, ColumnFilter, DateKind, Expr, FieldSchema, FieldType, Filter, Op, SqlValue,
     WeekStart, WhereExpr,
 };
+use std::fmt;
 
 use super::check::{invalid, MAX_DIGITS, MAX_TEXT};
 use super::expr::{DynCondition, DynExpr, DynMathOp, DynValue, DynWhen};
@@ -121,8 +122,8 @@ pub struct DynResult {
     pub decimal: Option<DynDecimal>,
 }
 
-impl std::fmt::Display for DynResult {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for DynResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}", self.ty)?;
         if let Some(d) = self.decimal {
             write!(f, "({}, {})", d.digits, d.places)?;

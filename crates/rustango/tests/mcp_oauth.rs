@@ -6,6 +6,9 @@
 #![cfg(all(feature = "sqlite", feature = "mcp"))]
 #![allow(irrefutable_let_patterns)]
 
+use axum::Router;
+use rustango::auth::signed_cookie::SessionSecret;
+use rustango::mcp;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -16,11 +19,9 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 async fn get(path: &str) -> (StatusCode, Value) {
-    let app = rustango::mcp::tenant_router_authed(Arc::new(JwtLifecycle::new(
-        rustango::auth::signed_cookie::SessionSecret::from_bytes(
-            b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
-        ),
-    )));
+    let app = mcp::tenant_router_authed(Arc::new(JwtLifecycle::new(SessionSecret::from_bytes(
+        b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
+    ))));
     let req = Request::builder()
         .method("GET")
         .uri(path)
@@ -38,10 +39,8 @@ async fn protected_resource_metadata_is_served() {
     let (status, body) = get("/.well-known/oauth-protected-resource").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["resource"], "https://app.example");
-    assert!(body["authorization_servers"][0]
-        .as_str()
-        .unwrap()
-        .ends_with("/.well-known/oauth-authorization-server"));
+    // The issuer the other document names, RFC 9728 §2.
+    assert_eq!(body["authorization_servers"][0], "https://app.example");
     assert_eq!(body["bearer_methods_supported"][0], "header");
 }
 
@@ -54,14 +53,38 @@ async fn authorization_server_metadata_advertises_client_credentials() {
     assert_eq!(body["grant_types_supported"][0], "client_credentials");
 }
 
+/// The recipe of docs/mcp.md for clients that ask at the host's root.
+#[tokio::test]
+async fn a_root_route_leads_to_the_nested_metadata() {
+    use axum::{response::Redirect, routing::get};
+    const DOCUMENT: &str = "/mcp/.well-known/oauth-authorization-server";
+    let secret = b"oauth-test-secret-thirty-two-bytes-min!!".to_vec();
+    let secret = SessionSecret::from_bytes(secret);
+    let mcp = mcp::tenant_router_authed(Arc::new(JwtLifecycle::new(secret)));
+    let app = Router::new().nest("/mcp", mcp).route(
+        "/.well-known/oauth-authorization-server/mcp",
+        get(|| async { Redirect::temporary(DOCUMENT) }),
+    );
+    let ask = |path: &str| {
+        let req = Request::get(path).header("host", "app.example");
+        app.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+    let resp = ask("/.well-known/oauth-authorization-server/mcp")
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+    let resp = ask(resp.headers()["location"].to_str().unwrap()).await;
+    let bytes = resp.unwrap().into_body().collect().await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes.to_bytes()).unwrap();
+    assert_eq!(body["issuer"], "https://app.example/mcp");
+}
+
 // localhost origin falls back to http (dev).
 #[tokio::test]
 async fn localhost_origin_uses_http() {
-    let app = rustango::mcp::tenant_router_authed(Arc::new(JwtLifecycle::new(
-        rustango::auth::signed_cookie::SessionSecret::from_bytes(
-            b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
-        ),
-    )));
+    let app = mcp::tenant_router_authed(Arc::new(JwtLifecycle::new(SessionSecret::from_bytes(
+        b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
+    ))));
     let req = Request::builder()
         .method("GET")
         .uri("/.well-known/oauth-authorization-server")
@@ -79,12 +102,10 @@ async fn localhost_origin_uses_http() {
 // otherwise). Drives the real axum nest via `OriginalUri`.
 #[tokio::test]
 async fn metadata_urls_track_the_nest_prefix() {
-    let mcp = rustango::mcp::tenant_router_authed(Arc::new(JwtLifecycle::new(
-        rustango::auth::signed_cookie::SessionSecret::from_bytes(
-            b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
-        ),
-    )));
-    let app = axum::Router::new().nest("/api/mcp", mcp);
+    let mcp = mcp::tenant_router_authed(Arc::new(JwtLifecycle::new(SessionSecret::from_bytes(
+        b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
+    ))));
+    let app = Router::new().nest("/api/mcp", mcp);
 
     let req = Request::builder()
         .method("GET")
@@ -98,7 +119,7 @@ async fn metadata_urls_track_the_nest_prefix() {
     assert_eq!(prm["resource"], "https://app.example/api/mcp");
     assert_eq!(
         prm["authorization_servers"][0],
-        "https://app.example/api/mcp/.well-known/oauth-authorization-server"
+        "https://app.example/api/mcp"
     );
 
     let req = Request::builder()
@@ -120,11 +141,9 @@ async fn metadata_urls_track_the_nest_prefix() {
 /// Both token endpoints answer `no-store`, refusals included (RFC 6749 §5.1).
 #[tokio::test]
 async fn token_replies_are_never_stored() {
-    let app = rustango::mcp::tenant_router_authed(Arc::new(JwtLifecycle::new(
-        rustango::auth::signed_cookie::SessionSecret::from_bytes(
-            b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
-        ),
-    )));
+    let app = mcp::tenant_router_authed(Arc::new(JwtLifecycle::new(SessionSecret::from_bytes(
+        b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
+    ))));
     for (path, ctype, body) in [
         ("/token", "application/json", r#"{"name":"a","secret":"b"}"#),
         (

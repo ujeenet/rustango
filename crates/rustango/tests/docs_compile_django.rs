@@ -12,6 +12,7 @@
     feature = "test-client"
 ))]
 #![allow(unused, unreachable_code, dead_code, clippy::all)]
+use rustango::testkit;
 
 /// What the page assumes is in scope: its models, a pool and the app's URLs.
 mod prelude {
@@ -22,8 +23,10 @@ mod prelude {
     pub type BoxError = Box<dyn std::error::Error>;
 
     pub mod urls {
-        pub fn api() -> axum::Router {
-            axum::Router::new()
+        use axum::Router;
+
+        pub fn api() -> Router {
+            Router::new()
         }
     }
 
@@ -77,12 +80,8 @@ async fn the_string_forms_of_the_queryset_table_run() {
     use rustango::sql::fetch_with_prefetch_related;
 
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
-    rustango::testkit::create_tables_for::<Author>(&pool)
-        .await
-        .unwrap();
-    rustango::testkit::create_tables_for::<Post>(&pool)
-        .await
-        .unwrap();
+    testkit::create_tables_for::<Author>(&pool).await.unwrap();
+    testkit::create_tables_for::<Post>(&pool).await.unwrap();
     let mut ada = Author {
         id: Auto::Unset,
         name: "Ada".into(),

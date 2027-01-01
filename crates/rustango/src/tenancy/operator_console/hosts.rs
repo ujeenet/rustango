@@ -25,6 +25,7 @@
 //! guesses the `POST` should get the same answer as one who reads the
 //! page.
 
+use crate::core::tenant::Org;
 use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::{Response, StatusCode};
@@ -35,9 +36,9 @@ use tera::Context;
 
 use super::super::auth;
 use super::super::org_host::{self, HostError};
+use super::super::registry_audit;
 use super::{inject_op_brand, render, urlencoding_lite, ConsoleState};
-use crate::core::Column as _;
-use crate::sql::FetcherPool as _;
+use crate::http::{Form, Path};
 
 #[derive(Deserialize)]
 pub(super) struct HostsQuery {
@@ -67,14 +68,18 @@ pub(super) struct HostActionForm {
 /// The page: base host first, then every extra, with its controls.
 pub(super) async fn org_hosts_view(
     State(state): State<ConsoleState>,
-    crate::http::Path(slug): crate::http::Path<String>,
+    Path(slug): Path<String>,
     Extension(op): Extension<auth::Operator>,
     Query(q): Query<HostsQuery>,
 ) -> Response<Body> {
     // 404 before listing, so an unknown slug reads as "no such tenant"
     // rather than "a tenant with no hosts".
-    if !org_exists(&state, &slug).await {
-        return (StatusCode::NOT_FOUND, format!("org `{slug}` not found")).into_response();
+    match Org::by_slug(&state.registry, &slug).await {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return (StatusCode::NOT_FOUND, format!("org `{slug}` not found")).into_response()
+        }
+        Err(e) => return super::registry_fault("operator_console", &e),
     }
 
     let hosts = match org_host::list_for_org(&state.registry, &slug).await {
@@ -101,10 +106,10 @@ pub(super) async fn org_hosts_view(
 /// Bind one more hostname to this tenant.
 pub(super) async fn org_hosts_add(
     State(state): State<ConsoleState>,
-    crate::http::Path(slug): crate::http::Path<String>,
+    Path(slug): Path<String>,
     Extension(op): Extension<auth::Operator>,
     apex: Option<Extension<crate::tenancy::server::LinkApex>>,
-    crate::http::Form(form): crate::http::Form<AddForm>,
+    Form(form): Form<AddForm>,
 ) -> Response<Body> {
     let apex = apex.map(|Extension(a)| a).unwrap_or_default().get();
     match org_host::add_host(&state.registry, &slug, &form.hostname, &apex).await {
@@ -119,9 +124,9 @@ pub(super) async fn org_hosts_add(
 /// Unbind a hostname. Refused for the base host.
 pub(super) async fn org_hosts_remove(
     State(state): State<ConsoleState>,
-    crate::http::Path(slug): crate::http::Path<String>,
+    Path(slug): Path<String>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Form(form): crate::http::Form<HostActionForm>,
+    Form(form): Form<HostActionForm>,
 ) -> Response<Body> {
     match org_host::remove_host(&state.registry, &slug, &form.hostname).await {
         Ok(()) => {
@@ -135,18 +140,14 @@ pub(super) async fn org_hosts_remove(
 /// Park or un-park a hostname without losing the record.
 pub(super) async fn org_hosts_toggle(
     State(state): State<ConsoleState>,
-    crate::http::Path(slug): crate::http::Path<String>,
+    Path(slug): Path<String>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Form(form): crate::http::Form<HostActionForm>,
+    Form(form): Form<HostActionForm>,
 ) -> Response<Body> {
     let enable = form.enabled.is_some();
     match org_host::set_host_enabled(&state.registry, &slug, &form.hostname, enable).await {
         Ok(()) => {
-            let verb = if enable {
-                "host_enable"
-            } else {
-                "host_disable"
-            };
+            let verb = org_host::enabled_verb(enable);
             audit(&state, &slug, &op, verb, &form.hostname).await;
             let word = if enable { "enabled" } else { "disabled" };
             back(&slug, None, Some(&format!("{word} `{}`", form.hostname)))
@@ -156,14 +157,6 @@ pub(super) async fn org_hosts_toggle(
 }
 
 // ------------------------------------------------------------- helpers
-
-async fn org_exists(state: &ConsoleState, slug: &str) -> bool {
-    crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.to_owned()))
-        .fetch(&state.registry)
-        .await
-        .is_ok_and(|rows: Vec<crate::core::tenant::Org>| !rows.is_empty())
-}
 
 /// Post/Redirect/Get back to the page, carrying the outcome.
 ///
@@ -223,11 +216,7 @@ fn explain(e: &HostError, slug: &str) -> String {
 }
 
 async fn audit(state: &ConsoleState, slug: &str, op: &auth::Operator, verb: &str, host: &str) {
-    let mut extra = serde_json::Map::new();
-    extra.insert(
-        "hostname".into(),
-        serde_json::Value::String(host.to_owned()),
-    );
+    let extra = registry_audit::entry("hostname", host);
     super::emit_op_audit(&state.registry, slug, op, verb, extra).await;
 }
 

@@ -63,6 +63,7 @@
 //! only the tenants' databases: `run-workers` refuses to start when the cache
 //! of [`super::configure_shared`] is in the registry's database.
 
+use crate::{hex, sql};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -73,7 +74,8 @@ use async_trait::async_trait;
 use super::{Cache, CacheError};
 use crate::core::SqlValue;
 use crate::sql::{
-    DialectKind, ExecError, MaybeMyFromRow, MaybePgFromRow, MaybeSqliteFromRow, Pool,
+    BootIndex, Dialect, DialectKind, ExecError, MaybeMyFromRow, MaybePgFromRow, MaybeSqliteFromRow,
+    Pool,
 };
 
 /// Longest key stored as-is: MySQL's `VARBINARY(255)` column.
@@ -102,7 +104,7 @@ impl StoredKey {
         if key.len() <= MAX_RAW_KEY_BYTES && !ends_like_hash(key) {
             return Self(key.to_owned());
         }
-        let digest = crate::hex::hex_encode(&Sha256::digest(key.as_bytes()));
+        let digest = hex::hex_encode(&Sha256::digest(key.as_bytes()));
         Self(format!("{}#{digest}", head(key)))
     }
 
@@ -134,7 +136,7 @@ fn head(s: &str) -> &str {
 pub(crate) const DEFAULT_TABLE: &str = crate::core::framework_table("rustango_cache");
 
 /// The `expires` index of [`DEFAULT_TABLE`].
-const DEFAULT_INDEXES: &[crate::sql::BootIndex] = &[crate::sql::BootIndex {
+const DEFAULT_INDEXES: &[BootIndex] = &[BootIndex {
     name: "rustango_cache_expires_idx",
     columns: &["expires"],
     unique: false,
@@ -142,7 +144,7 @@ const DEFAULT_INDEXES: &[crate::sql::BootIndex] = &[crate::sql::BootIndex {
 }];
 
 /// `CREATE TABLE` for the quoted name `table`.
-fn table_ddl(dialect: &dyn crate::sql::Dialect, table: &str) -> String {
+fn table_ddl(dialect: &dyn Dialect, table: &str) -> String {
     let (key, value, expires) = match dialect.kind() {
         DialectKind::Postgres => ("TEXT", "TEXT", "BIGINT"),
         DialectKind::Mysql => ("VARBINARY(255)", "LONGTEXT", "BIGINT"),
@@ -157,7 +159,7 @@ fn table_ddl(dialect: &dyn crate::sql::Dialect, table: &str) -> String {
     )
 }
 
-fn default_table_ddl(d: &dyn crate::sql::Dialect) -> String {
+fn default_table_ddl(d: &dyn Dialect) -> String {
     table_ddl(d, &d.quote_ident(DEFAULT_TABLE))
 }
 
@@ -168,8 +170,8 @@ inventory::submit! {
         table: DEFAULT_TABLE,
         holder: crate::migrate::ensure::BootstrapHolder::Tenant,
         ensure: |pool| Box::pin(async move {
-            crate::sql::run_ddl_idempotent(&default_table_ddl(pool.dialect()), pool).await?;
-            crate::sql::ensure_indexes(pool, DEFAULT_TABLE, DEFAULT_INDEXES).await
+            sql::run_ddl_idempotent(&default_table_ddl(pool.dialect()), pool).await?;
+            sql::ensure_indexes(pool, DEFAULT_TABLE, DEFAULT_INDEXES).await
         }),
         ddl: |d| {
             let indexes = DEFAULT_INDEXES.iter().map(|ix| ix.ddl(d, DEFAULT_TABLE));
@@ -187,6 +189,16 @@ pub struct DatabaseCache {
     /// Writes between two purge batches; `0` never purges on write.
     purge_every: u32,
     sweep: Arc<super::Sweep>,
+}
+
+/// SQL for a row past its `expires` at the bound time `now`; at it, still live.
+fn dead(expires: &str, now: &str) -> String {
+    format!("{expires} <> 0 AND {expires} < {now}")
+}
+
+/// SQL for the opposite of [`dead`].
+fn live(now: &str) -> String {
+    format!("(expires = 0 OR expires >= {now})")
 }
 
 impl DatabaseCache {
@@ -228,16 +240,13 @@ impl DatabaseCache {
 
     /// Run a write; `Ok(None)` when queued by [`crate::sql::outside_atomic`].
     async fn write(&self, sql: String, binds: Vec<SqlValue>) -> Result<Option<u64>, ExecError> {
-        if !crate::sql::in_block(&self.pool) {
-            return crate::sql::raw_execute_pool(&sql, binds, &self.pool)
+        if !sql::in_block(&self.pool) {
+            return sql::raw_execute_pool(&sql, binds, &self.pool)
                 .await
                 .map(Some);
         }
         let pool = self.pool.clone();
-        crate::sql::outside_atomic(
-            async move { crate::sql::raw_execute_pool(&sql, binds, &pool).await },
-        )
-        .await
+        sql::outside_atomic(async move { sql::raw_execute_pool(&sql, binds, &pool).await }).await
     }
 
     /// Run a read; in a block, in a savepoint so a failure cannot abort it.
@@ -245,13 +254,13 @@ impl DatabaseCache {
     where
         T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
     {
-        let read = crate::sql::raw_query_pool(sql, binds, &self.pool);
-        crate::sql::caught(&self.pool, read).await
+        let read = sql::raw_query_pool(sql, binds, &self.pool);
+        sql::caught(&self.pool, read).await
     }
 
     /// Refuse `op`, which needs its result at once, inside a block on the pool.
     fn refuse_in_block(&self, op: &'static str) -> Result<(), CacheError> {
-        crate::sql::refuse_in_block(
+        sql::refuse_in_block(
             &self.pool,
             op,
             "the cache's writes must outlive the block; give the cache its own pool",
@@ -268,7 +277,7 @@ impl DatabaseCache {
     pub async fn ensure_table(&self) -> Result<(), CacheError> {
         self.refuse_in_block("DatabaseCache::ensure_table")?;
         let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let table = sql::quote_qualified(dialect, &self.table);
         let sql = table_ddl(dialect, &table);
         // PG's `IF NOT EXISTS` is not atomic: a racing boot loses on a catalog row.
         crate::migrate::ensure::run_statements(&self.pool, std::slice::from_ref(&sql))
@@ -284,14 +293,14 @@ impl DatabaseCache {
         // SQLite puts the schema on the index name and takes a bare table.
         let mut on = table;
         if let (DialectKind::Sqlite, (Some(schema), bare)) =
-            (dialect.kind(), crate::sql::split_qualified(&self.table))
+            (dialect.kind(), sql::split_qualified(&self.table))
         {
             index = format!("{}.{index}", dialect.quote_ident(schema));
             on = dialect.quote_ident(bare);
         }
         // Best effort: a non-owner PG role or a MySQL role without INDEX still gets a cache.
         let ddl = format!("CREATE INDEX {guard}{index} ON {on} (expires)");
-        if let Err(e) = crate::sql::run_ddl_idempotent(&ddl, &self.pool).await {
+        if let Err(e) = sql::run_ddl_idempotent(&ddl, &self.pool).await {
             static WARNED: AtomicBool = AtomicBool::new(false);
             if !WARNED.swap(true, Ordering::Relaxed) {
                 tracing::warn!(
@@ -310,9 +319,9 @@ impl DatabaseCache {
     #[doc(hidden)]
     #[must_use]
     pub fn expires_index(&self) -> String {
-        const MAX_IDENT: usize = 63;
+        use crate::core::MAX_IDENT;
         // An index lives in its table's schema: name it from the bare table.
-        let table = crate::sql::split_qualified(&self.table).1;
+        let table = sql::split_qualified(&self.table).1;
         let plain = format!("{table}_expires_idx");
         if plain.len() <= MAX_IDENT {
             return plain;
@@ -322,7 +331,7 @@ impl DatabaseCache {
         while !table.is_char_boundary(head) {
             head -= 1;
         }
-        let digest = crate::hex::hex_encode(&Sha256::digest(table.as_bytes()));
+        let digest = hex::hex_encode(&Sha256::digest(table.as_bytes()));
         format!("{}_{}_exp", &table[..head], &digest[..8])
     }
 
@@ -333,9 +342,9 @@ impl DatabaseCache {
     /// [`CacheError::Connection`] when the statement fails.
     pub async fn drop_table(&self) -> Result<(), CacheError> {
         self.refuse_in_block("DatabaseCache::drop_table")?;
-        let table = crate::sql::quote_qualified(self.pool.dialect(), &self.table);
+        let table = sql::quote_qualified(self.pool.dialect(), &self.table);
         let sql = format!("DROP TABLE IF EXISTS {table}");
-        crate::sql::raw_execute_pool(&sql, vec![], &self.pool)
+        sql::raw_execute_pool(&sql, vec![], &self.pool)
             .await
             .map_err(|e| CacheError::Connection(format!("drop_table: {e}")))?;
         Ok(())
@@ -366,14 +375,13 @@ impl DatabaseCache {
     /// One DELETE of at most [`PURGE_BATCH`] rows expired before `now`.
     async fn purge_batch(&self, now: i64) -> Result<u64, CacheError> {
         let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let table = sql::quote_qualified(dialect, &self.table);
         let p1 = dialect.placeholder(1);
         // Keep no-TTL rows. Use the same clock as `get`/`set` so both
         // agree on what "expired" means.
-        let expired = format!("expires <> 0 AND expires < {p1}");
+        let expired = dead("expires", &p1);
         let batch = usize::try_from(PURGE_BATCH).unwrap_or(usize::MAX);
-        let sql =
-            crate::sql::delete_batch_sql(dialect, &table, "cache_key", &expired, "expires", batch);
+        let sql = sql::delete_batch_sql(dialect, &table, "cache_key", &expired, "expires", batch);
         self.write(sql, vec![SqlValue::I64(now)])
             .await
             .map(Option::unwrap_or_default)
@@ -396,10 +404,11 @@ impl DatabaseCache {
     /// read is not lost.
     async fn delete_if_expired(&self, key: &str) -> Result<u64, CacheError> {
         let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let table = sql::quote_qualified(dialect, &self.table);
         let (p1, p2) = (dialect.placeholder(1), dialect.placeholder(2));
         let sql = format!(
-            "DELETE FROM {table} WHERE cache_key = {p1} AND expires <> 0 AND expires < {p2}"
+            "DELETE FROM {table} WHERE cache_key = {p1} AND {}",
+            dead("expires", &p2)
         );
         let binds = vec![
             StoredKey::new(key).into_value(),
@@ -455,7 +464,7 @@ impl DatabaseCache {
             return Ok(None);
         }
         let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let table = sql::quote_qualified(dialect, &self.table);
         let (p1, p2, p3, p4, p5, p6, p7) = (
             dialect.placeholder(1),
             dialect.placeholder(2),
@@ -474,7 +483,7 @@ impl DatabaseCache {
             SqlValue::I64(now),
             SqlValue::I64(now),
         ];
-        let err = |e: crate::sql::ExecError| {
+        let err = |e: ExecError| {
             if is_out_of_range(&e) {
                 return super::incr_overflow();
             }
@@ -489,7 +498,8 @@ impl DatabaseCache {
             }
         };
         let (new_value, new_expires) = (excluded("value"), excluded("expires"));
-        let expired = |p: &str| format!("{table}.expires <> 0 AND {table}.expires < {p}");
+        let expires_col = format!("{table}.expires");
+        let expired = |p: &str| dead(&expires_col, p);
         // A strict-mode MySQL CAST of a non-integer is an error, not 0, so
         // only text inside the i64 range is cast; CASE fixes the order.
         // Only the exact `i64` text counts, as `counter_value` and SQLite's
@@ -534,8 +544,8 @@ impl DatabaseCache {
             // No RETURNING: read back in the same transaction, which still
             // holds the row lock the upsert took.
             // The cache's own transaction: it never rolls back with a caller.
-            let mut tx = crate::sql::own_transaction(&self.pool).await.map_err(err)?;
-            let done = crate::sql::raw_execute_tx(
+            let mut tx = sql::own_transaction(&self.pool).await.map_err(err)?;
+            let done = sql::raw_execute_tx(
                 &format!("{insert} ON DUPLICATE KEY UPDATE {set}"),
                 binds,
                 &mut tx,
@@ -546,7 +556,7 @@ impl DatabaseCache {
                 Err(e) if max.is_some() && is_out_of_range(&e) => return Ok(None),
                 done => done.map_err(err)?,
             };
-            let rows: Vec<(String,)> = crate::sql::raw_query_tx(
+            let rows: Vec<(String,)> = sql::raw_query_tx(
                 &format!("SELECT value FROM {table} WHERE cache_key = {p1}"),
                 vec![StoredKey::new(key).into_value()],
                 &mut tx,
@@ -584,7 +594,7 @@ impl DatabaseCache {
             } else {
                 String::new()
             };
-            let rows: Vec<(String,)> = crate::sql::raw_query_pool(
+            let rows: Vec<(String,)> = sql::raw_query_pool(
                 &format!(
                     "{insert} ON CONFLICT (cache_key) DO UPDATE SET {set}{guard} RETURNING value"
                 ),
@@ -617,7 +627,7 @@ impl Cache for DatabaseCache {
 
     async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
         let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let table = sql::quote_qualified(dialect, &self.table);
         let p1 = dialect.placeholder(1);
         let sql = format!("SELECT value, expires FROM {table} WHERE cache_key = {p1} LIMIT 1");
         let rows: Vec<(String, i64)> = self
@@ -638,7 +648,7 @@ impl Cache for DatabaseCache {
     /// since MySQL's `VARBINARY` key does not decode as text.
     async fn get_many(&self, keys: &[&str]) -> Result<HashMap<String, String>, CacheError> {
         let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let table = sql::quote_qualified(dialect, &self.table);
         let mut out = HashMap::with_capacity(keys.len());
         for chunk in keys.chunks(GET_MANY_CHUNK) {
             let n = chunk.len();
@@ -677,7 +687,7 @@ impl Cache for DatabaseCache {
     async fn set(&self, key: &str, value: &str, ttl: Option<Duration>) -> Result<(), CacheError> {
         super::check_text(value)?;
         let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let table = sql::quote_qualified(dialect, &self.table);
         let p1 = dialect.placeholder(1);
         let p2 = dialect.placeholder(2);
         let p3 = dialect.placeholder(3);
@@ -725,7 +735,7 @@ impl Cache for DatabaseCache {
         super::check_text(value)?;
         self.refuse_in_block("DatabaseCache::add")?;
         let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let table = sql::quote_qualified(dialect, &self.table);
         let p1 = dialect.placeholder(1);
         let p2 = dialect.placeholder(2);
         let p3 = dialect.placeholder(3);
@@ -742,7 +752,7 @@ impl Cache for DatabaseCache {
             // this needs two statements. Still race-free: the INSERT
             // covers the absent case, and the UPDATE's own predicate
             // is the compare-and-swap for the expired one.
-            let inserted = crate::sql::raw_execute_pool(
+            let inserted = sql::raw_execute_pool(
                 &format!(
                     "INSERT IGNORE INTO {table} (cache_key, value, expires) \
                      VALUES ({p1}, {p2}, {p3})"
@@ -760,10 +770,11 @@ impl Cache for DatabaseCache {
                 self.after_write().await;
                 return Ok(true);
             }
-            let took = crate::sql::raw_execute_pool(
+            let took = sql::raw_execute_pool(
                 &format!(
                     "UPDATE {table} SET value = {p1}, expires = {p2} \
-                     WHERE cache_key = {p3} AND expires <> 0 AND expires <= {p4}"
+                     WHERE cache_key = {p3} AND {}",
+                    dead("expires", &p4)
                 ),
                 vec![
                     SqlValue::String(value.to_owned()),
@@ -775,6 +786,9 @@ impl Cache for DatabaseCache {
             )
             .await
             .map_err(|e| CacheError::Connection(format!("add: {e}")))?;
+            if took == 1 {
+                self.after_write().await;
+            }
             return Ok(took == 1);
         }
 
@@ -782,13 +796,14 @@ impl Cache for DatabaseCache {
         // WHERE`, so one statement does it: insert, or overwrite only
         // an expired row. A failed predicate writes nothing and
         // reports 0 rows.
-        let took = crate::sql::raw_execute_pool(
+        let took = sql::raw_execute_pool(
             &format!(
                 "INSERT INTO {table} (cache_key, value, expires) \
                  VALUES ({p1}, {p2}, {p3}) \
                  ON CONFLICT (cache_key) DO UPDATE \
                  SET value = EXCLUDED.value, expires = EXCLUDED.expires \
-                 WHERE {table}.expires <> 0 AND {table}.expires <= {p4}"
+                 WHERE {}",
+                dead(&format!("{table}.expires"), &p4)
             ),
             // Textual placeholder order; see the note above.
             vec![
@@ -824,9 +839,6 @@ impl Cache for DatabaseCache {
     }
 
     /// One `UPDATE` of a live row, so a racing `delete` stays deleted.
-    /// Inside a block on the cache's pool: whether the row is live now, and
-    /// the `UPDATE` queued.
-    /// One `UPDATE` of a live row, so a racing `delete` stays deleted.
     async fn replace(
         &self,
         key: &str,
@@ -836,11 +848,12 @@ impl Cache for DatabaseCache {
         super::check_text(value)?;
         self.refuse_in_block("DatabaseCache::replace")?;
         let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let table = sql::quote_qualified(dialect, &self.table);
         let [p1, p2, p3, p4] = [1, 2, 3, 4].map(|i| dialect.placeholder(i));
         let sql = format!(
             "UPDATE {table} SET value = {p1}, expires = {p2} \
-             WHERE cache_key = {p3} AND (expires = 0 OR expires >= {p4})"
+             WHERE cache_key = {p3} AND {}",
+            live(&p4)
         );
         // Binds in text order: MySQL and SQLite are positional.
         let binds = vec![
@@ -849,17 +862,19 @@ impl Cache for DatabaseCache {
             StoredKey::new(key).into_value(),
             SqlValue::I64(Self::now_unix_ms()),
         ];
-        let n = crate::sql::raw_execute_pool(&sql, binds, &self.pool)
+        let n = sql::raw_execute_pool(&sql, binds, &self.pool)
             .await
             .map_err(|e| CacheError::Connection(format!("replace: {e}")))?;
         self.after_write().await;
         Ok(n == 1)
     }
 
+    /// One `UPDATE` of a live row. Inside a block on the cache's pool: whether
+    /// the row is live now, and the `UPDATE` queued.
     async fn touch(&self, key: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
-        let live = crate::sql::in_block(&self.pool) && self.get(key).await?.is_some();
+        let live_now = sql::in_block(&self.pool) && self.get(key).await?.is_some();
         let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let table = sql::quote_qualified(dialect, &self.table);
         let (p1, p2, p3) = (
             dialect.placeholder(1),
             dialect.placeholder(2),
@@ -867,7 +882,8 @@ impl Cache for DatabaseCache {
         );
         let sql = format!(
             "UPDATE {table} SET expires = {p1} \
-             WHERE cache_key = {p2} AND (expires = 0 OR expires >= {p3})"
+             WHERE cache_key = {p2} AND {}",
+            live(&p3)
         );
         // Binds in text order: MySQL and SQLite are positional.
         let binds = vec![
@@ -879,7 +895,7 @@ impl Cache for DatabaseCache {
             .write(sql, binds)
             .await
             .map_err(|e| CacheError::Connection(format!("touch: {e}")))?;
-        Ok(n.map_or(live, |n| n == 1))
+        Ok(n.map_or(live_now, |n| n == 1))
     }
 
     /// One `DELETE` that checks the value too, so it never removes a newer one.
@@ -887,19 +903,20 @@ impl Cache for DatabaseCache {
         super::check_text(expected)?;
         self.refuse_in_block("DatabaseCache::delete_if")?;
         let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let table = sql::quote_qualified(dialect, &self.table);
         let [p1, p2, p3] = [1, 2, 3].map(|i| dialect.placeholder(i));
         let same = dialect.exact_text_eq("value", &p2);
         let sql = format!(
             "DELETE FROM {table} WHERE cache_key = {p1} AND {same} \
-             AND (expires = 0 OR expires >= {p3})"
+             AND {}",
+            live(&p3)
         );
         let binds = vec![
             StoredKey::new(key).into_value(),
             SqlValue::String(expected.to_owned()),
             SqlValue::I64(Self::now_unix_ms()),
         ];
-        let n = crate::sql::raw_execute_pool(&sql, binds, &self.pool)
+        let n = sql::raw_execute_pool(&sql, binds, &self.pool)
             .await
             .map_err(|e| CacheError::Connection(format!("delete_if: {e}")))?;
         Ok(n == 1)
@@ -915,12 +932,13 @@ impl Cache for DatabaseCache {
         super::check_text(expected)?;
         self.refuse_in_block("DatabaseCache::touch_if")?;
         let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let table = sql::quote_qualified(dialect, &self.table);
         let [p1, p2, p3, p4] = [1, 2, 3, 4].map(|i| dialect.placeholder(i));
         let same = dialect.exact_text_eq("value", &p3);
         let sql = format!(
             "UPDATE {table} SET expires = {p1} WHERE cache_key = {p2} AND {same} \
-             AND (expires = 0 OR expires >= {p4})"
+             AND {}",
+            live(&p4)
         );
         // Binds in text order: MySQL and SQLite are positional.
         let binds = vec![
@@ -929,7 +947,7 @@ impl Cache for DatabaseCache {
             SqlValue::String(expected.to_owned()),
             SqlValue::I64(Self::now_unix_ms()),
         ];
-        let n = crate::sql::raw_execute_pool(&sql, binds, &self.pool)
+        let n = sql::raw_execute_pool(&sql, binds, &self.pool)
             .await
             .map_err(|e| CacheError::Connection(format!("touch_if: {e}")))?;
         Ok(n == 1)
@@ -937,7 +955,7 @@ impl Cache for DatabaseCache {
 
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
         let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let table = sql::quote_qualified(dialect, &self.table);
         let p1 = dialect.placeholder(1);
         let sql = format!("DELETE FROM {table} WHERE cache_key = {p1}");
         self.write(sql, vec![StoredKey::new(key).into_value()])
@@ -952,7 +970,7 @@ impl Cache for DatabaseCache {
 
     async fn clear(&self) -> Result<(), CacheError> {
         let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let table = sql::quote_qualified(dialect, &self.table);
         let sql = format!("DELETE FROM {table}");
         self.write(sql, vec![])
             .await
@@ -975,7 +993,7 @@ impl Cache for DatabaseCache {
     /// `instr(..) = 1` instead; the prefix stays exact on every backend.
     async fn delete_prefix(&self, prefix: &str) -> Result<(), CacheError> {
         let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let table = sql::quote_qualified(dialect, &self.table);
         let p = dialect.placeholder(1);
         // Use the crate-wide escaper so the escape character cannot
         // drift between the cache and the ORM's LIKE lookups.
@@ -1003,10 +1021,10 @@ impl Cache for DatabaseCache {
 }
 
 /// SQLSTATE 22003: PG and MySQL refuse a BIGINT sum past the i64 range.
-fn is_out_of_range(e: &crate::sql::ExecError) -> bool {
+fn is_out_of_range(e: &ExecError) -> bool {
     matches!(
         e,
-        crate::sql::ExecError::Driver(sqlx::Error::Database(db))
+        ExecError::Driver(sqlx::Error::Database(db))
             if db.code().as_deref() == Some("22003")
     )
 }
@@ -1033,7 +1051,7 @@ mod tests {
         assert_eq!(cache.expires_index(), DEFAULT_INDEXES[0].name);
         assert!(cache.add("k", "v", None).await.unwrap());
         cache.ensure_table().await.unwrap();
-        let names = crate::sql::index_names(&pool, DEFAULT_TABLE).await.unwrap();
+        let names = sql::index_names(&pool, DEFAULT_TABLE).await.unwrap();
         assert!(names.contains(DEFAULT_INDEXES[0].name), "{names:?}");
     }
 
@@ -1096,5 +1114,25 @@ mod tests {
             ts >= before + 60_000 && ts <= after + 60_000,
             "expected expires in [{before}+60_000, {after}+60_000], got {ts}"
         );
+    }
+
+    /// At its expiry a key is still live, for `add` as for every other method.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn add_does_not_take_a_key_at_its_expiry() {
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let cache = DatabaseCache::new(pool, "c");
+        cache.ensure_table().await.unwrap();
+        let mut same_ms = 0;
+        for i in 0..500 {
+            let (key, start) = (format!("k{i}"), DatabaseCache::now_unix_ms());
+            assert!(cache.add(&key, "a", Some(Duration::ZERO)).await.unwrap());
+            let taken = cache.add(&key, "b", None).await.unwrap();
+            if DatabaseCache::now_unix_ms() == start {
+                same_ms += 1;
+                assert!(!taken, "taken while `touch_if` still sees it live");
+            }
+        }
+        assert!(same_ms > 0, "no pair ran within one millisecond");
     }
 }

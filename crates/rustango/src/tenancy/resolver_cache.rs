@@ -86,6 +86,8 @@ pub(super) struct HostTtlCache<V> {
     cap: usize,
     /// Logical clock for LRU: bumped on every read hit.
     tick: AtomicU64,
+    /// Bumped by [`Self::clear`], so an answer read before it is not stored.
+    epoch: AtomicU64,
     /// Per-host lock held while one caller queries.
     flights: Mutex<Option<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
@@ -101,8 +103,18 @@ struct Entry<V> {
 pub(super) struct Flight<'a, V> {
     cache: &'a HostTtlCache<V>,
     host: String,
+    /// The cache's epoch when the query began.
+    epoch: u64,
     lock: Arc<tokio::sync::Mutex<()>>,
     _guard: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl<V: Clone> Flight<'_, V> {
+    /// Cache the query's answer (`None`: a miss), unless the cache was
+    /// cleared since it began: the row may be from before that write.
+    pub(super) fn put(&self, value: Option<V>) {
+        self.cache.store(&self.host, value, self.epoch);
+    }
 }
 
 impl<V> Drop for Flight<'_, V> {
@@ -131,6 +143,7 @@ impl<V: Clone> HostTtlCache<V> {
             ttl,
             cap,
             tick: AtomicU64::new(0),
+            epoch: AtomicU64::new(0),
             flights: Mutex::new(None),
         }
     }
@@ -161,15 +174,15 @@ impl<V: Clone> HostTtlCache<V> {
         Some(e.value.clone())
     }
 
-    pub(super) fn put(&self, host: &str, value: Option<V>) {
+    fn store(&self, host: &str, value: Option<V>, epoch: u64) {
         match value {
             Some(v) => {
                 remove(&self.misses, host);
-                self.insert(&self.hits, self.cap, host, v);
+                self.insert(&self.hits, self.cap, host, v, epoch);
             }
             None => {
                 remove(&self.hits, host);
-                self.insert(&self.misses, (self.cap / 4).max(1), host, ());
+                self.insert(&self.misses, (self.cap / 4).max(1), host, (), epoch);
             }
         }
     }
@@ -180,10 +193,15 @@ impl<V: Clone> HostTtlCache<V> {
         cap: usize,
         host: &str,
         value: T,
+        epoch: u64,
     ) {
         let Ok(mut guard) = map.write() else {
             return;
         };
+        // Under the lock: a clear bumps the epoch before it takes this lock.
+        if self.epoch.load(Ordering::SeqCst) != epoch {
+            return;
+        }
         let map = guard.get_or_insert_with(HashMap::default);
         if map.len() >= cap && !map.contains_key(host) {
             map.retain(|_, e| e.at.elapsed() < self.ttl);
@@ -222,12 +240,14 @@ impl<V: Clone> HostTtlCache<V> {
         Flight {
             cache: self,
             host: host.to_owned(),
+            epoch: self.epoch.load(Ordering::SeqCst),
             lock,
             _guard: guard,
         }
     }
 
     pub(super) fn clear(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         clear(&self.hits);
         clear(&self.misses);
     }
@@ -483,6 +503,29 @@ mod tests {
 
     const TTL: Duration = Duration::from_secs(60);
 
+    impl<V: Clone> HostTtlCache<V> {
+        fn put(&self, host: &str, value: Option<V>) {
+            self.store(host, value, self.epoch.load(Ordering::SeqCst));
+        }
+    }
+
+    /// A lookup that read its row before a clear must not put it back: a
+    /// suspended tenant would be served for a whole TTL.
+    #[tokio::test]
+    async fn an_answer_from_before_a_clear_is_not_cached() {
+        let cache = HostTtlCache::<u32>::new(TTL, 8);
+        for answer in [Some(1), None] {
+            let flight = cache.single_flight("acme.example").await;
+            cache.clear();
+            flight.put(answer);
+            drop(flight);
+            assert!(matches!(cache.get("acme.example"), Cached::Absent));
+        }
+        // The next lookup is cached again.
+        cache.single_flight("acme.example").await.put(Some(2));
+        assert!(matches!(cache.get("acme.example"), Cached::Hit(2)));
+    }
+
     /// Junk hosts fill only the miss side; a resolved tenant stays cached.
     #[test]
     fn misses_never_evict_a_resolved_host() {
@@ -518,11 +561,11 @@ mod tests {
             .map(|_| {
                 let (cache, queries) = (cache.clone(), queries.clone());
                 tokio::spawn(async move {
-                    let _flight = cache.single_flight("acme.example").await;
+                    let flight = cache.single_flight("acme.example").await;
                     if matches!(cache.get("acme.example"), Cached::Absent) {
                         queries.fetch_add(1, Ordering::SeqCst);
                         tokio::time::sleep(Duration::from_millis(20)).await;
-                        cache.put("acme.example", Some(1));
+                        flight.put(Some(1));
                     }
                 })
             })

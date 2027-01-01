@@ -15,9 +15,13 @@
 //! PG runs schema mode (skips without `DATABASE_URL`), SQLite and MySQL
 //! database mode (MySQL skips without `MYSQL_TEST_URL`).
 
+use rustango::server::Builder;
+use rustango::testkit;
+use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use tokio::sync::Mutex;
 
 use axum::body::{to_bytes, Body};
 use axum::extract::OriginalUri;
@@ -32,7 +36,7 @@ use rustango::core::tenant::{Org, RequestTenant, TenantPathPrefix, TenantSlug};
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::rate_limit::KeyBy;
 use rustango::middleware::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt as _};
-use rustango::sql::sqlx;
+use rustango::sql::{sqlx, SqlitePool};
 use rustango::tenancy::extractors::TenantScope;
 use rustango::tenancy::TenantDb;
 use rustango::tenancy::TenantPools;
@@ -43,9 +47,9 @@ use tower::ServiceExt as _;
 mod scratch_db;
 
 /// The org cache is process-global.
-fn lock() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    M.get_or_init(|| tokio::sync::Mutex::new(()))
+fn lock() -> &'static Mutex<()> {
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(()))
 }
 
 #[derive(serde::Deserialize)]
@@ -419,7 +423,7 @@ async fn scenario(app: &Router, a: &str, b: &str) {
 
 /// With the registry down a new host's tenant is `Unknown`: a keyed POST
 /// gets 503 and its page is never cached. Run last: it closes the registry.
-async fn failed_resolution(app: &Router, registry: impl std::future::Future<Output = ()>) {
+async fn failed_resolution(app: &Router, registry: impl Future<Output = ()>) {
     registry.await;
     let (status, body) = send(app, Routing::OwnHost.keyed("zzz", "/probe?op=run")).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
@@ -444,7 +448,7 @@ fn org(slug: &str, storage: &str, backend: &str, url: Option<String>) -> Org {
 const SHARED_APEX: &str = "path-prefix tenants share the apex origin";
 
 /// `boot`'s output and the warnings it logged.
-async fn boot_log<T>(boot: impl std::future::Future<Output = T>) -> (T, String) {
+async fn boot_log<T>(boot: impl Future<Output = T>) -> (T, String) {
     use tracing::instrument::WithSubscriber as _;
     let buf = rustango::testkit::CaptureWriter::default();
     let sink = buf.clone();
@@ -474,17 +478,17 @@ async fn migrate_registry<DB: TenantDb>(pools: &TenantPools<DB>, url: &str) {
 #[tokio::test]
 async fn sqlite_database_mode_scopes_by_the_request_tenant() {
     let _g = lock().lock().await;
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = rustango::sql::SqlitePool::connect(&url).await.unwrap();
+    let pool = SqlitePool::connect(&url).await.unwrap();
     let pools = TenantPools::<sqlx::Sqlite>::new(pool.clone());
     migrate_registry(&pools, &url).await;
     let root: BoxedCache = Arc::new(InMemoryCache::new());
-    let boot = |pool: rustango::sql::SqlitePool, url: String| {
+    let boot = |pool: SqlitePool, url: String| {
         let root = root.clone();
         boot_log(async move {
-            rustango::server::Builder::from_pool(pool, url, "localhost")
+            Builder::from_pool(pool, url, "localhost")
                 .api(api(root.clone()))
                 .unresolved_tenant(unresolved(&root))
                 .into_router()
@@ -519,7 +523,7 @@ async fn pg_schema_mode_scopes_by_the_request_tenant() {
         return;
     };
     let _g = lock().lock().await;
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(&admin, "tenant_sessions_flags").await;
     let pool = rustango::sql::PgPool::connect(db.url()).await.unwrap();
     let pools = TenantPools::<sqlx::Postgres>::new(pool.clone());
@@ -533,7 +537,7 @@ async fn pg_schema_mode_scopes_by_the_request_tenant() {
         o.insert(&pools.registry_pool()).await.unwrap();
     }
     let root: BoxedCache = Arc::new(InMemoryCache::new());
-    let app = rustango::server::Builder::from_pool(pool.clone(), db.url(), "localhost")
+    let app = Builder::from_pool(pool.clone(), db.url(), "localhost")
         .api(api(root.clone()))
         .unresolved_tenant(unresolved(&root))
         .into_router()
@@ -553,7 +557,7 @@ async fn mysql_database_mode_scopes_by_the_request_tenant() {
         return;
     };
     let _g = lock().lock().await;
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(&admin, "rustango_req_tenant").await;
     let pool = rustango::sql::MySqlPool::connect(db.url()).await.unwrap();
     let pools = TenantPools::<sqlx::MySql>::new(pool.clone());
@@ -564,7 +568,7 @@ async fn mysql_database_mode_scopes_by_the_request_tenant() {
         o.insert(&pools.registry_pool()).await.unwrap();
     }
     let root: BoxedCache = Arc::new(InMemoryCache::new());
-    let app = rustango::server::Builder::from_pool(pool.clone(), db.url(), "localhost")
+    let app = Builder::from_pool(pool.clone(), db.url(), "localhost")
         .api(api(root.clone()))
         .unresolved_tenant(unresolved(&root))
         .into_router()

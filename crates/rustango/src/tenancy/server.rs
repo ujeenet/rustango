@@ -29,8 +29,14 @@
 //! `operator_console::OperatorConsole` + `admin::TenantAdminBuilder` directly
 //! (see [`crate::server::Builder`] for how the framework wires them).
 
+use super::{provision, TenancyError};
+use crate::env;
+use crate::http::urls;
+use std::sync::{PoisonError, RwLock};
 /// Defaults for `manage run-server`. All fields are env-overridable;
 /// the struct is exposed so programmatic callers can tweak them.
+#[cfg(test)]
+use tokio::sync::Mutex;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ServerConfig {
@@ -46,7 +52,7 @@ with_setters!(ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            bind: crate::env::default_bind(&crate::env::tier_from_env()).into(),
+            bind: env::default_bind(&env::tier_from_env()).into(),
             apex_domain: "localhost".into(),
         }
     }
@@ -58,7 +64,7 @@ impl ServerConfig {
     #[must_use]
     pub fn from_env() -> Self {
         let mut cfg = Self::default();
-        if let Ok(v) = std::env::var("RUSTANGO_BIND") {
+        if let Some(v) = env::bind_from_env() {
             cfg.bind = v;
         }
         if let Some(v) = configured_apex_domain() {
@@ -69,11 +75,22 @@ impl ServerConfig {
 }
 
 /// `[tenancy] apex_domain`, recorded at boot by `Cli::with_settings`.
-static APEX_FROM_SETTINGS: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+static APEX_FROM_SETTINGS: RwLock<Option<String>> = RwLock::new(None);
 
-/// Serializes tests that touch [`APEX_FROM_SETTINGS`].
+/// `run-server --apex`, recorded at boot; it beats the env var and the setting.
+static APEX_FROM_FLAG: RwLock<Option<String>> = RwLock::new(None);
+
+/// Record `run-server --apex`, for every reader of [`configured_apex_domain`].
+#[cfg(any(feature = "manage", all(test, feature = "sqlite")))]
+pub(crate) fn set_apex_domain_flag(apex: String) {
+    *APEX_FROM_FLAG
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(apex);
+}
+
+/// Serializes tests that touch [`APEX_FROM_FLAG`] or [`APEX_FROM_SETTINGS`].
 #[cfg(test)]
-pub(crate) static APEX_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static APEX_TEST_LOCK: Mutex<()> = Mutex::const_new(());
 
 /// Record `[tenancy] apex_domain`. The first call wins, like the other boot
 /// globals; a later, different value is logged rather than dropped silently.
@@ -84,7 +101,7 @@ pub(crate) fn set_apex_domain_setting(apex: &str) {
     }
     let mut slot = APEX_FROM_SETTINGS
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(PoisonError::into_inner);
     match slot.as_deref() {
         None => *slot = Some(apex.to_owned()),
         Some(kept) if kept != apex => tracing::warn!(
@@ -97,44 +114,51 @@ pub(crate) fn set_apex_domain_setting(apex: &str) {
     }
 }
 
-/// Forget the recorded apex, so each test starts clean.
+/// Forget the recorded apex, flag and setting, so each test starts clean.
 #[cfg(test)]
 pub(crate) fn reset_apex_domain_setting() {
-    *APEX_FROM_SETTINGS
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    for slot in [&APEX_FROM_FLAG, &APEX_FROM_SETTINGS] {
+        *slot.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
 }
 
 /// The recorded `[tenancy] apex_domain`, ignoring the env var.
 pub(crate) fn apex_domain_setting() -> Option<String> {
     APEX_FROM_SETTINGS
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
-/// `RUSTANGO_APEX_DOMAIN`, else `[tenancy] apex_domain`; env wins, as for `bind`.
+/// `run-server --apex`, else `RUSTANGO_APEX_DOMAIN`, else `[tenancy] apex_domain`.
 pub(crate) fn configured_apex_domain() -> Option<String> {
-    pick_apex(
-        std::env::var("RUSTANGO_APEX_DOMAIN").ok(),
-        apex_domain_setting(),
-    )
+    let flag = APEX_FROM_FLAG
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    flag.or_else(|| {
+        pick_apex(
+            std::env::var("RUSTANGO_APEX_DOMAIN").ok(),
+            apex_domain_setting(),
+        )
+    })
 }
 
 fn pick_apex(env: Option<String>, setting: Option<String>) -> Option<String> {
-    env.or(setting)
+    // Blank (an unset compose variable) counts as not set.
+    env.filter(|a| !a.trim().is_empty()).or(setting)
 }
 
 /// `[tenancy] sso_central_host`, as `Cli::with_settings` recorded it.
 #[cfg(feature = "sso")]
-static SSO_CENTRAL_FROM_SETTINGS: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+static SSO_CENTRAL_FROM_SETTINGS: RwLock<Option<String>> = RwLock::new(None);
 
 /// Record `[tenancy] sso_central_host`; the first value wins.
 #[cfg(all(feature = "sso", feature = "config", feature = "manage"))]
 pub(crate) fn set_sso_central_host_setting(host: &str) {
     let mut slot = SSO_CENTRAL_FROM_SETTINGS
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(PoisonError::into_inner);
     if slot.is_none() && !host.trim().is_empty() {
         *slot = Some(host.trim().to_owned());
     }
@@ -149,7 +173,7 @@ pub(crate) fn configured_sso_central_host() -> Option<String> {
         .or_else(|| {
             SSO_CENTRAL_FROM_SETTINGS
                 .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(PoisonError::into_inner)
                 .clone()
         })
 }
@@ -176,8 +200,7 @@ impl LinkApex {
 
 /// `RUSTANGO_TENANT_PORT_ROUTING=1`: the app routes tenants by listener port itself.
 pub(crate) fn port_routing_setting() -> bool {
-    std::env::var("RUSTANGO_TENANT_PORT_ROUTING")
-        .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+    env::flag("RUSTANGO_TENANT_PORT_ROUTING")
 }
 
 /// `RUSTANGO_TENANT_SCHEME`, empty counted as unset. The one reader of it.
@@ -210,15 +233,13 @@ pub(crate) fn tenant_link(
     path: &str,
     request_host: Option<&str>,
     apex: &LinkApex,
-) -> Result<String, super::TenancyError> {
-    if !super::provision::is_routable(
+) -> Result<String, TenancyError> {
+    if !provision::is_routable(
         org.host_pattern.as_deref(),
         org.path_prefix.as_deref(),
         org.port,
     ) {
-        return Err(super::TenancyError::Validation(
-            super::provision::unroutable(&org.slug),
-        ));
+        return Err(TenancyError::Validation(provision::unroutable(&org.slug)));
     }
     let prefix = tenant_path_prefix(org.path_prefix.as_deref());
     let host = match org.host_pattern.as_deref().filter(|s| !s.is_empty()) {
@@ -240,7 +261,7 @@ pub(crate) fn tenant_link(
 pub(crate) fn tenant_path_prefix(path_prefix: Option<&str>) -> &str {
     path_prefix
         .map(|p| p.trim_end_matches('/'))
-        .filter(|p| crate::tenancy::provision::validate_path_prefix(p).is_ok())
+        .filter(|p| provision::validate_path_prefix(p).is_ok())
         .unwrap_or("")
 }
 
@@ -268,7 +289,7 @@ pub(crate) fn port_suffix_from(
     env_port
         .filter(|p| usable(p))
         .or_else(|| {
-            host.and_then(|h| crate::http::urls::split_host_port(h)?.1)
+            host.and_then(|h| urls::split_host_port(h)?.1)
                 .map(|p| p.to_string())
                 .filter(|p| usable(p))
         })
@@ -282,7 +303,7 @@ fn pick_tenant_scheme(setting: Option<String>, secure: bool, host: &str) -> Stri
     if let Some(scheme) = setting.filter(|s| !s.is_empty()) {
         return scheme;
     }
-    if secure && !crate::http::urls::is_loopback_host(host) {
+    if secure && !urls::is_loopback_host(host) {
         "https"
     } else {
         "http"
@@ -302,6 +323,11 @@ mod apex_tests {
             Some("env.test")
         );
         assert_eq!(pick_apex(None, s()).as_deref(), Some("toml.test"));
+        // An unset compose variable arrives as an empty one.
+        assert_eq!(
+            pick_apex(Some(" ".into()), s()).as_deref(),
+            Some("toml.test")
+        );
     }
 
     /// An org with no host, path prefix or port gets no link: no resolver
@@ -318,7 +344,7 @@ mod apex_tests {
         });
         assert!(matches!(
             tenant_link(&bare, "/x", None, &apex),
-            Err(crate::tenancy::TenancyError::Validation(_))
+            Err(TenancyError::Validation(_))
         ));
         let mut prefixed = bare.clone();
         prefixed.path_prefix = Some("acme".into());
@@ -361,7 +387,7 @@ mod apex_tests {
             "[::1]",
             "[::1]:8080",
         ] {
-            assert!(crate::http::urls::is_loopback_host(host), "{host}");
+            assert!(urls::is_loopback_host(host), "{host}");
         }
         for host in [
             "127.example.com",
@@ -369,7 +395,7 @@ mod apex_tests {
             "[2001:db8::1]:80",
             "10.0.0.1",
         ] {
-            assert!(!crate::http::urls::is_loopback_host(host), "{host}");
+            assert!(!urls::is_loopback_host(host), "{host}");
         }
     }
 

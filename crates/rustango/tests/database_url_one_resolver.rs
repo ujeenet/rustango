@@ -6,6 +6,7 @@
 //! they read a test database's URL, not the app's configuration. The tests
 //! of the examples are not.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Raw reads that bypass `env::database_url_from_env`: any call with only
@@ -82,7 +83,7 @@ fn crate_root() -> PathBuf {
 /// `tests` is for the examples: people copy their tests, and those read the
 /// app's own database. This crate's tests read a test database's URL.
 fn source_files(dir: &Path, tests: bool, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
@@ -177,7 +178,7 @@ fn production_code_resolves_the_database_url_in_one_place() {
         if ALLOWED.iter().any(|(f, _)| *f == rel) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Ok(text) = fs::read_to_string(path) else {
             continue;
         };
         for (idx, line) in without_test_modules(&text).lines().enumerate() {
@@ -207,7 +208,7 @@ fn every_allowed_path_still_exists() {
         assert!(root.join(rel).is_file(), "ALLOWED names missing `{rel}`");
     }
     for (rel, call, _why) in NOT_A_READ {
-        let text = std::fs::read_to_string(root.join(rel)).unwrap_or_default();
+        let text = fs::read_to_string(root.join(rel)).unwrap_or_default();
         assert!(text.contains(call), "`{rel}` has no `{call}` any more");
     }
 }

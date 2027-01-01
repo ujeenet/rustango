@@ -4,9 +4,12 @@
 //! the pieces that `make_migrations` and the runner both depend on.
 //! Live PG tests live in `migrate_runner.rs`.
 
+use rustango::core::{M2MRelation, ModelSchema};
+use rustango::migrate;
 use rustango::migrate::{
     detect_changes, invert, render_changes, Operation, SchemaChange, SchemaSnapshot, TableSnapshot,
 };
+use serde_json::{json, Value};
 
 // ---------------- helpers ----------------
 
@@ -15,7 +18,7 @@ fn empty_snapshot() -> SchemaSnapshot {
 }
 
 fn user_table() -> TableSnapshot {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "name": "diff_user",
         "model": "DiffUser",
         "fields": [
@@ -26,7 +29,7 @@ fn user_table() -> TableSnapshot {
 }
 
 fn post_table() -> TableSnapshot {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "name": "diff_post",
         "model": "DiffPost",
         "fields": [
@@ -47,7 +50,7 @@ fn post_table() -> TableSnapshot {
 fn schema_change_create_table_round_trips() {
     let c = SchemaChange::CreateTable("foo".into());
     let json = serde_json::to_value(&c).unwrap();
-    assert_eq!(json, serde_json::json!({"CreateTable": "foo"}));
+    assert_eq!(json, json!({"CreateTable": "foo"}));
     let back: SchemaChange = serde_json::from_value(json).unwrap();
     assert_eq!(c, back);
 }
@@ -56,7 +59,7 @@ fn schema_change_create_table_round_trips() {
 fn schema_change_drop_table_round_trips() {
     let c = SchemaChange::DropTable("foo".into());
     let json = serde_json::to_value(&c).unwrap();
-    assert_eq!(json, serde_json::json!({"DropTable": "foo"}));
+    assert_eq!(json, json!({"DropTable": "foo"}));
     let back: SchemaChange = serde_json::from_value(json).unwrap();
     assert_eq!(c, back);
 }
@@ -68,10 +71,7 @@ fn schema_change_add_column_round_trips() {
         column: "c".into(),
     };
     let json = serde_json::to_value(&c).unwrap();
-    assert_eq!(
-        json,
-        serde_json::json!({"AddColumn": {"table": "t", "column": "c"}})
-    );
+    assert_eq!(json, json!({"AddColumn": {"table": "t", "column": "c"}}));
     let back: SchemaChange = serde_json::from_value(json).unwrap();
     assert_eq!(c, back);
 }
@@ -83,10 +83,7 @@ fn schema_change_drop_column_round_trips() {
         column: "c".into(),
     };
     let json = serde_json::to_value(&c).unwrap();
-    assert_eq!(
-        json,
-        serde_json::json!({"DropColumn": {"table": "t", "column": "c"}})
-    );
+    assert_eq!(json, json!({"DropColumn": {"table": "t", "column": "c"}}));
     let back: SchemaChange = serde_json::from_value(json).unwrap();
     assert_eq!(c, back);
 }
@@ -141,7 +138,7 @@ fn detect_changes_complex_multi_table_diff() {
 
     let mut user_with_bio = user_table();
     user_with_bio.fields.push(
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value(json!({
             "name": "bio", "column": "bio", "ty": "string",
             "nullable": true, "primary_key": false
         }))
@@ -149,7 +146,7 @@ fn detect_changes_complex_multi_table_diff() {
     );
     user_with_bio.fields.sort_by(|a, b| a.column.cmp(&b.column));
 
-    let comment: TableSnapshot = serde_json::from_value(serde_json::json!({
+    let comment: TableSnapshot = serde_json::from_value(json!({
         "name": "diff_comment",
         "model": "DiffComment",
         "fields": [
@@ -197,13 +194,13 @@ fn detect_then_render_orders_create_before_add_before_drop_col_before_drop_table
     let mut user = user_table();
     user.fields.retain(|f| f.column != "name"); // drop name
     user.fields.push(
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value(json!({
             "name": "bio", "column": "bio", "ty": "string", "nullable": true, "primary_key": false
         }))
         .unwrap(),
     );
     user.fields.sort_by(|a, b| a.column.cmp(&b.column));
-    let comment: TableSnapshot = serde_json::from_value(serde_json::json!({
+    let comment: TableSnapshot = serde_json::from_value(json!({
         "name": "diff_comment",
         "model": "Cm",
         "fields": [
@@ -498,7 +495,7 @@ fn render_rename_column_emits_rename_column() {
 
 #[test]
 fn detect_changes_emits_alter_column_type_for_metadata_diff() {
-    let prev = SchemaSnapshot::new(vec![serde_json::from_value(serde_json::json!({
+    let prev = SchemaSnapshot::new(vec![serde_json::from_value(json!({
         "name": "u",
         "model": "U",
         "fields": [
@@ -507,7 +504,7 @@ fn detect_changes_emits_alter_column_type_for_metadata_diff() {
         ]
     }))
     .unwrap()]);
-    let current = SchemaSnapshot::new(vec![serde_json::from_value(serde_json::json!({
+    let current = SchemaSnapshot::new(vec![serde_json::from_value(json!({
             "name": "u",
             "model": "U",
             "fields": [
@@ -531,7 +528,7 @@ fn detect_changes_emits_alter_column_type_for_metadata_diff() {
 // ---------------- composite-FK diff (F.5b) ----------------
 
 fn pair_table_with_composite_fk(name: &str) -> TableSnapshot {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "name": name,
         "model": "Pair",
         "fields": [
@@ -551,7 +548,7 @@ fn pair_table_with_composite_fk(name: &str) -> TableSnapshot {
 }
 
 fn pair_table_no_composite_fk(name: &str) -> TableSnapshot {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "name": name,
         "model": "Pair",
         "fields": [
@@ -750,7 +747,7 @@ fn dropping_a_table_drops_its_indexes_first() {
 #[test]
 fn dropping_a_table_drops_its_check_constraints_first() {
     let mut prev = snap_with_index("uq", &["a", "b"], true);
-    prev.checks = vec![serde_json::from_value(serde_json::json!({
+    prev.checks = vec![serde_json::from_value(json!({
         "name": "ck_age", "table": "diff_user", "expr": "age > 0"
     }))
     .expect("check snapshot")];
@@ -862,16 +859,17 @@ fn unchanged_index_emits_nothing() {
 
 // ---------------- autodetector follow-ups ----------------
 
-fn snap(v: serde_json::Value) -> SchemaSnapshot {
+fn snap(v: Value) -> SchemaSnapshot {
     serde_json::from_value(v).expect("snapshot JSON")
 }
 
 /// Author, book (FK + UNIQUE), a composite FK onto a unique index, a
 /// CHECK, an EXCLUDE and an M2M junction.
 fn full_schema(fk_to: &str, check: &str, exclude_where: &str) -> SchemaSnapshot {
-    let id = serde_json::json!({"name": "id", "column": "id", "ty": "i64", "nullable": false, "primary_key": true});
-    let int = |c: &str| serde_json::json!({"name": c, "column": c, "ty": "i64", "nullable": true, "primary_key": false});
-    snap(serde_json::json!({
+    let id =
+        json!({"name": "id", "column": "id", "ty": "i64", "nullable": false, "primary_key": true});
+    let int = |c: &str| json!({"name": c, "column": c, "ty": "i64", "nullable": true, "primary_key": false});
+    snap(json!({
         "tables": [
             {"name": "rv_author", "model": "A", "fields": [id, int("a"), int("b")]},
             {"name": "rv_other", "model": "O", "fields": [id, int("a"), int("b")]},
@@ -906,7 +904,6 @@ fn unchanged_schema_with_every_constraint_kind_emits_nothing() {
 /// `inventory` order, so the diff between them is empty.
 #[test]
 fn shared_through_pair_emits_nothing_in_either_order() {
-    use rustango::core::{M2MRelation, ModelSchema};
     const TAGS: &[M2MRelation] = &[M2MRelation::new(
         "tags",
         "rv_tag",
@@ -941,7 +938,6 @@ fn shared_through_pair_emits_nothing_in_either_order() {
 /// keeps the junction and its rows.
 #[test]
 fn adding_the_mirror_side_keeps_the_junction() {
-    use rustango::core::{M2MRelation, ModelSchema};
     const TAGS: &[M2MRelation] = &[M2MRelation::new(
         "tags",
         "rv_a_tag",
@@ -969,7 +965,7 @@ fn adding_the_mirror_side_keeps_the_junction() {
     let current = SchemaSnapshot::from_models(&[&POST, &TAG]);
     // As 0.60.0 wrote it with only `Post.tags` declared.
     let mut prev = current.clone();
-    prev.m2m_tables = serde_json::from_value(serde_json::json!([
+    prev.m2m_tables = serde_json::from_value(json!([
         {"through": "rv_post_tags", "src_table": "rv_post", "src_col": "post_id",
          "dst_table": "rv_a_tag", "dst_col": "tag_id"}
     ]))
@@ -1059,11 +1055,9 @@ fn column_drops_after_its_index() {
 #[test]
 fn type_change_into_a_string_runs_before_its_length() {
     let t = |ty: &str, len: Option<u32>| {
-        snap(
-            serde_json::json!({"tables": [{"name": "rv_t", "model": "T", "fields": [
+        snap(json!({"tables": [{"name": "rv_t", "model": "T", "fields": [
             {"name": "c", "column": "c", "ty": ty, "nullable": true, "primary_key": false,
-             "max_length": len}]}]}),
-        )
+             "max_length": len}]}]}))
     };
     let changes = detect_changes(&t("i32", None), &t("string", Some(5)));
     assert!(
@@ -1081,7 +1075,7 @@ fn type_change_into_a_string_runs_before_its_length() {
 // ---------------- ----------------
 
 /// `diff_user.name` with `extra` merged in.
-fn user_with(extra: serde_json::Value) -> SchemaSnapshot {
+fn user_with(extra: Value) -> SchemaSnapshot {
     let mut t = serde_json::to_value(user_table()).unwrap();
     let name = &mut t["fields"][1];
     for (k, v) in extra.as_object().unwrap() {
@@ -1092,8 +1086,8 @@ fn user_with(extra: serde_json::Value) -> SchemaSnapshot {
 
 #[test]
 fn case_insensitive_change_is_a_type_change() {
-    let plain = user_with(serde_json::json!({}));
-    let ci = user_with(serde_json::json!({"case_insensitive": true}));
+    let plain = user_with(json!({}));
+    let ci = user_with(json!({"case_insensitive": true}));
     let change = SchemaChange::AlterColumnType {
         table: "diff_user".into(),
         column: "name".into(),
@@ -1112,8 +1106,8 @@ fn case_insensitive_change_is_a_type_change() {
 
 #[test]
 fn db_comment_change_is_an_alter() {
-    let none = user_with(serde_json::json!({}));
-    let some = user_with(serde_json::json!({"db_comment": "Shown name"}));
+    let none = user_with(json!({}));
+    let some = user_with(json!({"db_comment": "Shown name"}));
     let changes = detect_changes(&none, &some);
     assert_eq!(
         changes,
@@ -1137,10 +1131,10 @@ fn db_comment_change_is_an_alter() {
 
 #[test]
 fn generated_as_change_is_refused() {
-    let a = user_with(serde_json::json!({"generated_as": "'a'"}));
-    let b = user_with(serde_json::json!({"generated_as": "'b'"}));
+    let a = user_with(json!({"generated_as": "'a'"}));
+    let b = user_with(json!({"generated_as": "'b'"}));
     assert!(detect_changes(&a, &b).is_empty());
-    let refused = rustango::migrate::detect_unsupported_field_changes(&a, &b);
+    let refused = migrate::detect_unsupported_field_changes(&a, &b);
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert!(refused[0].contains("generated_as changed"), "{refused:?}");
 }
@@ -1150,7 +1144,7 @@ fn generated_as_change_is_refused() {
 #[test]
 fn junction_column_change_renames_it() {
     let snap = |src: &str, dst: &str, src_table: &str| -> SchemaSnapshot {
-        serde_json::from_value(serde_json::json!({ "tables": [], "m2m_tables": [
+        serde_json::from_value(json!({ "tables": [], "m2m_tables": [
             {"through": "rj_post_tags", "src_table": src_table, "src_col": src,
              "dst_table": "rj_tag", "dst_col": dst}] }))
         .unwrap()
@@ -1193,13 +1187,13 @@ fn junction_column_change_renames_it() {
     }
     // Self-referencing, both renamed: which is which is unknown.
     let self_ref = |a: &str, b: &str| -> SchemaSnapshot {
-        serde_json::from_value(serde_json::json!({ "tables": [], "m2m_tables": [
+        serde_json::from_value(json!({ "tables": [], "m2m_tables": [
             {"through": "rj_follows", "src_table": "rj_user", "src_col": a,
              "dst_table": "rj_user", "dst_col": b}] }))
         .unwrap()
     };
     let (prev, both) = (self_ref("from_id", "to_id"), self_ref("a_id", "b_id"));
-    let refused = rustango::migrate::detect_unsupported_field_changes(&prev, &both);
+    let refused = migrate::detect_unsupported_field_changes(&prev, &both);
     assert!(refused[0].contains("renamed both columns"), "{refused:?}");
     // One renamed: `from_id` keeps its rows' role, whichever end sorts first.
     let to_b = |a: &str, b: &str| SchemaChange::RenameColumn {
@@ -1208,7 +1202,7 @@ fn junction_column_change_renames_it() {
         new_column: b.into(),
     };
     for now in [self_ref("from_id", "b_id"), self_ref("b_id", "from_id")] {
-        assert!(rustango::migrate::detect_unsupported_field_changes(&prev, &now).is_empty());
+        assert!(migrate::detect_unsupported_field_changes(&prev, &now).is_empty());
         assert_eq!(detect_changes(&prev, &now), vec![to_b("to_id", "b_id")]);
     }
     // Not self-referencing, the old file's ends in the other order.
@@ -1223,7 +1217,7 @@ fn junction_column_change_renames_it() {
 }
 
 fn snap_m2m(src_table: &str, src_col: &str, dst_table: &str, dst_col: &str) -> SchemaSnapshot {
-    serde_json::from_value(serde_json::json!({ "tables": [], "m2m_tables": [
+    serde_json::from_value(json!({ "tables": [], "m2m_tables": [
         {"through": "rj_post_tags", "src_table": src_table, "src_col": src_col,
          "dst_table": dst_table, "dst_col": dst_col}] }))
     .unwrap()
@@ -1236,17 +1230,17 @@ fn colliding_fk_names_are_refused() {
     use rustango::migrate::diff::render_changes_split_with_dialect as render;
     use rustango::sql::{MySql, Postgres};
     let fk_col = |c: &str, to: &str| {
-        serde_json::json!({"name": c, "column": c, "ty": "i64", "nullable": true,
+        json!({"name": c, "column": c, "ty": "i64", "nullable": true,
             "primary_key": false, "fk": {"kind": "fk", "to": to, "on": "id"}})
     };
     let id = || {
-        serde_json::json!({"name": "id", "column": "id", "ty": "i64",
+        json!({"name": "id", "column": "id", "ty": "i64",
         "nullable": false, "primary_key": true})
     };
-    let snap = |v: serde_json::Value| -> SchemaSnapshot { serde_json::from_value(v).unwrap() };
+    let snap = |v: Value| -> SchemaSnapshot { serde_json::from_value(v).unwrap() };
     let refused = |r: Result<_, String>| r.is_err_and(|e| e.contains("rename a table or column"));
     // `a_b.c` and `a.b_c` both make `a_b_c_fkey`: only MySQL refuses.
-    let cross = snap(serde_json::json!({"tables": [
+    let cross = snap(json!({"tables": [
         {"name": "p", "model": "P", "fields": [id()]},
         {"name": "a_b", "model": "AB", "fields": [id(), fk_col("c", "p")]},
         {"name": "a", "model": "A", "fields": [id(), fk_col("b_c", "p")]}]}));
@@ -1258,7 +1252,7 @@ fn colliding_fk_names_are_refused() {
     assert!(render(&create, &cross, &Postgres).is_ok());
     // AddColumn: two long columns on one table, cut to one name.
     let t = "t".repeat(46);
-    let long = snap(serde_json::json!({"tables": [
+    let long = snap(json!({"tables": [
         {"name": "p", "model": "P", "fields": [id()]},
         {"name": t, "model": "T", "fields": [id(),
             fk_col("author_reference_first", "p"), fk_col("author_reference_second", "p")]}]}));
@@ -1270,7 +1264,7 @@ fn colliding_fk_names_are_refused() {
     // CreateM2MTable: its two FK names collide.
     let through = "j".repeat(46);
     let m2m = snap(
-        serde_json::json!({"tables": [{"name": "p", "model": "P", "fields": [id()]}],
+        json!({"tables": [{"name": "p", "model": "P", "fields": [id()]}],
         "m2m_tables": [{"through": through, "src_table": "p", "src_col": "author_reference_first",
                         "dst_table": "p", "dst_col": "author_reference_second"}]}),
     );
@@ -1288,7 +1282,7 @@ fn colliding_fk_names_are_refused() {
 /// its rows and created empty: refused instead.
 #[test]
 fn a_junction_switched_to_a_model_is_refused_not_dropped() {
-    let junction: SchemaSnapshot = serde_json::from_value(serde_json::json!({
+    let junction: SchemaSnapshot = serde_json::from_value(json!({
         "tables": [user_table(), post_table()],
         "m2m_tables": [{"through": "diff_post_user", "src_table": "diff_post",
             "src_col": "post_id", "dst_table": "diff_user", "dst_col": "user_id"}]
@@ -1297,7 +1291,7 @@ fn a_junction_switched_to_a_model_is_refused_not_dropped() {
     let mut model = junction.clone();
     model.m2m_tables.clear();
     model.tables.push(
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value(json!({
             "name": "diff_post_user",
             "model": "DiffPostUser",
             "fields": [
@@ -1308,14 +1302,14 @@ fn a_junction_switched_to_a_model_is_refused_not_dropped() {
         }))
         .unwrap(),
     );
-    let there = rustango::migrate::detect_unsupported_field_changes(&junction, &model);
+    let there = migrate::detect_unsupported_field_changes(&junction, &model);
     assert!(
         there
             .iter()
             .any(|e| e.contains("`diff_post_user` is now a model's table")),
         "{there:?}"
     );
-    let back = rustango::migrate::detect_unsupported_field_changes(&model, &junction);
+    let back = migrate::detect_unsupported_field_changes(&model, &junction);
     assert!(
         back.iter()
             .any(|e| e.contains("`diff_post_user` is now an auto-created M2M junction")),

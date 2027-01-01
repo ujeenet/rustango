@@ -153,6 +153,164 @@ untouched.
 
 ---
 
+## 0.99.5
+
+Most apps change nothing, but read the list. There is no migration.
+
+- **New `[server]` keys:** `runtime`, `max_connections`,
+  `header_read_timeout_secs`, `keep_alive_timeout_secs` and `compression_level`.
+  Without them the server works as before. The environment variables still win.
+- **`compression_level` needs the `compression` feature.** With the key set and
+  the feature off, the app refuses to start and says why.
+- **`sanitize_filename`** turns `.` and `..` into `_` and `__`. Other names are
+  as before.
+- **Outbound calls** (webhooks, OAuth2, `Egress`) also refuse `5f00::/16`,
+  `2001::/23`, `100::/63` and `192.88.99.0/24`. If you call a server there, list
+  it in `RUSTANGO_OUTBOUND_ALLOW`.
+- **`escapejs`** also writes `$` and `{` as `\u0024` and `\u007B`. JavaScript
+  reads the same text.
+- **`change-password`** and `change-operator-password` refuse a new password
+  equal to the current one.
+- **`prune` and `flush`** refuse a table, app or model name that does not
+  exist. Check your scripts.
+- **`make:worker`** is refused in a tenancy project; use `run-workers`.
+- **`DatabaseSettings::resolved_backend()`** gives `None` for a `backend` or
+  `driver` name that no driver has. Before, it gave `postgres`.
+- **`CreateView`, `UpdateView`, `DeleteView`** panic at start on `rustango_orgs`
+  and `rustango_org_hosts`. Use a ViewSet, the admin or the operator console.
+- **`oauth2_router`** over HTTPS names its flow cookie
+  `__Host-rustango_oauth_flow`. A sign-in in progress during the upgrade starts
+  again. A callback opened twice answers `400`.
+- **`order_by` before totals** (`aggregate()`, `annotate`, `values().annotate`)
+  now sorts the result. A column that the result does not have is refused with
+  `QueryError::OrderNotInResult`; before, the order was dropped. Remove such an
+  `order_by`, or group by its column.
+- **`AppBuilder` on the prod tier** refuses to serve sign-in pages while the
+  account lockout counts in one process only. Call
+  `rustango::cache::configure_shared(cache)` with a Redis or database cache first.
+- **Tenant webhook:** a slug over 63 characters, or with a hyphen at either end,
+  gets a 4xx. Before, it got `202` and the run failed.
+- **`ensure-tenant-roles --adopt`** takes about 20 seconds longer per tenant.
+- **MCP metadata:** `authorization_servers` holds the issuer, such as
+  `https://h/mcp`. A client that opened it as a document must add
+  `/.well-known/oauth-authorization-server`.
+- **`MediaManager`:** `tag`, `set_tags` and `move_to_collection` return
+  `MediaError::NotFound` for a missing or deleted row. They read the row first,
+  one more query per call.
+- **Command flags:** a value that starts with `--` needs the equals form, such as
+  `--password=--x`. A flag given twice is refused. Check your scripts.
+- **Exit codes:** a lost database during `prune`, `clear-cache`,
+  `createeventstable` or `create-admin` gives 1, not 65.
+- **`ensure-tenant-roles`** goes on past a failed tenant and fails at the end.
+- **SSO `role_map`:** a list item with a comma or line break, such as
+  `["Sales, EU"]`, is refused, and that provider's sign-ins with it. Write
+  `["Sales", "EU"]` for two roles.
+- **`confirm_password_reset_into`** and `confirm_password_reset_single_use_into`
+  return `AuthFlowError::Expired` when no row has the user's id.
+- **SSO errors:** a database failure during a sign-in is `config`
+  (`unavailable` for members through a central host), not `nouser` or `refused`.
+- **`ensure-tenant-roles --rotate-generation`** is refused while
+  `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set. Finish the secret rotation first.
+- **S3 disks:** a disk in the settings with only one of `access_key_id` and
+  `secret_access_key` is refused at start. Set both, or neither.
+- **`[i18n] locale_paths`:** a language in two folders has the keys of both; a
+  key in both takes the later text. Before, the later folder replaced the
+  language. Remove texts from the earlier folder that you no longer want.
+- **`413` answers** say `request body too large`, not `payload too large`.
+- **Extra tenant hosts** answer 503, not 404, while `rustango_org_hosts` cannot
+  be read. The registry login needs `SELECT` on it.
+- **Hand-built servers and command binaries:** `scoped_pool`, `acquire` and
+  `ddl_pool` return `TenancyError::Maintenance` for a tenant whose migrations
+  failed. This reads the registry at most once every 5 seconds.
+- **MySQL:** a path prefix and the `X-Org` header must have the exact letter case.
+- **Jobs:** a job that returns `JobError::Store` because the database was busy or
+  away is tried again, up to `MAX_ATTEMPTS`. Its work runs again, so make it safe
+  to repeat.
+- **Feature flags** are off while the cache cannot be read, also for users with
+  their own "on".
+- **Flash messages** need a secret that is not empty.
+- **`authenticate_user` and `authenticate_operator`** return `Ok(None)` for a
+  stored hash that cannot be read, not an error. The error is in the log.
+- **Tenant admin forms:** a sign-in or code POST without a valid CSRF token gets
+  a redirect back to the form (303), not `403`.
+- **Two-factor sign-ins:** nobody is signed out by the upgrade. A person who
+  enters a code during it may have to start that sign-in again.
+- **`CacheScope::global(..).app()`** refuses `delete_prefix("")`, `"t"` and other
+  beginnings of `tenant`. Use the root cache if you mean every tenant.
+- **SQLite arithmetic:** a `Decimal` divided by a whole number keeps its fraction
+  (7.00 / 2 is 3.5, not 3), and `cast` to a whole number rounds (3.7 is 4, not 3).
+  An `update` that uses them saves the new values. Rows saved before stay as they
+  are.
+- **SQLite `%`** on a `Decimal` or a float is refused with
+  `SqlError::OpNotSupportedInDialect`; it gave a wrong rest. `cast` both sides to
+  a whole number first.
+- **Many-to-many `where_has`, `where_doesnt_have` and counts** leave out targets
+  that a soft delete or a global scope hides.
+- **Runtime tables:** a drop or rename of a table is refused while a table that a
+  newer version of the app wrote names it. Do it from the newer version.
+- **Soft-delete column:** `ModelForm`, `ModelFormFor` and the admin's forms never
+  set it. An app that restores rows through a form must call `restore`. Naming the
+  column in `ModelForm::fields` is a validation error.
+- **`ModelFormFor`:** a left-out field with a column default is left to the
+  database, not reported as required. `into_update_query` no longer sets the
+  primary key.
+- **`ListView`:** `?page=99` of a list with 3 pages shows page 3, not an empty page.
+- **`Params`** refuses a NUL byte with a 400.
+- **Email templates:** a template that exists but fails to render is
+  `EmailRenderError::Tera`, never `Missing`.
+- **`admin(...)` lists** are checked by the compiler. A name that is no field of
+  the model, an unknown widget, or an entry such as `"slug"` where
+  `"slug:title"` is meant does not compile. Correct the name, or remove it: it
+  had no effect. `list_display` is not checked, as it may name computed fields.
+- **`where_raw` with `WhereExpr::ExprCompare`:** `Expr::Column` names a column of
+  the queried model. For a column of a table you joined yourself, write
+  `aliased("alias", "column")`; the bare name is now `QueryError::UnknownField`.
+- **Filters through a relation or on a date part** refuse a value of the wrong
+  type with `QueryError::TypeMismatch`: `"author__age"` with a text,
+  `"created__year"` with `"2026"`, `"created__date"` with a full time. Give a
+  number, or a `NaiveDate`.
+- **`purge-tenant` on PostgreSQL** is refused when the tenant's login may not
+  read which database it is on. By default every login may. On a locked-down
+  server run `GRANT EXECUTE ON FUNCTION pg_control_system() TO <login>` in the
+  tenant's database first.
+- **`url_template` and the webhook's `UrlPolicy::Template`** need `{slug}`.
+  Without it a tenant that uses the template does not open, and the webhook
+  answers `403`. Put `{slug}` in the template, or give each tenant its own URL
+  with `edit-tenant <slug> --database-url <url>`.
+- **The audit log** also has rows from the command line (source `cli`), the
+  registry admin (`user:<id>`) and the provisioning webhook (`webhook`). A
+  `manage` command fails when it cannot write its row.
+- **An empty PostgreSQL range** is an error when read, by `Range<T>`,
+  `values_dict()`, raw queries, the admin and the REST API; a list that holds one
+  fails too. Leave such rows out with `NOT isempty(column)`, or make the column
+  nullable and store `NULL`.
+- **Turning on two-factor sign-in** in the operator console or the bare admin
+  signs the user out everywhere else.
+- **`RUSTANGO_TENANT_MIGRATOR`** that is set but is not `user:password` stops
+  every `dbmigrate` command and the boot migration. Correct it or unset it.
+- **Data steps (migrations v2)** refuse a text longer than the column's
+  `max_length`, also on SQLite. Cut it in the step first.
+- **Merges (migrations v2):** two branches that touch the same column through an
+  index filter, an included column or a generated column are now a conflict.
+  Put one file after the other.
+- **Exit codes:** a database that is away during `dbmigrate` gives 1, not 65.
+- **`testkit`:** `.json(…)` of the test client panics on a value that does not
+  serialize, and `send_following_redirects` on a body over 16 MiB. Before, both
+  sent an empty body.
+- **Audit log values:** entries written by the admin hold JSON and array fields as
+  JSON (`{"a": 1}`), not as text (`"{\"a\": 1}"`), and decimals at their
+  scale. Entries logged before stay as they are; a reader of `changes` must take both.
+- **`POST /__audit/cleanup`** answers 400 without a valid `days` or `keep`, or
+  with an unknown `mode`. Before, it used a default. Check scripts that post it.
+- **Admin receivers:** `admin_post_save` and `admin_post_delete` run in a
+  background task after the commit. One that panics is logged; it no longer
+  turns the answer into a 500.
+- **Translations editor and bulk invites** need a user who is a superuser now, not
+  one whose session still says so. An admin without a login stays open.
+- **Keys `.` and `..`** are refused for new rows in ViewSets, HTML views,
+  `ModelForm` and runtime tables. Existing rows still save.
+- **Deleting a tenant user in the admin** also deletes its agent keys and passkeys.
+
 ## 0.99.4
 
 Nothing to change in your code.

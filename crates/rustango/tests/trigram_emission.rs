@@ -3,6 +3,7 @@
 //! SQLite reject with `OpNotSupportedInDialect` at compile time.
 
 use rustango::core::Column as _;
+use rustango::core::SqlValue;
 #[cfg(feature = "mysql")]
 use rustango::sql::MySql;
 #[cfg(feature = "sqlite")]
@@ -134,7 +135,6 @@ fn trigram_word_similar_lookup_via_filter_string_parser() {
 
 #[test]
 fn trigram_lookup_with_non_string_value_rejects_at_compile() {
-    use rustango::core::SqlValue;
     let r = User::objects()
         .filter("name__trigram_similar", SqlValue::I64(42))
         .compile();
@@ -172,7 +172,7 @@ fn trigram_binds_pattern_as_single_string_param() {
     let stmt = Postgres.compile_select(&q).unwrap();
     assert_eq!(stmt.params().len(), 1, "one param");
     match &stmt.params()[0] {
-        rustango::core::SqlValue::String(s) => assert_eq!(s, "Rust"),
+        SqlValue::String(s) => assert_eq!(s, "Rust"),
         other => panic!("expected SqlValue::String, got {other:?}"),
     }
 }

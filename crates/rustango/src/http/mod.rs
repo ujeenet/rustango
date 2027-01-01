@@ -62,6 +62,10 @@ pub mod params;
 #[cfg(feature = "template_views")]
 pub mod shortcuts;
 
+/// Which paths are on this site, for `?next=` and tenant prefixes.
+#[cfg(feature = "_axum")]
+pub(crate) mod local_path;
+
 /// Table-driven HTTP redirects. Build a
 /// [`redirects::RedirectMap`] in code or from a CSV and mount
 /// [`redirects::redirects_middleware`]. A matching request returns
@@ -132,8 +136,10 @@ pub mod static_files;
 #[cfg(feature = "_http_layers")]
 pub mod health;
 
-/// `Vary` header merging for the response layers.
 #[cfg(feature = "_axum")]
 pub(crate) mod body;
+/// The `q=` weight of `Accept`-style headers.
+pub(crate) mod qvalue;
+/// `Vary` header merging for the response layers.
 #[cfg(all(feature = "_axum", feature = "_tower"))]
 pub(crate) mod vary;
