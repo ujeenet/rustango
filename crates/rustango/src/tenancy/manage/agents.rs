@@ -9,9 +9,9 @@ use std::io::Write;
 
 use crate::sql::Pool;
 use crate::tenancy::error::TenancyError;
-use crate::tenancy::manage::args::{parse, positionals, Spec};
+use crate::tenancy::manage::args::{parse, positionals, usage_error, Spec};
 use crate::tenancy::pools::TenantPools;
-use crate::tenancy::TenantDb;
+use crate::tenancy::{SkillChanges, TenantDb};
 
 use super::users::scoped_tenant_pool;
 
@@ -20,6 +20,8 @@ const ROTATE_HELP: &str = "rotate-agent-secret <slug> <name>";
 const LIST_HELP: &str = "list-agents <slug>";
 const CREATE_SKILL_HELP: &str =
     "create-skill <slug> <codename> [--name <s>] [--description <s>] [--tools t1,t2] [--instructions <s>]";
+const UPDATE_SKILL_HELP: &str =
+    "update-skill <slug> <codename> [--name <s>] [--description <s>] [--tools t1,t2] [--instructions <s>]";
 const GRANT_HELP: &str = "grant-skill <slug> <agent> <skill>";
 const REVOKE_HELP: &str = "revoke-skill <slug> <agent> <skill>";
 const LIST_SKILLS_HELP: &str = "list-skills <slug>";
@@ -95,6 +97,18 @@ pub(super) async fn list_agents_cmd<W: Write + Send, DB: TenantDb>(
     Ok(())
 }
 
+/// What `create-skill` and `update-skill` set.
+const SKILL_FLAGS: &[&str] = &["--name", "--description", "--tools", "--instructions"];
+
+/// `a, b` as its names.
+fn tool_names(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// `create-skill <slug> <codename> [--name ..] [--description ..] [--tools a,b] [--instructions ..]`
 pub(super) async fn create_skill_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
@@ -108,18 +122,14 @@ pub(super) async fn create_skill_cmd<W: Write + Send, DB: TenantDb>(
             verb: "create-skill",
             usage: CREATE_SKILL_HELP,
             switches: &[],
-            valued: &["--name", "--description", "--tools", "--instructions"],
+            valued: SKILL_FLAGS,
             max_positionals: 2,
         },
     )?;
     let slug = parsed.required(0, CREATE_SKILL_HELP)?;
     let codename = parsed.required(1, CREATE_SKILL_HELP)?;
     let text = |flag| Ok::<_, TenancyError>(parsed.value(flag)?.unwrap_or_default());
-    let tools: Vec<String> = text("--tools")?
-        .split(',')
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .collect();
+    let tools = tool_names(text("--tools")?);
 
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
     let skill = tenancy::create_skill(
@@ -137,6 +147,47 @@ pub(super) async fn create_skill_cmd<W: Write + Send, DB: TenantDb>(
         "created skill `{codename}` (id {id}) in tenant `{slug}` with {} tool(s)",
         tools.len()
     )?;
+    Ok(())
+}
+
+/// `update-skill <slug> <codename> [--name ..] [--description ..] [--tools a,b] [--instructions ..]`:
+/// only the given flags change; `--tools` is the whole new list.
+pub(super) async fn update_skill_cmd<W: Write + Send, DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    registry_url: &str,
+    args: &[String],
+    w: &mut W,
+) -> Result<(), TenancyError> {
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "update-skill",
+            usage: UPDATE_SKILL_HELP,
+            switches: &[],
+            valued: SKILL_FLAGS,
+            max_positionals: 2,
+        },
+    )?;
+    let slug = parsed.required(0, UPDATE_SKILL_HELP)?;
+    let codename = parsed.required(1, UPDATE_SKILL_HELP)?;
+    let text = |flag| Ok::<_, TenancyError>(parsed.value(flag)?.map(ToString::to_string));
+    let mut changes = SkillChanges::new();
+    changes.name = text("--name")?;
+    changes.description = text("--description")?;
+    changes.instructions = text("--instructions")?;
+    changes.tools = text("--tools")?.map(|list| tool_names(&list));
+    if changes == SkillChanges::new() {
+        return Err(usage_error(format!(
+            "update-skill: nothing to change; usage: {UPDATE_SKILL_HELP}"
+        )));
+    }
+
+    let (scoped, tenant) = scoped_with_binding(pools, registry_url, &slug).await?;
+    let done = match tenancy::update_skill(&scoped, &tenant, &codename, changes).await? {
+        true => "updated",
+        false => "nothing to change in",
+    };
+    writeln!(w, "{done} skill `{codename}` in tenant `{slug}`")?;
     Ok(())
 }
 

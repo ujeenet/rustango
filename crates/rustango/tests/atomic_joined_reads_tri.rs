@@ -299,6 +299,22 @@ async fn raw_commit_ends_the_block_early(pool: &Pool) {
     assert_eq!(ids(pool).await, vec![1, 2], "both rows are committed");
 }
 
+/// A script without `IF NOT EXISTS` runs again on every backend; another
+/// failure still comes back.
+async fn a_ddl_script_runs_again(pool: &Pool) {
+    matrix::drop_table(pool, "ajr_ddl_again").await;
+    let script = "CREATE TABLE ajr_ddl_again (id INT); \
+                  CREATE INDEX ajr_ddl_again_ix ON ajr_ddl_again (id);";
+    for run in 1..=2 {
+        let r = run_ddl_idempotent(script, pool).await;
+        r.unwrap_or_else(|e| panic!("run {run}: {e}"));
+    }
+    let bad = "CREATE INDEX ajr_ddl_again_ix2 ON ajr_ddl_again (nope)";
+    let r = run_ddl_idempotent(bad, pool).await;
+    matrix::drop_table(pool, "ajr_ddl_again").await;
+    assert!(r.is_err(), "a missing column is an error");
+}
+
 /// MySQL commits on DDL, so DDL through the pool is refused in a block. On
 /// PG and SQLite it joins the block and rolls back with it.
 async fn mysql_ddl_via_pool_is_refused(pool: &Pool) {
@@ -311,8 +327,8 @@ async fn mysql_ddl_via_pool_is_refused(pool: &Pool) {
         put(tx, 1).await?;
         let r = run_ddl_idempotent("CREATE TABLE ajr_ddl_probe (id INT)", &q).await;
         *ddl.lock().unwrap() = r.err().map(|e| e.to_string());
-        // PG: a re-run's caught "already exists" must not abort the block.
-        if q.dialect().kind() == DialectKind::Postgres {
+        // A re-run's caught "already exists" must not abort the block on PG.
+        if q.dialect().kind() != DialectKind::Mysql {
             run_ddl_idempotent("CREATE TABLE ajr_ddl_probe (id INT)", &q)
                 .await
                 .expect("idempotent re-run");
@@ -440,6 +456,7 @@ tri_dialect_test! {
         in_memory_sqlite_read_after_write_does_not_hang,
         raw_commit_ends_the_block_early,
         mysql_ddl_via_pool_is_refused,
+        a_ddl_script_runs_again,
         non_transactional_statements_are_refused,
         mysql_schema_helpers_are_refused,
         iterator_updating_rows_out_of_filter_visits_all,

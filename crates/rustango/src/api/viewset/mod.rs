@@ -165,6 +165,7 @@ use write_hooks::{Event, Failed};
 use crate::auth::access::{Caller, Gate, Need, RequestPerms};
 use crate::fk_target::{self, narrow, FkTarget};
 use crate::http::api_errors::ApiError;
+use crate::http::error_format::ErrorFormat;
 use crate::middleware::rate_limit::Bucket;
 
 use crate::auth::object_permissions::{cascade, Hooks};
@@ -1198,6 +1199,8 @@ pub struct ViewSet {
     /// Describe the mounted `QUERY` route in the generated OpenAPI
     /// document. Off by default — see [`ViewSet::openapi_query`].
     openapi_query: bool,
+    /// The error bodies the document describes. See [`ViewSet::openapi_error_format`].
+    openapi_errors: ErrorFormat,
     pagination: PaginationStyle,
     /// Each contributes extra `WHERE` predicates, ANDed with the
     /// built-in filters.
@@ -1378,6 +1381,7 @@ impl ViewSet {
             dropped: Vec::new(),
             allow_anonymous: false,
             openapi_query: false,
+            openapi_errors: ErrorFormat::default(),
             pagination: PaginationStyle::PageNumber,
             filter_backends: Vec::new(),
             backend_params: Vec::new(),
@@ -2049,6 +2053,16 @@ impl ViewSet {
     #[must_use]
     pub fn openapi_query(mut self, on: bool) -> Self {
         self.openapi_query = on;
+        self
+    }
+
+    /// The format the generated OpenAPI document describes error bodies in;
+    /// the default is the framework's own. Pass the one the app answers in, see
+    /// [`ErrorFormat`]. A custom format's errors are listed without a body,
+    /// whose shape only you know. This changes the document, not the answers.
+    #[must_use]
+    pub fn openapi_error_format(mut self, format: ErrorFormat) -> Self {
+        self.openapi_errors = format;
         self
     }
 

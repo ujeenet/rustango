@@ -7579,12 +7579,9 @@ impl PurgeV1 {
             .fetch(ctx)
             .await?;
         let last = rows.last().and_then(|r| r.key("id"));
-        if let Some(hi) = &last {
-            let mut d = t.query().filter_lte("id", hi.clone());
-            if let Some(lo) = batch.lo() {
-                d = d.filter_gt("id", lo.clone());
-            }
-            d.delete(ctx).await?;
+        if let (Some(lo), Some(hi)) = (rows.first().and_then(|r| r.key("id")), &last) {
+            let d = t.query().filter_gte("id", lo);
+            d.filter_lte("id", hi.clone()).delete(ctx).await?;
         }
         Ok(batch.advance_to(last))
     }

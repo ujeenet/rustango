@@ -58,6 +58,7 @@ async fn main() {
 
 - `.description(..)`, `.server(url, name)`, `.require_security("bearerAuth", [])`.
 - `Schema::object().property("a", Schema::integer()).required(["a"])` describes your own types.
+- `.openapi_error_format(ErrorFormat::ProblemDetails)` on the ViewSet, when the app answers errors in that format.
 
 ## Errors
 

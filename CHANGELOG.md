@@ -13,6 +13,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `testkit`: test tables have the model's CHECK rules on all three databases.
 - `testkit::matrix::is_mariadb(pool)` tells MariaDB from MySQL.
 - The admin offers "restore" for files and folders of the media library in the trash.
+- MCP: `update_skill` and the command `update-skill` change the texts and the tool list of a skill. `upsert_skill` also creates it when it is missing.
+- `ViewSet::openapi_error_format(format)` names the error format your app answers in.
+- Engine v2 data steps: `filter_gte`.
+- `JwtBackend::from_session_secret` works without the `postgres` feature.
 
 ### Changed
 
@@ -25,6 +29,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A JWKS key set is cached for 12 hours at most, not 24.
 - `m2m_changed` inside an `atomic` block is sent after the commit. A rolled-back change sends none.
 - `Media::objects()` and `MediaCollection::objects()` hide rows in the trash.
+- The OpenAPI document gives the error answers of a ViewSet a schema. Before, they had only a text.
+- `Model::sole(..)` reads two rows at most. Its `MultipleRowsReturned` error then says `count: 2`, as `QuerySet::sole` does, not the number of all matches.
 - `ModelFormFor` leaves out superuser-only fields (`register_admin_superuser_fields!`) until `acting_superuser(true)`, as `ModelForm` does.
 
 ### Fixed
@@ -37,6 +43,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `MediaPerms` answers `503`, not `403`, when the permissions cannot be read.
 - `IdempotencyLayer` does not store a response when an outer `SessionLayer` starts, rotates or ends the session. Before, a retried login got `200` without a cookie.
 - Engine v2: a library's migrations run on a project that made the library's tables on engine v1, also when they are of an older or newer release.
+- SQLite: `run_ddl_idempotent` runs a script again that has no `IF NOT EXISTS`. Before, the second run failed.
 - Deleting a file in the admin moves it to the trash, and `purge_orphans` removes the stored file. Before, the row was gone and the file stayed.
 
 ## [0.99.5] — 2026-12-31

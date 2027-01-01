@@ -1,5 +1,5 @@
-//! `add_skill_tools`: adds only what is missing, all or nothing, and tells
-//! open streams after the commit. Every dialect and both tenant modes.
+//! `add_skill_tools`, `update_skill` and `upsert_skill`: change only what
+//! differs, all or nothing, and tell open streams after the commit. Every dialect and both tenant modes.
 
 #![cfg(all(feature = "mcp", feature = "testkit"))]
 
@@ -8,8 +8,9 @@ use rustango::core::Column as _;
 use rustango::mcp::notifications::subscribe;
 use rustango::sql::{atomic, ExecError, FetcherPool as _, Pool};
 use rustango::tenancy::{
-    add_skill_tools, create_agent, create_skill, create_user_key, list_user_keys, AgentError,
-    AgentSkill, AgentSkillTool, TenantDb,
+    add_skill_tools, create_agent, create_skill, create_user_key, grant_skill, list_user_keys,
+    resolve_agent_grants, update_skill, upsert_skill, AgentError, AgentSkill, AgentSkillTool,
+    SkillChanges, TenantDb,
 };
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::two_tenants_test;
@@ -115,6 +116,99 @@ async fn all_or_nothing<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert!(frames.try_recv().is_err());
 }
 
+/// The one skill called `codename`.
+async fn skill_of(pool: &Pool, codename: &str) -> AgentSkill {
+    let mut found = AgentSkill::objects()
+        .where_(AgentSkill::codename.eq(codename))
+        .fetch(pool)
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    found.remove(0)
+}
+
+/// An update sets what it names, keeps the rest and the grants, and tells once.
+async fn an_update_changes_only_what_it_names<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let (pool, tenant) = with_skill(tt, Side::A).await;
+    let (other, _) = with_skill(tt, Side::B).await;
+    let agent = create_agent(&pool, "bot").await.unwrap().agent;
+    grant_skill(&pool, &tenant, "bot", "reader").await.unwrap();
+    // A double row, as two processes of an old release could leave it.
+    let id = skill_of(&pool, "reader").await.id.get().copied().unwrap();
+    AgentSkillTool::new(id, "a").insert(&pool).await.unwrap();
+    let mut frames = subscribe(&tenant);
+
+    let tools = SkillChanges::new().tools(["a", "b", "b"]);
+    let r = update_skill(&pool, &tenant, "reader", tools.clone()).await;
+    assert!(r.unwrap());
+    assert_eq!(tools_of(&pool, "reader").await, ["a", "b"]);
+    let frame = frames.try_recv().expect("one notification");
+    assert!(frame.body.contains("notifications/tools/list_changed"));
+    assert!(frames.try_recv().is_err(), "the texts did not change");
+    let r = update_skill(&pool, &tenant, "reader", tools).await;
+    assert!(!r.unwrap(), "the same again is no change");
+    assert!(frames.try_recv().is_err(), "told about no change");
+
+    let changes = SkillChanges::new().instructions("Read.").tools(["c"]);
+    let r = update_skill(&pool, &tenant, "reader", changes).await;
+    assert!(r.unwrap());
+    let skill = skill_of(&pool, "reader").await;
+    assert_eq!((&*skill.name, &*skill.instructions), ("Reader", "Read."));
+    let mut told: Vec<String> = Vec::new();
+    while let Ok(frame) = frames.try_recv() {
+        told.push(frame.body.to_string());
+    }
+    assert!(told.iter().any(|b| b.contains("prompts/list_changed")));
+    let agent_id = agent.id.get().copied().unwrap();
+    let (_, tools) = resolve_agent_grants(&pool, agent_id).await.unwrap();
+    assert_eq!(tools, ["c"], "the grant stays and gives the new tools");
+
+    assert_eq!(tools_of(&other, "reader").await, ["a"], "the other tenant");
+    for missing in ["nope", "Reader"] {
+        let changes = SkillChanges::new().name("x");
+        let e = update_skill(&pool, &tenant, missing, changes).await;
+        assert!(matches!(e, Err(AgentError::NotFound(_))), "{e:?}");
+    }
+}
+
+/// One bad tool name changes nothing, the texts and the taken-away tools included.
+async fn a_failed_update_changes_nothing<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let (pool, tenant) = with_skill(tt, Side::A).await;
+    let mut frames = subscribe(&tenant);
+    let changes = SkillChanges::new().name("New").tools(["x".repeat(151)]);
+    for r in [
+        update_skill(&pool, &tenant, "reader", changes.clone()).await,
+        upsert_skill(&pool, &tenant, "reader", changes).await,
+    ] {
+        assert!(r.is_err(), "{r:?}");
+    }
+    assert_eq!(skill_of(&pool, "reader").await.name, "Reader");
+    assert_eq!(tools_of(&pool, "reader").await, ["a"]);
+    assert!(frames.try_recv().is_err());
+}
+
+/// Processes that start together create the skill once; later starts update it.
+async fn an_upsert_creates_then_updates<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let pool = tt.pool(Side::A).await.unwrap();
+    let tenant = tt.tenant_slug(Side::A);
+    let first = SkillChanges::new().tools(["a", "b"]);
+    let mut calls = JoinSet::new();
+    for _ in 0..4 {
+        let (p, t, c) = (pool.clone(), tenant.clone(), first.clone());
+        calls.spawn(async move { upsert_skill(&p, &t, "writer", c).await.unwrap() });
+    }
+    let changed = calls.join_all().await.into_iter().filter(|c| *c).count();
+    assert_eq!(changed, 1, "one created it, the others found it as wanted");
+    assert_eq!(skill_of(&pool, "writer").await.name, "writer");
+    assert_eq!(tools_of(&pool, "writer").await, ["a", "b"]);
+
+    let next = SkillChanges::new().name("Writer").tools(["b", "c"]);
+    let r = upsert_skill(&pool, &tenant, "writer", next).await;
+    assert!(r.unwrap());
+    assert_eq!(skill_of(&pool, "writer").await.name, "Writer");
+    assert_eq!(tools_of(&pool, "writer").await, ["b", "c"]);
+}
+
 /// Callers that race for the same names add each one once.
 async fn racing_callers_add_no_doubles<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let (pool, tenant) = with_skill(tt, Side::A).await;
@@ -191,6 +285,9 @@ two_tenants_test! {
         adds_only_what_is_missing,
         follows_the_callers_block,
         all_or_nothing,
+        an_update_changes_only_what_it_names,
+        a_failed_update_changes_nothing,
+        an_upsert_creates_then_updates,
         racing_callers_add_no_doubles,
         a_new_skill_is_all_or_nothing,
         a_new_user_key_is_all_or_nothing,

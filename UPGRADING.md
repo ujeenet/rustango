@@ -201,6 +201,12 @@ Most apps change nothing, but read the list. There is no migration.
 - **Library migrations on engine v2:** when a project made the library's tables on
   engine v1, `apply` records the files the tables already match. Tables that
   match no release are refused, with the difference.
+- **The OpenAPI document describes error bodies.** A client generated from it gets new
+  types. If the app answers errors as `ProblemDetails`, or in a format of its own, call
+  `.openapi_error_format(..)` on each ViewSet you document, or the document names the
+  wrong shape.
+- **`Model::sole(..)`** stops at the second row, so `MultipleRowsReturned` says
+  `count: 2` however many rows match.
 - **Totals in `rustango-dynmodels`:** an `order_by` before the totals counts. Its
   column must be in the result, else the query is refused.
 

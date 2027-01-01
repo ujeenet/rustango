@@ -1616,6 +1616,20 @@ async fn insert_missing_tools(
     codename: &str,
     wanted: Vec<String>,
 ) -> Result<Option<usize>, ExecError> {
+    let Some((skill, rows)) = lock_skill(pool, codename).await? else {
+        return Ok(None);
+    };
+    let have = rows.into_iter().map(|t| t.tool_name).collect();
+    insert_tools(pool, skill.id.require()?, have, wanted)
+        .await
+        .map(Some)
+}
+
+/// The skill `codename` and its tool rows, locked for the caller's transaction.
+async fn lock_skill(
+    pool: &Pool,
+    codename: &str,
+) -> Result<Option<(AgentSkill, Vec<AgentSkillTool>)>, ExecError> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
 
@@ -1632,15 +1646,197 @@ async fn insert_missing_tools(
     };
     let skill_id = skill.id.require()?;
     // Locked too: on MySQL a plain read could show a snapshot from before the wait.
-    let have: HashSet<String> = AgentSkillTool::objects()
+    let tools = AgentSkillTool::objects()
         .where_(AgentSkillTool::skill_id.eq(skill_id))
         .select_for_update()
         .fetch(pool)
-        .await?
-        .into_iter()
-        .map(|t| t.tool_name)
-        .collect();
-    insert_tools(pool, skill_id, have, wanted).await.map(Some)
+        .await?;
+    Ok(Some((skill, tools)))
+}
+
+/// What [`update_skill`] and [`upsert_skill`] set. A field left `None` stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SkillChanges {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    /// The MCP prompt body.
+    pub instructions: Option<String>,
+    /// The whole new tool list: a tool that is not in it is taken away.
+    pub tools: Option<Vec<String>>,
+}
+
+impl SkillChanges {
+    /// Changes nothing yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set the readable name.
+    #[must_use]
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Set the description.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Set the instructions, the MCP prompt body.
+    #[must_use]
+    pub fn instructions(mut self, instructions: impl Into<String>) -> Self {
+        self.instructions = Some(instructions.into());
+        self
+    }
+
+    /// Set the whole tool list: a tool that is not in it is taken away.
+    #[must_use]
+    pub fn tools<S: Into<String>>(mut self, tools: impl IntoIterator<Item = S>) -> Self {
+        self.tools = Some(tools.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+/// Change a skill that already exists; `true` when something was different.
+/// Everything is saved, or nothing. Grants stay, so every agent and user key
+/// that has the skill gets the new tools with its next request.
+///
+/// Open MCP streams are told as in [`add_skill_tools`], and a name no tool is
+/// registered under is saved with a warning.
+///
+/// # Errors
+/// [`AgentError::NotFound`] if the skill codename doesn't exist.
+pub async fn update_skill(
+    pool: &Pool,
+    tenant: &TenantSlug,
+    skill_codename: &str,
+    changes: SkillChanges,
+) -> Result<bool, AgentError> {
+    let (codename, wanted) = (skill_codename.to_owned(), changes.clone());
+    let (tenant, inner) = (tenant.clone(), pool.clone());
+    let changed = sql::atomic(pool, |_tx| {
+        Box::pin(async move {
+            let Some((skill, rows)) = lock_skill(&inner, &codename).await? else {
+                return Ok(None);
+            };
+            let skill_id = skill.id.require()?;
+            let texts = set_texts(&inner, skill, &wanted).await?;
+            let tools = match wanted.tools {
+                Some(tools) => set_tools(&inner, skill_id, rows, tools).await?,
+                None => false,
+            };
+            // The texts are in the prompt list: `Grants` covers every list.
+            let kind = match (texts, tools) {
+                (true, _) => Some(Kind::Grants),
+                (false, true) => Some(Kind::Tools),
+                (false, false) => None,
+            };
+            if let Some(kind) = kind {
+                changed(&inner, &tenant, None, kind).await?;
+            }
+            Ok::<_, ExecError>(Some(kind.is_some()))
+        })
+    })
+    .await?
+    .ok_or_else(|| AgentError::NotFound(skill_codename.to_owned()))?;
+    if changed {
+        warn_unregistered(skill_codename, &changes.tools.unwrap_or_default());
+    }
+    Ok(changed)
+}
+
+/// Save the texts of `changes` that differ from `skill`'s; whether any did.
+async fn set_texts(
+    pool: &Pool,
+    mut skill: AgentSkill,
+    changes: &SkillChanges,
+) -> Result<bool, ExecError> {
+    let mut changed = false;
+    for (field, new) in [
+        (&mut skill.name, &changes.name),
+        (&mut skill.description, &changes.description),
+        (&mut skill.instructions, &changes.instructions),
+    ] {
+        if let Some(new) = new.as_ref().filter(|new| *new != field) {
+            field.clone_from(new);
+            changed = true;
+        }
+    }
+    if changed {
+        let texts = (
+            AgentSkill::name,
+            AgentSkill::description,
+            AgentSkill::instructions,
+        );
+        skill.save_partial_typed(texts, pool).await?;
+    }
+    Ok(changed)
+}
+
+/// Make `wanted` the skill's tools, each once; whether a row came or went.
+async fn set_tools(
+    pool: &Pool,
+    skill_id: i64,
+    rows: Vec<AgentSkillTool>,
+    wanted: Vec<String>,
+) -> Result<bool, ExecError> {
+    let mut have = HashSet::new();
+    let mut gone = false;
+    for row in rows {
+        // `insert` is false for a double: that row goes too.
+        if !wanted.contains(&row.tool_name) || !have.insert(row.tool_name.clone()) {
+            row.delete(pool).await?;
+            gone = true;
+        }
+    }
+    Ok(insert_tools(pool, skill_id, have, wanted).await? > 0 || gone)
+}
+
+/// [`update_skill`], or [`create_skill`] when there is no such skill yet;
+/// `true` when something was created or different. Call it at each start for
+/// each tenant to bring a skill up to date with the app.
+///
+/// A new skill without a name is named like its codename.
+///
+/// # Errors
+/// As [`update_skill`], without `NotFound`. [`AgentError::Duplicate`] when
+/// the database takes the codename for the one of another skill, as MySQL does
+/// with `reader` and `Reader`.
+pub async fn upsert_skill(
+    pool: &Pool,
+    tenant: &TenantSlug,
+    skill_codename: &str,
+    changes: SkillChanges,
+) -> Result<bool, AgentError> {
+    match update_skill(pool, tenant, skill_codename, changes.clone()).await {
+        Err(AgentError::NotFound(_)) => {}
+        done => return done,
+    }
+    let created = create_skill(
+        pool,
+        skill_codename,
+        changes.name.as_deref().unwrap_or(skill_codename),
+        changes.description.as_deref().unwrap_or_default(),
+        changes.instructions.as_deref().unwrap_or_default(),
+        changes.tools.as_deref().unwrap_or_default(),
+    )
+    .await;
+    match created {
+        Ok(_) => Ok(true),
+        // Another process created it in between.
+        Err(AgentError::Duplicate(_)) => {
+            match update_skill(pool, tenant, skill_codename, changes).await {
+                Err(AgentError::NotFound(name)) => Err(AgentError::Duplicate(name)),
+                done => done,
+            }
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Fetch the granted skills (by codename) — each is an MCP prompt source

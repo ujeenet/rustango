@@ -98,7 +98,7 @@ Things to know:
   that is not in state at this op (`check` reports a `tables` entry like that as `MV2-E027`).
 - **Column names are the real column names.** A `ForeignKey<Customer>` field named `customer` is the column
   `customer`, not `customer_id`.
-- **Reading:** `.query()` then `filter_eq`, `filter_ne`, `filter_gt`, `filter_lt`, `filter_lte`, `filter_in`,
+- **Reading:** `.query()` then `filter_eq`, `filter_ne`, `filter_gt`, `filter_gte`, `filter_lt`, `filter_lte`, `filter_in`,
   `filter_is_null`, `order_by(column, desc)`, `limit(n)` (filters are ANDed), then `fetch(ctx)`,
   `count(ctx)` or `exists(ctx)`. `fetch` returns `HistRow`s: `get(column)`, `key(column)`, `iter()`. A cell that
   does not read as its column's type is an error, never `NULL`.

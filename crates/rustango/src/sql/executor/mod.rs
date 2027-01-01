@@ -1749,16 +1749,20 @@ pub async fn run_ddl_idempotent(ddl: &str, pool: &Pool) -> Result<(), ExecError>
         match atomic::caught(pool, run).await {
             Ok(_) => {}
             Err(ExecError::Driver(err)) => {
-                // Two ways a re-run can fail with the job already done:
+                // Three ways a re-run can fail with the job already done:
                 //
                 //  * MySQL has no `CREATE INDEX IF NOT EXISTS`, so the
                 //    second run raises ER_DUP_KEYNAME.
                 //  * Postgres has that syntax but it is not atomic, so
                 //    two processes starting together can both pass the
                 //    existence check and one loses the race.
+                //  * A script without `IF NOT EXISTS`.
                 //
                 // The object exists either way, so continue.
-                if !sql::is_mysql_dup_index_error(&err) && !sql::is_pg_dup_object_error(&err) {
+                if !sql::is_mysql_dup_index_error(&err)
+                    && !sql::is_pg_dup_object_error(&err)
+                    && !sql::error::is_sqlite_dup_object_error(&err)
+                {
                     return Err(err.into());
                 }
             }

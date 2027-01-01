@@ -331,6 +331,23 @@ impl PathItem {
         Self::default()
     }
 
+    /// Every operation the path has.
+    #[cfg_attr(not(feature = "admin"), allow(dead_code))]
+    pub(crate) fn operations_mut(&mut self) -> impl Iterator<Item = &mut Operation> {
+        [
+            &mut self.get,
+            &mut self.post,
+            &mut self.put,
+            &mut self.patch,
+            &mut self.delete,
+            &mut self.head,
+            &mut self.options,
+            &mut self.query,
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     #[must_use]
     pub fn summary(mut self, s: impl Into<String>) -> Self {
         self.summary = Some(s.into());

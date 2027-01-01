@@ -635,6 +635,10 @@ async fn access_verb<W: Write + Send, DB: TenantDb>(
             boxed(|| agents::create_skill_cmd(pools, registry_url, rest, writer)).await
         }
         #[cfg(feature = "mcp")]
+        "update-skill" => {
+            boxed(|| agents::update_skill_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
         "grant-skill" => boxed(|| agents::grant_skill_cmd(pools, registry_url, rest, writer)).await,
         #[cfg(feature = "mcp")]
         "revoke-skill" => {
@@ -1107,6 +1111,14 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
         writeln!(
             w,
             "                       Define an MCP skill (a bundle of tools)."
+        )?;
+        writeln!(
+            w,
+            "  update-skill <slug> <codename> [--name ..] [--tools a,b] [--instructions ..]"
+        )?;
+        writeln!(
+            w,
+            "                       Change an MCP skill. --tools is the whole new list."
         )?;
         writeln!(w, "  grant-skill <slug> <agent> <skill>")?;
         writeln!(w, "                       Grant a skill to an agent.")?;

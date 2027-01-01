@@ -168,19 +168,7 @@ pub trait ModelShortcuts: __Sealed + Model + DecodeModel + Sync + Sized + 'stati
         val: impl Into<SqlValue>,
         pool: &Pool,
     ) -> impl Future<Output = Result<Self, ExecError>> + Send {
-        let rows = QuerySet::<Self>::default().filter(col, val).fetch(pool);
-        async move {
-            let mut rows = rows.await?;
-            match rows.len() {
-                0 => Err(not_found()),
-                1 => Ok(rows.remove(0)),
-                n => Err(ExecError::__multiple_rows_returned(
-                    "sole",
-                    Self::SCHEMA.name,
-                    n,
-                )),
-            }
-        }
+        QuerySet::<Self>::default().filter(col, val).sole(pool)
     }
 
     /// Up to `n` rows, in no set order.

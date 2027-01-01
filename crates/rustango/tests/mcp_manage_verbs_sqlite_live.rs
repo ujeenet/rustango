@@ -161,6 +161,22 @@ async fn user_key_and_skill_permission_verbs_round_trip_on_sqlite() {
         &["create-skill", "acme", "greeter", "--tools", "echo"],
     )
     .await;
+    // ---- update-skill changes only what it is given ----
+    let update = |flags: &[&'static str]| {
+        let mut argv = vec!["update-skill", "acme", "greeter"];
+        argv.extend(flags);
+        argv
+    };
+    let out = run(&pools, &url, dir, &update(&["--tools", "echo, wave"])).await;
+    assert!(out.contains("updated skill `greeter`"), "got:\n{out}");
+    let out = run(&pools, &url, dir, &update(&["--tools", "wave,echo"])).await;
+    assert!(out.contains("nothing to change"), "got:\n{out}");
+    let err = run_err(&pools, &url, dir, &update(&[])).await;
+    assert!(err.contains("nothing to change"), "got: {err}");
+    let missing = ["update-skill", "acme", "nope", "--name", "Nope"];
+    let err = run_err(&pools, &url, dir, &missing).await;
+    assert!(err.contains("nope"), "got: {err}");
+
     let mapped = run(
         &pools,
         &url,

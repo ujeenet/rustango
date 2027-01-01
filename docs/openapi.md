@@ -156,6 +156,11 @@ PATCH, DELETE), and it stays in sync with the ViewSet's configuration:
   in its text (the schemas stay one row). List documents a `400` when its
   filters can refuse a value; retrieve and DELETE document `400` for a
   malformed pk.
+- **Error bodies** → each error response has the schema of the framework's error JSON:
+  `error`, `message`, `status` and sometimes `details`. If your app answers in another
+  [error format](api-conventions.md#one-error-format), say so:
+  `.openapi_error_format(ErrorFormat::ProblemDetails)`. A custom format's errors have no
+  schema. Of your own actions, only the `401`, `403` and `429` have one.
 - **Gates** → `403` (and `401` with `tenancy`) on an action with permission
   codenames, and `429` with `Retry-After` on an action with a throttle.
 - **A serializer per action** → list rows reference `<Name>List` when the list has

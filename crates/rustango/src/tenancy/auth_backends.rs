@@ -750,9 +750,6 @@ pub(crate) async fn create_api_key_signed(
 /// [`SessionSecret`] as the admin session cookie.
 ///
 /// [`SessionSecret`]: super::operator_console::SessionSecret
-///
-/// [`JwtBackend::new`] works on every backend; `from_session_secret`
-/// needs the `postgres` feature.
 pub struct JwtBackend {
     /// Signs tokens and the login-session `pwf` claim.
     secret: SessionSecret,
@@ -807,7 +804,6 @@ impl JwtBackend {
 
     /// Build from the operator-console session secret (convenient for
     /// projects that don't want a separate signing key).
-    #[cfg(feature = "postgres")]
     #[must_use]
     pub fn from_session_secret(s: &super::operator_console::SessionSecret) -> Self {
         Self::new(s.clone())

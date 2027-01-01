@@ -51,7 +51,7 @@ fn main() {
 }
 ```
 
-Then give an agent the right to call it: `create_agent`, `create_skill` with `&["add".into()]`, `grant_skill` (all in `rustango::tenancy`).
+Then give an agent the right to call it: `create_agent`, `create_skill` with `&["add".into()]`, `grant_skill` (all in `rustango::tenancy`). To keep a skill's tools in step with the app, call `upsert_skill` with `SkillChanges::new().tools(["add"])` at each start.
 
 ## Options
 

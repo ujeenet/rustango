@@ -305,9 +305,28 @@ let added = add_skill_tools(&pool, &tenant, "calculator",
 It adds only the names the skill does not have yet, so you can call it at every
 start. All names are saved, or none. If something was new, the agents connected
 to this process are told that the tool list changed, and with
-[`McpEvents`](#several-processes) those on every other process too. An agent on a JWT sees the
-new tool after its next token. A name that no tool is registered under is saved
+[`McpEvents`](#several-processes) those on every other process too. Every agent can
+use the new tool with its next request. A name that no tool is registered under is saved
 too, with a warning in the log: check your spelling.
+
+**Change a skill later.** `update_skill` sets only what you name. Its tool list is
+the whole new one: a tool that is not in it is taken away.
+
+```rust
+use rustango::tenancy::{update_skill, SkillChanges};
+
+let changes = SkillChanges::new()
+    .instructions("You are a precise calculator. Show each step.")
+    .tools(["add", "subtract"]);
+let changed = update_skill(&pool, &tenant, "calculator", changes).await?;
+// changed == false when the skill was like this already.
+```
+
+`upsert_skill` takes the same values and creates the skill when it is missing. Call it
+at each start, for each tenant, and a new release of your app brings its skills up to
+date. Both save everything or nothing and tell connected agents, like
+`add_skill_tools`. Agents and user keys keep the skill, so they have the new tools, and
+lose the old ones, with their next request.
 
 The client exchanges its credential for a **tenant-pinned, scoped JWT** at
 `POST /mcp/token` (or the OAuth `client_credentials` flow at `/mcp/oauth/token`).
@@ -436,6 +455,7 @@ tenant-scoped and takes a `<slug>`:
 | `rotate-agent-secret <slug> <name>` | Issue a fresh secret, invalidating the old one. |
 | `list-agents <slug>` | List a tenant's agents (id, name, status, prefix). |
 | `create-skill <slug> <codename> [--name ..] [--description ..] [--tools a,b] [--instructions ..]` | Define a skill (a bundle of tools + prompt). |
+| `update-skill <slug> <codename> [--name ..] [--description ..] [--tools a,b] [--instructions ..]` | Change a skill. Only the flags you give change; `--tools` is the whole new list. |
 | `grant-skill <slug> <agent> <skill>` | Grant a skill to an agent. |
 | `revoke-skill <slug> <agent> <skill>` | Revoke a skill from an agent. |
 | `list-skills <slug>` | List a tenant's skills. |
