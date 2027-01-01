@@ -727,6 +727,28 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// A disk's identity can come from the environment alone.
+    #[test]
+    fn env_vars_set_a_disks_identity() {
+        let root = fresh_root("disk_identity");
+        write(&root, "default.toml", "[storage]\n");
+        let set =
+            |key: &str, v: &str| (format!("RUSTANGO__STORAGE__DISKS__BLOBS__{key}"), v.into());
+        let env = vec![
+            set("DRIVER", "azure"),
+            set("IDENTITY", "managed"),
+            set("CLIENT_ID", "11111111-2222-3333-4444-555555555555"),
+        ];
+        let cfg = load_with_root_and_env(&root, "missing-env", env).unwrap();
+        let disk = &cfg.storage.disks["blobs"];
+        assert_eq!(disk.identity.as_deref(), Some("managed"));
+        assert_eq!(
+            disk.client_id.as_deref(),
+            Some("11111111-2222-3333-4444-555555555555")
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// A bad override names its env var, never its value.
     #[test]
     fn a_bad_env_override_names_the_var() {

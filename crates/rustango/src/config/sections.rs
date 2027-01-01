@@ -796,6 +796,7 @@ with_setters!(MailSettings {
 /// ```
 ///
 /// Keep keys out of the file: `RUSTANGO__STORAGE__DISKS__UPLOADS__ACCOUNT_KEY`.
+/// On Azure, `identity = "workload"` or `"managed"` needs no key at all.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 #[non_exhaustive]
@@ -838,6 +839,12 @@ pub struct DiskSettings {
     pub account: Option<String>,
     /// azure: base64 account key. Set it through an env var.
     pub account_key: Option<String>,
+    /// azure: sign in without a key: `"workload"` (AKS, from its `AZURE_*`
+    /// variables) or `"managed"`. Not together with `account_key`.
+    pub identity: Option<String>,
+    /// azure: which identity. `managed`: a user-assigned one, else the
+    /// system's. `workload`: in place of `AZURE_CLIENT_ID`.
+    pub client_id: Option<String>,
     /// azure: blob container.
     pub container: Option<String>,
 }
@@ -1464,6 +1471,8 @@ impl fmt::Debug for DiskSettings {
             .field("path_style", &self.path_style)
             .field("account", &self.account)
             .field("account_key", &redacted(&self.account_key))
+            .field("identity", &self.identity)
+            .field("client_id", &self.client_id)
             .field("container", &self.container)
             .finish()
     }
