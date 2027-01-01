@@ -699,6 +699,7 @@ with_setters!(WorkersSettings {
 
 /// Mailer. User-wired: read by `email::from_settings`, which you call,
 /// and by the `sendtestemail` verb. No framework mail path builds one.
+/// A filled section stops a build without the `email` feature.
 #[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 #[non_exhaustive]

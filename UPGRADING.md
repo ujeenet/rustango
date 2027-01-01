@@ -160,6 +160,9 @@ Most apps change nothing. There is no migration.
 - **URLs with spaces are refused.** `validate_url`, the `url` validator and url
   form fields no longer trim. Trim the input yourself if people paste spaces.
   A stored URL with a space fails when its row is saved again.
+- **`[mail]` needs the `email` feature.** With the section filled, also by a
+  `RUSTANGO__MAIL__*` variable, and the feature off, the app refuses to start.
+  Turn the feature on or remove the section.
 - **`MediaPerms` checks the tenant of the credential.** On a tenant's route an
   `AuthenticatedUser` without a `TenantSlug`, or with another tenant's, gets
   `403`, superusers too. `require_auth` sets both. If your own layer inserts the

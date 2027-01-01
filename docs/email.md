@@ -84,6 +84,7 @@ without `email-smtp`). `backend` accepts `console` (the default off the prod tie
 
 ### The `[mail]` settings
 
+A build without the `email` feature refuses to start when this section is filled.
 `from_settings` reads the `[mail]` section of your `config/*.toml` files. Here is
 every key. In development you need none of them, because the console is the
 default. For SMTP you need at least `backend` and `smtp_host`:
