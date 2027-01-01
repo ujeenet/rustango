@@ -36,6 +36,7 @@ mod scenarios {
     use rustango::sql::{
         raw_execute_pool, Auto, DialectKind, ExecError, FetcherPool as _, Pool, SqlError,
     };
+    use rustango::testkit::matrix;
     use rustango::Model;
 
     #[derive(Model, Debug, Clone)]
@@ -134,15 +135,6 @@ mod scenarios {
 
     /// `lag("points", default 0)` partitioned per player —
     /// previous-row navigation with an out-of-range default.
-    async fn is_mariadb(pool: &Pool) -> bool {
-        pool.dialect().kind() == DialectKind::Mysql && {
-            let v: Vec<(String,)> = rustango::sql::raw_query_pool("SELECT VERSION()", vec![], pool)
-                .await
-                .expect("version");
-            v[0].0.contains("MariaDB")
-        }
-    }
-
     pub async fn check_lag_with_default(pool: &Pool) {
         let rows = Score::objects()
             .aggregate()
@@ -367,7 +359,7 @@ mod scenarios {
                      if LATERAL now works there, update the dialect support matrix"
                 ),
             }
-        } else if is_mariadb(pool).await {
+        } else if matrix::is_mariadb(pool).await {
             let err = res.map(|rows: Vec<Tenant>| rows.len()).unwrap_err();
             assert!(
                 err.to_string()

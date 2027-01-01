@@ -43,7 +43,7 @@ use rustango::tenancy::{
     manage, provision_store, AppAdmin, DatabaseNameTemplate, FirstAdmin, NamingError, Operator,
     TenantDb,
 };
-use rustango::testkit::matrix::Needs;
+use rustango::testkit::matrix::{is_mariadb, Needs};
 use rustango::{sql, testkit, tri_dialect_test};
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -1437,10 +1437,7 @@ async fn a_role_based_admin_may_provision(pool: &Pool) {
         format!("tp{pid}u1"),
         format!("tp{pid}u2"),
     );
-    let version: Vec<(String,)> = sql::raw_query_pool("SELECT VERSION()", vec![], &env.registry)
-        .await
-        .unwrap();
-    let mariadb = version[0].0.contains("MariaDB");
+    let mariadb = is_mariadb(&env.registry).await;
     for sql in [
         format!("DROP USER IF EXISTS '{direct}'@'%', '{nested}'@'%'"),
         format!("DROP ROLE IF EXISTS '{outer}', '{dba}'"),

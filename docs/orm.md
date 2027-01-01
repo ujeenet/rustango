@@ -480,7 +480,7 @@ let mixed = qs_a
     .fetch(&pool).await?;
 ```
 
-**Tri-dialect**: PostgreSQL + SQLite support all four operators on every version **Rustango** supports. MySQL 8.0+ supports `UNION`/`UNION ALL`; `INTERSECT`/`EXCEPT` landed in MySQL 8.0.31. Older MySQL versions surface the driver's syntax error at fetch time. There is no client-side gate.
+**Tri-dialect**: PostgreSQL + SQLite support all four operators on every version **Rustango** supports. MySQL 8.0+ supports `UNION`/`UNION ALL`; `INTERSECT`/`EXCEPT` landed in MySQL 8.0.31. Older MySQL versions surface the driver's syntax error at fetch time. There is no client-side gate. On MariaDB, `exists` and relation filters refuse a set operation that holds another one or a branch with its own limit (error 1054): its inner query cannot see the outer row.
 
 **Filter each queryset before you combine them.** After a set operation you can still sort, limit, skip, lock, or call `.none()`: these work on the merged rows. A filter, a join, `.distinct()`, `.select_related(..)`, `.with_trashed()` or a scope change is an error, `QueryError::AfterSetOperation`, because it would reach only the first queryset. `.find(..)`, `.contains_pk(..)` and `.in_bulk(..)` add a filter themselves, so they fail too. So does a prefetch whose child queryset is a set operation. `.earliest(..)` and `.latest(..)` work on a column that cannot be NULL. Sort the merged rows by the model's own columns: `.order_by("author__name")` there is `QueryError::RelatedOrderAfterSetOperation`, because the merged rows have no author to look at.
 

@@ -542,13 +542,7 @@ async fn json_contains_agrees_on_every_backend(pool: &Pool) {
     use rustango::sql::CounterPool as _;
     let parse = |text: &str| serde_json::from_str::<Value>(text).expect(text);
     let mysql = pool.dialect().kind() == DialectKind::Mysql;
-    let mariadb = mysql && {
-        let sql = "SELECT CAST(VERSION() AS CHAR)";
-        let v: Vec<(String,)> = sql::raw_query_pool(sql, vec![], pool)
-            .await
-            .expect("version");
-        v[0].0.contains("MariaDB")
-    };
+    let mariadb = matrix::is_mariadb(pool).await;
     let mut wrong = Vec::new();
     for (stored, value, want, want_mysql) in CONTAINS {
         let all = QuerySet::<Demo>::default();

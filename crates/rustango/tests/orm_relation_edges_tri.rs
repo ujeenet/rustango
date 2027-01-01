@@ -561,6 +561,29 @@ async fn a_write_filtered_by_a_join_named_like_the_table(pool: &Pool) {
     assert_eq!(names(Writer::objects(), pool).await, ["Rob"]);
 }
 
+/// The shapes that need a derived table.
+async fn nested_set_operations(
+    pool: &Pool,
+    titled: impl Fn(&str) -> QuerySet<Work>,
+    has: impl Fn(QuerySet<Work>) -> QuerySet<Writer>,
+) {
+    let sliced = |t: &str| titled(t).order_by(&[("id", false)]).limit(1);
+    let inner = titled("tide").union(titled("sun"));
+    for (shape, set) in [
+        ("nested", titled("moon").union_all(inner)),
+        ("limited head", sliced("moon").union(titled("sun"))),
+        ("limited branch", titled("moon").union(sliced("sun"))),
+        (
+            "mixed",
+            titled("moon")
+                .union(titled("sun"))
+                .intersection(titled("sun")),
+        ),
+    ] {
+        assert_eq!(names(has(set), pool).await, ["Ann"], "{shape}");
+    }
+}
+
 /// Every branch of a set operation reads only the outer row's children.
 async fn a_relation_filter_over_a_set_operation(pool: &Pool) {
     seed_writers(pool).await;
@@ -574,15 +597,10 @@ async fn a_relation_filter_over_a_set_operation(pool: &Pool) {
     let either = || titled("moon").union(titled("sun"));
     assert_eq!(names(has(either()), pool).await, ["Ann"], "union");
     assert_eq!(names(has_not(either()), pool).await, ["Bob", "Cid"]);
-    let nested = || titled("moon").union_all(titled("tide").union(titled("sun")));
-    assert_eq!(names(has(nested()), pool).await, ["Ann"], "nested");
-    let sliced = |t: &str| titled(t).order_by(&[("id", false)]).limit(1);
-    let first = || sliced("moon").union(titled("sun"));
-    assert_eq!(names(has(first()), pool).await, ["Ann"], "limited head");
-    let last = || titled("moon").union(sliced("sun"));
-    assert_eq!(names(has(last()), pool).await, ["Ann"], "limited branch");
-    let mixed = || either().intersection(titled("sun"));
-    assert_eq!(names(has(mixed()), pool).await, ["Ann"], "mixed");
+    // MariaDB cannot name the outer row inside a derived table (1054).
+    if !matrix::is_mariadb(pool).await {
+        nested_set_operations(pool, &titled, &has).await;
+    }
     let rest = || titled("sea").difference(titled("sea").filter("author__name", "Bob"));
     assert_eq!(names(has(rest()), pool).await, ["Ann"], "difference");
     let both = || Work::objects().intersection(titled("sun"));

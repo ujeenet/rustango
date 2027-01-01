@@ -375,12 +375,7 @@ async fn correlated_same_table_in_dml(pool: &Pool) {
             .unwrap();
         rows.iter().map(|r| r.rank).collect::<Vec<i64>>()
     };
-    let mariadb = pool.dialect().kind() == DialectKind::Mysql && {
-        let v: Vec<(String,)> = sql::raw_query_pool("SELECT VERSION()", Vec::new(), pool)
-            .await
-            .unwrap();
-        v[0].0.contains("MariaDB")
-    };
+    let mariadb = matrix::is_mariadb(pool).await;
     if pool.dialect().kind() == DialectKind::Mysql && !mariadb {
         let e = r.expect_err("MySQL refuses a correlated IN over the target");
         assert!(e.to_string().contains("1093"), "{e}");

@@ -300,7 +300,7 @@ async fn a_test_table_has_its_check(pool: &Pool) {
     again.expect("the table is there");
     let refused = reading(0).insert(pool).await;
     assert!(
-        matches!(&refused, Err(e) if e.to_string().to_lowercase().contains("check")),
+        matches!(&refused, Err(e) if e.to_string().contains("oss_reading_positive")),
         "{refused:?}"
     );
     reading(1).insert(pool).await.expect("a good row");

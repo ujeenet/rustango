@@ -11,6 +11,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `[storage.disks.<name>] identity = "workload"` or `"managed"`, with an optional `client_id`: an Azure disk needs no account key.
 - `MediaDecision::Unavailable`: a media policy that cannot decide answers `503`.
 - `testkit`: test tables have the model's CHECK rules on all three databases.
+- `testkit::matrix::is_mariadb(pool)` tells MariaDB from MySQL.
 - The admin offers "restore" for files and folders of the media library in the trash.
 
 ### Changed
@@ -30,7 +31,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - Audit log: a `Decimal` field without a declared scale is logged only when its value changed. On MySQL, each save logged it with an old value padded to 28 places.
 - Audit log: a decimal typed with more or fewer trailing zeros than the stored one is no change. Without a declared scale it is logged without trailing zeros.
-- MySQL: a set operation inside another one, or with its own limit, works in `exists` and relation filters. Before, it failed with error 1222.
+- MySQL: a set operation inside another one, or with its own limit, works in `exists` and relation filters. Before, it failed with error 1222. MariaDB still refuses it.
 - A foreign key named like its model's own table works in `select_related`, lookups, `order_by` and the admin list. Before, the database refused the query.
 - `Jwks` and SSO: when the key set cannot be refreshed, the last good one stays in use, up to 24 hours after it was fetched. Before, every token was refused.
 - `MediaPerms` answers `503`, not `403`, when the permissions cannot be read.
