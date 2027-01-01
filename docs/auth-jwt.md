@@ -265,12 +265,16 @@ refused. In a key set, an Ed25519 key is an `OKP` key with `crv: Ed25519`.
   HS256 included, is `JwtError::UnsupportedAlg`. A public key is never used
   as an HMAC secret.
 - **Key rotation.** The set is cached for its `Cache-Control: max-age`
-  (5 minutes to 1 day, 1 hour without one). A token with an unknown `kid`
+  (5 minutes to 12 hours, 1 hour without one). A token with an unknown `kid`
   refetches the set at most once a minute; until then it fails with
   `JwtError::UnknownKey`.
+- **Provider down.** When a refresh fails, the last good set stays in use and the
+  next try comes 30 seconds later. This ends 24 hours after the last good
+  fetch: then every token fails with `JwtError::Key`. So a key the provider
+  revoked can work for up to 24 hours while the provider cannot be reached.
 - **Network.** The fetch refuses private and loopback hosts; list an internal
-  identity provider in `RUSTANGO_OUTBOUND_ALLOW`. A failed fetch is
-  `JwtError::Key`.
+  identity provider in `RUSTANGO_OUTBOUND_ALLOW`. A failed fetch with no
+  good set to fall back on is `JwtError::Key`.
 - **Keys.** RSA keys need 2048 bits or more. Convert a SEC1
   `EC PRIVATE KEY` first: `openssl pkcs8 -topk8 -nocrypt -in ec.pem`.
 - **Audience required.** An identity provider signs tokens for every app it

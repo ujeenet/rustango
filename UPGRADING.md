@@ -153,6 +153,15 @@ untouched.
 
 ---
 
+## 0.99.6
+
+Most apps change nothing. There is no migration.
+
+- **JWKS:** while the identity provider is down, its last good keys work for up
+  to 24 hours after they were fetched.
+
+---
+
 ## 0.99.5
 
 Most apps change nothing, but read the list. There is no migration.

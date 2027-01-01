@@ -4,6 +4,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+
+### Changed
+
+- A JWKS key set is cached for 12 hours at most, not 24.
+
+### Fixed
+
+- `Jwks` and SSO: when the key set cannot be refreshed, the last good one stays in use, up to 24 hours after it was fetched. Before, every token was refused.
+
 ## [0.99.5] — 2026-12-31
 
 ### Added
