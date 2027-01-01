@@ -376,8 +376,17 @@ impl Builder {
 }
 
 fn validate_ledger_name(name: &str) {
+    // SQL identifier syntax: leading letter or `_`, then letters /
+    // digits / `_`. Postgres limits identifiers to 63 bytes.
+    let bytes = name.as_bytes();
+    let valid = !bytes.is_empty()
+        && bytes.len() <= 63
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_');
     assert!(
-        crate::core::is_plain_identifier(name) && name.len() <= crate::core::MAX_IDENT,
+        valid,
         "Builder::ledger({name:?}) is not a valid SQL identifier — \
          must match [A-Za-z_][A-Za-z0-9_]* and be ≤ 63 bytes"
     );
@@ -885,8 +894,8 @@ fn preview_migration_at(
     // `applied_at` included — a plan that omits a column the apply then
     // writes is a plan of a different statement.
     statements.push(format!(
-        "INSERT INTO {ledger} (name, applied_at) VALUES ({}, <now>)",
-        dialect.quote_literal(&mig.name)
+        "INSERT INTO {ledger} (name, applied_at) VALUES ('{}', <now>)",
+        mig.name.replace('\'', "''")
     ));
     if mig.atomic {
         statements.push("COMMIT".to_string());
@@ -2181,7 +2190,7 @@ fn faked_preview(
     ledger: &str,
     dialect: &dyn crate::sql::Dialect,
 ) -> MigrationPreview {
-    let literal = |s: &str| dialect.quote_literal(s);
+    let literal = |s: &str| format!("'{}'", s.replace('\'', "''"));
     let (insert, _) = fake_statements(dialect, ledger, &literal(&mig.name));
     let mut statements = vec![
         "-- its end state is already present: recorded without running its SQL".to_owned(),
@@ -6398,8 +6407,8 @@ pub(crate) async fn rollback_previews(
         for s in &mut p.statements {
             if s.starts_with(&insert) {
                 *s = format!(
-                    "DELETE FROM {ledger} WHERE name = {}",
-                    pool.dialect().quote_literal(&target.name)
+                    "DELETE FROM {ledger} WHERE name = '{}'",
+                    target.name.replace('\'', "''")
                 );
             }
         }

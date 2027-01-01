@@ -4,7 +4,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-## [0.99.5] — 2026-12-29
+## [0.99.5] — 2026-12-31
 
 ### Added
 
