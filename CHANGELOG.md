@@ -12,6 +12,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - `m2m_changed` inside an `atomic` block is sent after the commit. A rolled-back change sends none.
 - `Media::objects()` and `MediaCollection::objects()` hide rows in the trash.
+- `ModelFormFor` leaves out superuser-only fields (`register_admin_superuser_fields!`) until `acting_superuser(true)`, as `ModelForm` does.
 
 ### Fixed
 

@@ -165,6 +165,9 @@ There is no migration.
 - **Deleting a file or folder in the admin** or through a ViewSet moves it to the
   trash; run `purge_orphans` to remove old files. The slug of a folder in the
   trash is taken until `create_collection` uses it again.
+- **`ModelFormFor`** leaves out the fields of `register_admin_superuser_fields!`,
+  such as `is_superuser`. Call `.acting_superuser(true)` when a superuser sends
+  the form.
 - **Library migrations on engine v2:** when a project made the library's tables on
   engine v1, `apply` records the files the tables already match. Tables that
   match no release are refused, with the difference.
