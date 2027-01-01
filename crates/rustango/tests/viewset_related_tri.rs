@@ -208,6 +208,39 @@ pub struct MemoIn {
     pub pinned: bool,
 }
 
+/// Its FK is named like its own table.
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "vrel_node")]
+pub struct Node {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(max_length = 64)]
+    pub name: String,
+    pub vrel_node: Option<ForeignKey<Node>>,
+}
+
+#[derive(rustango::Serializer, serde::Deserialize, Default, Debug)]
+#[serializer(model = Node)]
+pub struct NodeBrief {
+    pub name: String,
+    #[serializer(nested)]
+    pub vrel_node: Option<NodeTop>,
+}
+
+#[derive(rustango::Serializer, serde::Deserialize, Default, Debug)]
+#[serializer(model = Node)]
+pub struct NodeTop {
+    pub name: String,
+}
+
+#[derive(rustango::Serializer, serde::Deserialize, Default, Debug)]
+#[serializer(model = Node)]
+pub struct NodeOut {
+    pub id: i64,
+    #[serializer(nested)]
+    pub vrel_node: Option<NodeBrief>,
+}
+
 impl PostOut {
     fn viewer(_: &Post, ctx: &SerializerContext) -> i64 {
         ctx.user_id().map_or(0, rustango::core::UserId::get)
@@ -576,9 +609,51 @@ async fn a_perm_field_is_refused_on_write_without_the_codename(pool: &Pool) {
     );
 }
 
+/// A relation named like its own table loads two hops deep, and the list
+/// filters and orders by it.
+async fn a_relation_named_like_its_own_table(pool: &Pool) {
+    testkit::matrix::fresh_table::<Node>(pool).await;
+    for (id, name, up) in [(1, "root", None), (2, "mid", Some(1)), (3, "tip", Some(2))] {
+        let (name, vrel_node) = (name.into(), up.map(ForeignKey::new));
+        let node = Node {
+            id,
+            name,
+            vrel_node,
+        };
+        node.insert(pool).await.expect("node");
+    }
+    let app = ViewSet::for_model(Node::SCHEMA, &["id", "vrel_node"])
+        .read_only()
+        .filter_fields(&["vrel_node"])
+        .ordering_fields(&["vrel_node"])
+        .serializer::<NodeOut>()
+        .select_related(&["vrel_node__vrel_node"])
+        .router("/nodes", pool.clone());
+    let (status, body) = get(app.clone(), "/nodes/3", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["vrel_node"]["name"], "mid", "{body}");
+    assert_eq!(body["vrel_node"]["vrel_node"]["name"], "root", "{body}");
+    for (query, want) in [
+        ("vrel_node=1", vec![2]),
+        ("vrel_node__isnull=false&ordering=vrel_node", vec![2, 3]),
+        ("vrel_node__isnull=false&ordering=-vrel_node", vec![3, 2]),
+    ] {
+        let (status, body) = get(app.clone(), &format!("/nodes?{query}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        let rows = body["results"].as_array().expect("results");
+        let ids: Vec<_> = rows.iter().filter_map(|r| r["id"].as_i64()).collect();
+        assert_eq!(ids, want, "{query}: {body}");
+        assert!(
+            rows.iter().all(|r| r["vrel_node"]["name"].is_string()),
+            "{body}"
+        );
+    }
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
+        a_relation_named_like_its_own_table,
         nested_and_many_fields_fill,
         a_list_takes_a_fixed_number_of_queries,
         related_rows_stay_inside_their_scopes,

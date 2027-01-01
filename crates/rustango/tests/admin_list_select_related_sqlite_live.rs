@@ -9,6 +9,7 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::{ListSelectRelated, Model as _};
 use rustango::sql::{ForeignKey, Pool};
+use rustango::testkit::matrix::fresh_table;
 use rustango::{sql, Auto, Model};
 use tower::ServiceExt;
 
@@ -63,6 +64,57 @@ pub struct LsrOnlyPost {
     #[rustango(max_length = 200)]
     title: String,
     author_id: ForeignKey<LsrAuthor, i64>,
+}
+
+// Its FK is named like its own table.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "lsr_node",
+    display = "name",
+    admin(list_display = "name,lsr_node")
+)]
+#[allow(dead_code)]
+pub struct LsrNode {
+    #[rustango(primary_key)]
+    id: i64,
+    #[rustango(max_length = 200)]
+    name: String,
+    lsr_node: Option<ForeignKey<LsrNode>>,
+}
+
+/// The list shows the target's label and sorts by it, not by the row's own
+/// name or the stored key.
+#[tokio::test]
+async fn an_fk_named_like_its_own_table_shows_and_sorts_by_its_label() {
+    let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
+    fresh_table::<LsrNode>(&pool).await;
+    for (id, name, up) in [
+        (1, "zoe", None),
+        (2, "amy", None),
+        (3, "bob", Some(1)),
+        (4, "cid", Some(2)),
+    ] {
+        let (name, lsr_node) = (name.into(), up.map(ForeignKey::new));
+        let node = LsrNode { id, name, lsr_node };
+        node.insert(&pool).await.expect("node");
+    }
+    // `bob` is under `zoe` (key 1), `cid` under `amy` (key 2).
+    for (sort, want) in [("lsr_node", ["cid", "bob"]), ("-lsr_node", ["bob", "cid"])] {
+        let body = body_of(pool.clone(), &format!("/lsr_node?sort={sort}")).await;
+        let cells = cells(&body);
+        let rows: Vec<_> = cells.chunks(2).collect();
+        assert_eq!(rows.len(), 4, "{body}");
+        let linked = rows
+            .iter()
+            .filter(|r| ["bob", "cid"].iter().any(|n| r[0].contains(n)));
+        for (row, name) in linked.zip(want) {
+            let up = if name == "bob" { "zoe" } else { "amy" };
+            assert!(
+                row[0].contains(name) && row[1].contains(up),
+                "{sort}: {row:?}"
+            );
+        }
+    }
 }
 
 #[test]
