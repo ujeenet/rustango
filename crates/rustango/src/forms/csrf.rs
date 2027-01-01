@@ -14,7 +14,7 @@
 //! [`CsrfConfig::secure`] on the middleware and CBV paths (default `true`)
 //! and from [`crate::auth::signed_cookie::secure_cookies`] in [`ensure_token`]; no
 //! path inspects the request's URL scheme. Token is 32 bytes of
-//! `OsRng` rendered as URL-safe base64 (no padding).
+//! the OS random source rendered as URL-safe base64 (no padding).
 //!
 //! Wire it as an axum layer:
 //!
@@ -35,6 +35,7 @@
 
 #[cfg(feature = "sessions")]
 use crate::auth::session_store::CurrentSession;
+use crate::crypto::random::os_fill;
 use crate::http::api_errors::ApiError;
 use crate::http::urls;
 #[cfg(feature = "template_views")]
@@ -51,7 +52,6 @@ use axum::extract::Request;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode, Uri};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use rand::RngCore;
 use tower::Service;
 
 use crate::middleware::after::take_ready;
@@ -1052,7 +1052,7 @@ use crate::http::url_codec::url_decode_strict;
 /// Generate a fresh 32-byte token, base64url-encoded (no padding).
 pub(crate) fn mint_token() -> String {
     let mut bytes = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    os_fill(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
 }
 

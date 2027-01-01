@@ -12,6 +12,13 @@
     feature = "csrf",
     feature = "sse"
 ))]
+use crate::crypto::random::os_fill;
+#[cfg(any(
+    feature = "admin",
+    feature = "tenancy",
+    feature = "csrf",
+    feature = "sse"
+))]
 use std::fs;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -67,7 +74,7 @@ pub(crate) fn load_or_create_key_file(path: &Path, what: &str, var: &str) -> io:
         Err(e) => return Err(e),
     }
     let mut buf = vec![0u8; 32];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut buf);
+    os_fill(&mut buf);
     if let Some(parent) = path.parent() {
         create_private_dir(parent);
     }
@@ -93,7 +100,7 @@ pub(crate) fn load_or_create_key_file(path: &Path, what: &str, var: &str) -> io:
 fn persist_secret(path: &Path, bytes: &[u8]) -> io::Result<Vec<u8>> {
     use std::io::Write as _;
     let mut nonce = [0u8; 8];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut nonce);
+    os_fill(&mut nonce);
     let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
     let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
     tmp_name.push(format!(".{}.{suffix}.tmp", std::process::id()));

@@ -37,9 +37,9 @@ pub fn key(label: &str) -> [u8; 32] {
 pub fn password(label: &str) -> String {
     static PASSWORDS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
     kept(&PASSWORDS, label, || loop {
-        use rand::Rng as _;
-        let password: String = rand::rngs::OsRng
-            .sample_iter(rand::distributions::Alphanumeric)
+        use rand::RngExt as _;
+        let password: String = rand::rng()
+            .sample_iter(rand::distr::Alphanumeric)
             .take(24)
             .map(char::from)
             .collect();

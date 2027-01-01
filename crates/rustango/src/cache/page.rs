@@ -88,6 +88,7 @@
 //! [`never_cache`]: crate::cache::page::never_cache
 //! [`vary_on`]: crate::cache::page::vary_on
 
+use crate::crypto::random::os_fill;
 use crate::http::{urls, vary};
 use crate::middleware::csp_nonce::Nonce;
 use std::convert::Infallible;
@@ -739,11 +740,10 @@ const X_CACHE_STATUS: HeaderName = HeaderName::from_static("x-cache-status");
 /// Stands in for the request's CSP nonce in a stored page. Random per
 /// process, so a page cannot carry it on purpose.
 fn cached_nonce() -> &'static str {
-    use rand::RngCore as _;
     static TOKEN: OnceLock<String> = OnceLock::new();
     TOKEN.get_or_init(|| {
         let mut raw = [0u8; 16];
-        rand::rngs::OsRng.fill_bytes(&mut raw);
+        os_fill(&mut raw);
         let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
         format!("__RUSTANGO_CACHED_NONCE_{hex}__")
     })

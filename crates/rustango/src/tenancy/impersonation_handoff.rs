@@ -41,6 +41,7 @@ use crate::auth::jti_store;
 use crate::auth::jti_store::JtiStore;
 use crate::auth::signed_cookie::SealedToken;
 use crate::core::tenant::TenantSlug;
+use crate::crypto::random::os_fill;
 use std::sync::Arc;
 
 use base64::Engine;
@@ -189,9 +190,8 @@ impl HandoffPayload {
 /// someone who saw one handoff URL predict the next and slip past the
 /// single-use check.
 pub(crate) fn random_id<const N: usize>() -> String {
-    use rand::{rngs::OsRng, RngCore};
     let mut bytes = [0u8; N];
-    OsRng.fill_bytes(&mut bytes[..]);
+    os_fill(&mut bytes[..]);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 

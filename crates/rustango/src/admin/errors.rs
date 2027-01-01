@@ -4,6 +4,7 @@
 //! `IntoResponse` impl maps each variant to an HTTP status and a small
 //! JSON payload.
 
+use crate::crypto::random::os_fill;
 use crate::sql::{sqlx, ExecError};
 use crate::styles;
 use axum::http::StatusCode;
@@ -315,12 +316,11 @@ fn page_message(message: &str, body: ApiError) -> Response {
 
 /// Short id put in both the log line and the client response, so an
 /// operator can find the log entry from what the user reports without
-/// any internal detail reaching that user. 8 bytes of `OsRng` as 16 hex
+/// any internal detail reaching that user. 8 random bytes as 16 hex
 /// chars: short enough to read aloud.
 fn short_correlation_id() -> String {
-    use rand::{rngs::OsRng, RngCore};
     let mut bytes = [0u8; 8];
-    OsRng.fill_bytes(&mut bytes);
+    os_fill(&mut bytes);
     let mut out = String::with_capacity(16);
     for b in bytes {
         out.push_str(&format!("{b:02x}"));
