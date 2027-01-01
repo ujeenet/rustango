@@ -5,6 +5,10 @@ All notable changes to `rustango-dynmodels`. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] — 2027-01-01
+
+It needs rustango 0.99.6.
+
 ### Changed
 
 - Totals keep an `order_by` set on the query before. A column that is not in the result is refused; before, the order was dropped.

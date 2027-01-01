@@ -4,6 +4,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.6] — 2027-01-01
+
 ### Added
 
 - `[storage.disks.<name>] identity = "workload"` or `"managed"`, with an optional `client_id`: an Azure disk needs no account key.
