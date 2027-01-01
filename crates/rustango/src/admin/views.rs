@@ -17,6 +17,7 @@ use crate::auth::grants::{Acting, AdminGrantWrite, By, GrantCheckError};
 use crate::auth::permissions;
 use crate::auth::{grants, object_permissions};
 #[cfg(all(any(feature = "tenancy", feature = "admin-staff"), feature = "tenancy"))]
+use crate::core::joins::relation_path;
 use crate::core::tenant::RequestTenant;
 use crate::forms::input_value;
 use crate::http::Form;
@@ -2103,7 +2104,9 @@ impl ListSort {
     /// The target's label column, unless the cell shows the stored key itself.
     fn joined_name(self, joins: &[Join]) -> Option<Expr> {
         let (Relation::Fk { on, .. } | Relation::O2O { on, .. }) = self.field.relation?;
-        let join = joins.iter().find(|j| j.alias == self.field.name)?;
+        let join = joins
+            .iter()
+            .find(|j| relation_path(j.alias) == self.field.name)?;
         let column = *join.project.first()?;
         let shown = join.target.field_by_column(column)?;
         (column != on && orderable(shown.ty)).then_some(Expr::AliasedColumn {

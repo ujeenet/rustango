@@ -3,7 +3,7 @@
 //! rendering, and pager URL composition.
 
 use crate::auth::object_permissions::AdminWrite;
-use crate::{forms, sql, styles};
+use crate::{forms, query, sql, styles};
 use serde_json::{json, Value};
 use std::cmp;
 use std::collections::{HashMap, HashSet};
@@ -612,8 +612,8 @@ pub(crate) fn build_fk_joins(
         .map(|t| {
             // `field.name` is a valid SQL identifier and unique within
             // the model (it's a Rust struct field), so it makes a
-            // clean alias.
-            let alias = t.field.name;
+            // clean alias, unless the table has that name already.
+            let alias = query::relation_alias(model, t.field, t.field.name).unwrap_or(t.field.name);
             Join {
                 target: t.target,
                 alias,
