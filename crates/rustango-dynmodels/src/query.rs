@@ -11,8 +11,10 @@ use rustango::core::{
     Op, OrderItem, QueryError, SearchClause, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
 };
 use rustango::query::QuerySet;
-use rustango::sql::{DialectKind, Pool, SqlExecutor};
+use rustango::sql::{DialectKind, Pool, ReusableExecutor, SqlExecutor};
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 
 /// The `T` of a runtime queryset; the schema comes from the model.
 pub(crate) struct Unbound;
@@ -24,7 +26,8 @@ impl Model for Unbound {
 }
 
 /// A lazy query over a [`DynModel`]'s table, with the derived-model lookup
-/// grammar. Soft-deleted rows are hidden; credential columns are neither
+/// grammar. Soft-deleted rows are hidden unless [`Self::with_trashed`] or
+/// [`Self::only_trashed`] is set; credential columns are neither
 /// read nor matched unless [`Self::with_secrets`] is set.
 #[derive(Clone)]
 pub struct DynQuerySet {
@@ -37,7 +40,7 @@ pub struct DynQuerySet {
     touched: Option<(&'static str, String)>,
     pub(super) joins: Vec<Joined>,
     columns: Columns,
-    lock: bool,
+    pub(super) distinct: bool,
 }
 
 /// What a row holds.
@@ -67,20 +70,54 @@ impl DynQuerySet {
             touched: None,
             joins: Vec::new(),
             columns: Columns::default(),
-            lock: false,
+            distinct: false,
         }
     }
 
-    /// Also the rows marked as deleted.
-    pub(crate) fn every_row(mut self) -> Self {
+    /// Soft-deleted rows too. No effect on a model without soft delete.
+    #[must_use]
+    pub fn with_trashed(mut self) -> Self {
         self.qs = self.qs.with_trashed();
+        self
+    }
+
+    /// Only soft-deleted rows. No effect on a model without soft delete.
+    #[must_use]
+    pub fn only_trashed(mut self) -> Self {
+        self.qs = self.qs.only_trashed();
+        self
+    }
+
+    /// Lock the rows until your transaction ends (`FOR UPDATE`): run it with
+    /// an `_on` form. SQLite has no row locks, so there it only logs a
+    /// warning. PostgreSQL refuses it with `distinct` or `left_join`.
+    #[must_use]
+    pub fn select_for_update(mut self) -> Self {
+        self.qs = self.qs.select_for_update();
+        self
+    }
+
+    /// Leave out the rows that another transaction has locked. It also locks,
+    /// as [`Self::select_for_update`] does.
+    #[must_use]
+    pub fn skip_locked(mut self) -> Self {
+        self.qs = self.qs.skip_locked();
+        self
+    }
+
+    /// A driver error at once when another transaction has locked a row. It
+    /// also locks; [`Self::skip_locked`] wins over it.
+    #[must_use]
+    pub fn nowait(mut self) -> Self {
+        self.qs = self.qs.nowait();
         self
     }
 
     /// Keep the rows as they are until the transaction ends, and read what
     /// others wrote since it began.
     pub(crate) fn locked(mut self) -> Self {
-        self.lock = true;
+        // SQLite has one writer, so there it needs no lock.
+        self.qs = self.qs.select_for_update().silent_on_sqlite();
         self
     }
 
@@ -145,6 +182,16 @@ impl DynQuerySet {
     pub fn defer(mut self, names: &[&str]) -> Self {
         let names = names.iter().map(|&n| n.to_owned());
         self.columns.but.extend(names);
+        self
+    }
+
+    /// Each different row once, by the columns it reads: with
+    /// [`Self::columns`], each different mix of those. A column you only
+    /// order by counts as one of them.
+    #[must_use]
+    pub fn distinct(mut self) -> Self {
+        self.distinct = true;
+        self.qs = self.qs.distinct();
         self
     }
 
@@ -318,6 +365,29 @@ impl DynQuerySet {
         self.order(field, true)
     }
 
+    /// In a fixed order: its own, else by the key. Distinct rows that do not
+    /// show their key go by what they show: the key would tell equal ones apart.
+    fn in_order(mut self) -> Self {
+        let Some(shown) = self.shown_without_key() else {
+            self.qs = seam::ordered_or_by_pk(self.qs);
+            return self;
+        };
+        let kind = self.model.pin.kind();
+        let plain = shown.iter().filter(|p| !not_filterable(kind, p.field.ty));
+        plain.fold(self, |rows, p| rows.order(&p.name, false))
+    }
+
+    /// What distinct rows with no order show, when the key is not in it.
+    fn shown_without_key(&self) -> Option<Vec<Picked>> {
+        if !self.distinct || self.qs.has_order_by() {
+            return None;
+        }
+        // `compile` tells what is wrong with them.
+        let shown = self.picked().ok()?;
+        let is_key = |p: &Picked| p.of.is_none() && p.field.primary_key;
+        (!shown.iter().any(is_key)).then_some(shown)
+    }
+
     #[must_use]
     pub fn limit(mut self, n: i64) -> Self {
         self.qs = self.qs.limit(n);
@@ -427,8 +497,11 @@ impl DynQuerySet {
     ) -> Result<(Vec<Picked>, Option<&'static FieldSchema>), DynModelError> {
         let key = self.model.key().ok();
         let c = self.compile_parts()?;
-        let whole =
-            c.select.order_by.is_empty() && c.select.limit.is_none() && c.select.offset.is_none();
+        // The key would tell equal rows apart.
+        let whole = c.select.order_by.is_empty()
+            && c.select.limit.is_none()
+            && c.select.offset.is_none()
+            && c.select.distinct.is_none();
         let number = |f: &&FieldSchema| {
             matches!(f.ty, FieldType::I16 | FieldType::I32 | FieldType::I64) && !f.is_credential()
         };
@@ -470,7 +543,6 @@ impl DynQuerySet {
         let fields = self.picked()?;
         let mut select = self.qs.compile()?;
         select.search = self.search.map(|(cols, q)| SearchClause::new(cols, q));
-        select.lock_mode = self.lock.then(super::bulk::locked);
         let own = fields.iter().filter(|p| p.of.is_none());
         select.projection = Some(own.map(|p| p.field.column).collect());
         for join in &mut select.joins {
@@ -544,11 +616,62 @@ impl DynQuerySet {
     /// # Errors
     /// As [`Self::fetch`].
     pub async fn first_on<'c, E: SqlExecutor<'c>>(
-        mut self,
+        self,
         exec: E,
     ) -> Result<Option<DynRow>, DynModelError> {
-        self.qs = seam::ordered_or_by_pk(self.qs).limit(1);
-        Ok(self.fetch_on(exec).await?.into_iter().next())
+        let rows = self.in_order().limit(1).fetch_on(exec).await?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// The last row by the queryset's order, else by primary key. After a
+    /// `limit` or `offset` it is the last of those rows.
+    ///
+    /// # Errors
+    /// As [`Self::fetch`].
+    pub async fn last(self, pool: &Pool) -> Result<Option<DynRow>, DynModelError> {
+        self.last_on(pool).await
+    }
+
+    /// [`Self::last`] on an executor that knows its pool. Boxed as `Send`, so
+    /// a spawned task can await it.
+    ///
+    /// # Errors
+    /// As [`Self::fetch`].
+    pub fn last_on<'a, E: ReusableExecutor + 'a>(
+        self,
+        mut exec: E,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<DynRow>, DynModelError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut rows = self.in_order();
+            let (any, last) = seam::last_row(rows.qs);
+            rows.qs = last;
+            if let Some(any) = any {
+                let mut tail = rows.clone();
+                tail.qs = any;
+                if tail.fetch_on(exec.again()).await?.is_empty() {
+                    return Ok(None);
+                }
+            }
+            Ok(rows.fetch_on(exec.again()).await?.pop())
+        })
+    }
+
+    /// Page `page` (from 1) of `per_page` rows, and how many rows match in
+    /// all: `(rows, total)`, two queries. Without an order the pages go by
+    /// primary key. A `limit` or `offset` set before stays.
+    ///
+    /// # Errors
+    /// As [`Self::fetch`].
+    pub async fn paginate(
+        self,
+        page: i64,
+        per_page: i64,
+        pool: &Pool,
+    ) -> Result<(Vec<DynRow>, i64), DynModelError> {
+        let total = self.clone().count(pool).await?;
+        let mut rows = self.in_order();
+        rows.qs = seam::page_within(rows.qs, page, per_page);
+        Ok((rows.fetch(pool).await?, total))
     }
 
     /// # Errors
@@ -580,7 +703,8 @@ impl DynQuerySet {
     }
 
     /// Delete every matching row; returns how many went. A soft-delete
-    /// model's rows are deleted for real: set the column to retire one.
+    /// model's rows are deleted for real; [`DynModel::delete`] puts one in the
+    /// trash.
     ///
     /// # Errors
     /// As [`Self::count`]; [`DynModelError::StillReferenced`] when other rows

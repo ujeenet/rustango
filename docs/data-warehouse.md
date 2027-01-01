@@ -1054,6 +1054,8 @@ pub async fn use_a_bin(tables: &TableEditor) -> Result<DynTable, DynModelError> 
 From now on `delete` only fills `deleted_at`. The rows are gone for every read: your code, the REST API, previews, views
 and the refresh of a summary table. The views of the table change at once, a summary table with its next refresh.
 
+- In your code, `restore` takes a row out of the bin, `force_delete` deletes it for good, and
+  `objects().only_trashed()` shows what is in there: see [the trash](runtime-models.md#the-trash).
 - A deleted row of a joined table counts as not there. With `.left()` you keep the order, without the name of its customer.
 - Do you need them? `DynQuerySpec::with_deleted()` counts the deleted rows of the first table, and
   `DynJoin::with_deleted()` those of a joined one. "The customer is deleted, but show the name on the old order" is
@@ -1781,7 +1783,7 @@ can show it.
 | `NotImported` | Some rows of the file are wrong, so nothing was saved. | Show the `problems` of the report, or use `keep_good_rows`. |
 | `Join` | A join follows no relation, or you named a column of a table that is not joined. | Look at the relations of the spec. |
 | `NotUnique` | `upsert_many`, `insert_missing`, `get_or_create` or `update_or_create` cannot tell the rows apart by these columns. | Add a unique index, or use another key. |
-| `Deleted` | The key is the one of a soft-deleted row. | Bring that row back first, or use another key. |
+| `Deleted` | The key is the one of a soft-deleted row. | Bring that row back with `restore`, or use another key. |
 | `BrokenRule` | The values break a rule of the table. `columns` says which ones it is about. | Show the text: it has the rule in words. |
 | `StillReferenced` | A delete of a row that rows of other tables point to. | Delete or change those rows first. |
 | `MissingRule` | A spec of your own has a check that the real table does not have. Only the database can keep a check, so nothing would. | Add the check to the table, or take it out of the spec. |

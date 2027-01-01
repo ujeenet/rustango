@@ -141,6 +141,10 @@ pub enum DynModelError {
     #[error("`{table}`: the row with this key is deleted; restore it first")]
     #[non_exhaustive]
     Deleted { table: String },
+    /// `restore` or `force_delete` on a model without a soft-delete column.
+    #[error("`{table}` has no soft-delete column, so it has no trash")]
+    #[non_exhaustive]
+    NoSoftDelete { table: String },
     /// A CSV file that cannot be read or written; `line` counts from 1.
     #[error("the CSV file, line {line}: {why}")]
     #[non_exhaustive]
@@ -370,6 +374,9 @@ pub enum TotalsError {
     /// `values(&[])`.
     #[error("`values` needs at least one column; use `aggregate` for one total row")]
     NoGroupColumn,
+    /// `distinct` before totals, which count rows.
+    #[error("totals take no `distinct` before them: use `values` or `count_distinct`")]
+    Distinct,
     /// No `annotate` call.
     #[error("nothing to count or sum: call `annotate`")]
     NoTotal,

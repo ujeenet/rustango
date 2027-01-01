@@ -1171,11 +1171,24 @@ impl<T: Model> QuerySet<T> {
             && self.head_offset.is_none()
     }
 
-    /// This queryset with its own `offset` dropped.
-    #[must_use]
-    pub(crate) fn without_offset(mut self) -> Self {
-        self.offset = None;
-        self
+    /// What `last` reads: its row is the last one of the second queryset. A
+    /// first one must find a row, else there is no last row.
+    pub(crate) fn last_row(self) -> (Option<Self>, Self) {
+        let from_the_end = |qs: Self| qs.ordered_or_by_pk().flip_order_by().limit(1);
+        // A non-empty tail ends at the table's last row: two bounded reads.
+        if self.is_offset_only() {
+            let any = self.clone().limit(1);
+            let whole = Self {
+                offset: None,
+                ..self
+            };
+            return (Some(any), from_the_end(whole));
+        }
+        // Flipping would move the window to the other end of the table.
+        if self.is_sliced() {
+            return (None, self.ordered_or_by_pk());
+        }
+        (None, from_the_end(self))
     }
 
     /// The [`limit`](Self::limit) set on it.
@@ -1190,9 +1203,7 @@ impl<T: Model> QuerySet<T> {
             || self.head_offset.is_some()
     }
 
-    /// Whether any `ORDER BY` item is registered. The executor's
-    /// `ensure_pk_ordering` uses it to spot "no ordering set" without
-    /// looking at the entry variants.
+    /// Whether any `ORDER BY` item is registered.
     #[must_use]
     pub fn has_order_by(&self) -> bool {
         !self.order_by.is_empty()

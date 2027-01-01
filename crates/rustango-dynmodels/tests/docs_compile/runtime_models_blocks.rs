@@ -180,6 +180,63 @@ mod b_9a2374fe {
     }
 }
 
+// use rustango_dynmodels::{DynModel, DynModelError};
+mod b_61487d07 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynModel, DynModelError};
+    use rustango::sql::Pool;
+
+    async fn trash(orders: &DynModel, pool: &Pool) -> Result<(), DynModelError> {
+        orders.delete(7_i64, pool).await?;                                  // into the trash
+        let bin = orders.objects().only_trashed().fetch(pool).await?;       // only the deleted rows
+        let all = orders.objects().with_trashed().count(pool).await?;       // live and deleted rows
+
+        let back: bool = orders.restore(7_i64, pool).await?;                // row 7 is live again
+        let gone: bool = orders.force_delete(7_i64, pool).await?;           // gone for good
+        let emptied: u64 = orders.objects().only_trashed().delete(pool).await?;
+        Ok(())
+    }
+}
+
+// use rustango_dynmodels::{DynModel, DynModelError};
+mod b_68ebb50f {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynModel, DynModelError};
+    use rustango::sql::Pool;
+
+    async fn lists(orders: &DynModel, pool: &Pool) -> Result<(), DynModelError> {
+        // Each status once.
+        let statuses = orders.objects().columns(&["status"]).distinct().fetch(pool).await?;
+
+        // The newest order, or `None` when there is none.
+        let newest = orders.objects().last(pool).await?;
+
+        // Page 2 with 20 orders, and how many open orders there are in all.
+        let open = orders.objects().filter("status", "open");
+        let (rows, total) = open.paginate(2, 20, pool).await?;
+        Ok(())
+    }
+}
+
+// use rustango_dynmodels::DynModel;
+mod b_8ea89c78 {
+    use crate::prelude::*;
+    use rustango_dynmodels::DynModel;
+    use rustango::sql::{write_transaction, Pool};
+    use serde_json::json;
+
+    async fn take_one(orders: &DynModel, pool: &Pool) -> Result<(), Box<dyn std::error::Error>> {
+        let mut tx = write_transaction(pool).await?;
+        let open = orders.objects().filter("status", "open").skip_locked();
+        if let Some(order) = open.first_on(&mut tx).await? {
+            let id = order.get("id").and_then(|v| v.as_i64()).unwrap();
+            orders.update_on(id, json!({"status": "taken"}).as_object().unwrap(), &mut tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
 // use axum::Extension;
 mod b_9d0e8317 {
     use crate::prelude::*;

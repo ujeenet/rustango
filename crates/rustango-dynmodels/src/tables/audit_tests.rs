@@ -379,6 +379,34 @@ async fn a_marked_row_is_a_soft_delete() {
     }
 }
 
+/// A row that comes back from the trash says so, and one that goes for good
+/// is a delete.
+#[tokio::test]
+async fn the_way_out_of_the_trash_is_in_the_log() {
+    let _g = live_lock().lock().await;
+    for p in ready("the_way_out_of_the_trash_is_in_the_log").await {
+        let (pool, at) = (p.editor.pool(), p.label);
+        let gone = col("deleted_at", DynType::DateTime).nullable();
+        make(&p, "ud_parts", vec![text("sku", 20), gone]).await;
+        let opts = ReflectOptions::default()
+            .soft_delete("deleted_at")
+            .audit(&["sku"]);
+        let parts = model(&p, "ud_parts", opts).await;
+        let kept = parts.insert(&row(json!({"sku": "a"})), pool).await.unwrap();
+        let key = kept.get("id").unwrap().as_i64().unwrap();
+        assert!(!parts.restore(key, pool).await.unwrap(), "{at}: it is live");
+        assert!(parts.delete(key, pool).await.unwrap(), "{at}");
+        assert!(parts.restore(key, pool).await.unwrap(), "{at}");
+        assert!(parts.delete(key, pool).await.unwrap(), "{at}");
+        assert!(parts.force_delete(key, pool).await.unwrap(), "{at}");
+        assert!(!parts.force_delete(key, pool).await.unwrap(), "{at}");
+        let ops: Vec<_> = log(pool, "ud_parts").await;
+        let ops: Vec<_> = ops.iter().map(|(op, ..)| op.as_str()).collect();
+        let want = ["create", "soft_delete", "restore", "soft_delete", "delete"];
+        assert_eq!(ops, want, "{at}");
+    }
+}
+
 /// An import writes an entry for each row when the table's audit is on, also
 /// for a row it updates; else none of its own.
 #[tokio::test]
