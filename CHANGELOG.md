@@ -7,6 +7,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Changed
 
 - `sum_over` and `avg_over` give the same value kind as `sum` and `avg` on every database: `I64`, `F64` or, for the sum of a decimal column, `Decimal`. See UPGRADING.
+- `min_over`, `max_over`, `first_value`, `last_value`, `lag` and `lead` give the kind of their column on every database. SQLite gave a decimal as `F64` and a date as text, MySQL an `i32` as `I64`. See UPGRADING.
 
 ### Fixed
 

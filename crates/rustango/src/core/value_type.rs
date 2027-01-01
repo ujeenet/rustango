@@ -4,7 +4,8 @@
 use super::expr::{BinOp, Expr, ScalarFn};
 use super::funcs::DECIMAL_DIV_PLACES;
 use super::query::{AggFunc, AggregateExpr};
-use super::{DecimalSpec, FieldSchema, FieldType, SqlValue, WindowFn};
+use super::{DecimalSpec, FieldSchema, FieldType, SqlValue, WindowExpr, WindowFn};
+use std::iter;
 
 /// A column's or expression's type, and the scale a sized decimal reads at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,10 +193,21 @@ pub(crate) fn total_type(expr: &AggregateExpr, column: FindColumn<'_>) -> Option
         AggregateExpr::Filtered { inner, .. } | AggregateExpr::Coalesced { inner, .. } => {
             total_type(inner, column)
         }
-        AggregateExpr::Window(w) if w.kind == WindowFn::Sum => {
-            let t = value_type(w.args.first()?, column)?;
-            (t.ty == FieldType::Decimal).then_some(t)
+        AggregateExpr::Window(w) => window_type(w, column),
+        _ => None,
+    }
+}
+
+/// [`total_type`] of a window function. A rank or a count is a plain number.
+fn window_type(w: &WindowExpr, column: FindColumn<'_>) -> Option<ValueType> {
+    let arg = w.args.first()?;
+    match w.kind {
+        WindowFn::Sum => value_type(arg, column).filter(|t| t.ty == FieldType::Decimal),
+        WindowFn::Min | WindowFn::Max | WindowFn::FirstValue | WindowFn::LastValue => {
+            read_type(arg, column)
         }
+        // The third argument fills a missing row.
+        WindowFn::Lag | WindowFn::Lead => shared(iter::once(arg).chain(w.args.get(2)), column),
         _ => None,
     }
 }

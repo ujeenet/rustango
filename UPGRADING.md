@@ -164,6 +164,11 @@ On SQLite, a windowed sum of a decimal column was an `F64` and is now a
 `Decimal`. Change each `match` on these values. A windowed integer sum past
 `i64` is now an error, as a plain one is.
 
+`min_over`, `max_over`, `first_value`, `last_value`, `lag` and `lead` give the
+kind of their column. On SQLite, a decimal was an `F64`, a date, a time or a
+UUID a `String`, and a bool or an `i32` an `I64`. On MySQL, a UUID, a bool and
+an `i32` change in the same way.
+
 ### Decimals in the audit log
 
 An update entry writes a `Decimal` at its declared scale, or without trailing

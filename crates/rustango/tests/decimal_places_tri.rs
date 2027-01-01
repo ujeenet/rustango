@@ -211,9 +211,15 @@ tri_dialect_test! {
 /// column it did not find on the base model for an integer and rounded them.
 mod joined {
     use super::*;
+    use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
     use rustango::core::aggregates::{avg, max, min, sum};
+    use rustango::core::window::{
+        avg_over, first_value, lag, last_value, lead, max_over, min_over, sum_over, WindowBuilder,
+    };
     use rustango::core::{joins::aliased, Join, Op, WhereExpr};
     use rustango::sql::ForeignKey;
+    use rustango::testkit::matrix::{drop_table, fresh_table};
+    use uuid::Uuid;
 
     #[derive(Model, Debug, Clone)]
     #[rustango(
@@ -269,7 +275,6 @@ mod joined {
     }
 
     async fn setup(pool: &Pool) {
-        use rustango::testkit::matrix::{drop_table, fresh_table};
         for t in [Payment::SCHEMA, Seen::SCHEMA, Bill::SCHEMA] {
             drop_table(pool, t.table).await;
         }
@@ -426,7 +431,6 @@ mod joined {
 
     /// A windowed total has the value kind of the plain one, on every backend.
     async fn windowed_totals_read_as_plain_ones(pool: &Pool) {
-        use rustango::core::window::{avg_over, sum_over};
         let plain = Bill::objects()
             .aggregate()
             .annotate("s_total", sum("total").into())
@@ -462,6 +466,91 @@ mod joined {
     }
 
     #[derive(Model, Debug, Clone)]
+    #[rustango(table = "dec_places_reading", app = "dec_places")]
+    pub struct Reading {
+        #[rustango(primary_key)]
+        pub id: i64,
+        #[rustango(max_digits = 10, decimal_places = 2)]
+        pub price: Decimal,
+        pub loose: Decimal,
+        pub small: i32,
+        pub ratio: f64,
+        #[rustango(max_length = 10)]
+        pub label: String,
+        pub day: NaiveDate,
+        pub at: DateTime<Utc>,
+        pub live: bool,
+        pub token: Uuid,
+    }
+
+    /// A window function that returns a column's value gives the column's kind.
+    async fn windowed_values_keep_the_columns_kind(pool: &Pool) {
+        fresh_table::<Reading>(pool).await;
+        let at = Utc.with_ymd_and_hms(2026, 7, 3, 4, 5, 6).unwrap();
+        let (day, token) = (at.date_naive(), Uuid::from_u128(7));
+        for id in [1, 2] {
+            Reading {
+                id,
+                price: dec("2.50"),
+                loose: dec("1.25"),
+                small: 7,
+                ratio: 0.5,
+                label: "a".into(),
+                day,
+                at,
+                live: true,
+                token,
+            }
+            .insert(pool)
+            .await
+            .expect("reading");
+        }
+        // PostgreSQL has no MIN of a bool or a UUID.
+        for (col, want, has_min) in [
+            ("price", SqlValue::Decimal(dec("2.50")), true),
+            ("loose", SqlValue::Decimal(dec("1.25")), true),
+            ("small", SqlValue::I32(7), true),
+            ("ratio", SqlValue::F64(0.5), true),
+            ("label", SqlValue::String("a".into()), true),
+            ("day", SqlValue::Date(day), true),
+            ("at", SqlValue::DateTime(at), true),
+            ("live", SqlValue::Bool(true), false),
+            ("token", SqlValue::Uuid(token), false),
+        ] {
+            let by_id = |w: WindowBuilder| w.order_by(&[("id", false)]);
+            let mut q = Reading::objects()
+                .aggregate()
+                .group_by("id")
+                .group_by(col)
+                .annotate("first", by_id(first_value(col)).into())
+                .annotate("last", by_id(last_value(col)).into())
+                .annotate("lag", by_id(lag(col, 1, None)).into())
+                .annotate("lead", by_id(lead(col, 1, None)).into())
+                .annotate("lag_or", by_id(lag(col, 1, Some(want.clone()))).into())
+                .order_by(&[("id", false)]);
+            if has_min {
+                q = q
+                    .annotate("min", min_over(col).into())
+                    .annotate("max", max_over(col).into());
+            }
+            let rows = q.fetch(pool).await;
+            let rows = rows.unwrap_or_else(|e| panic!("{col}: {e:?}"));
+            for (i, row) in rows.iter().enumerate() {
+                for (name, got) in row.iter().filter(|(k, _)| *k != "id") {
+                    // No row before the first, none after the last.
+                    let none = (i == 0 && name == "lag") || (i == 1 && name == "lead");
+                    let want = if none { &SqlValue::Null } else { &want };
+                    assert_eq!(got, want, "{name} of {col}, row {i}");
+                }
+            }
+            let SqlValue::Decimal(d) = &want else {
+                continue;
+            };
+            assert_eq!(text(&rows[0]["max"]), d.to_string(), "{col}");
+        }
+    }
+
+    #[derive(Model, Debug, Clone)]
     #[rustango(table = "dec_places_wide", app = "dec_places")]
     pub struct Wide {
         #[rustango(primary_key)]
@@ -472,7 +561,7 @@ mod joined {
     /// Whole decimals past `i64`: exact, or an error on SQLite, whose sum of
     /// whole numbers is 64 bits wide.
     async fn a_wide_total_is_exact_or_an_error(pool: &Pool) {
-        rustango::testkit::matrix::fresh_table::<Wide>(pool).await;
+        fresh_table::<Wide>(pool).await;
         let big = dec("9000000000000000000");
         for id in [1, 2] {
             Wide { id, n: big }.insert(pool).await.expect("wide");
@@ -505,6 +594,7 @@ mod joined {
             relation_totals_keep_their_type,
             a_wide_total_is_exact_or_an_error,
             windowed_totals_read_as_plain_ones,
+            windowed_values_keep_the_columns_kind,
         ],
     }
 }
