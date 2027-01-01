@@ -167,7 +167,7 @@ async fn successes_do_not_use_up_the_per_ip_limit() {
 }
 
 /// Failed logins lock a username whether or not it exists, and the
-/// locked answer is byte-for-byte the same for both.
+/// locked answer is the same for both, but for the seconds left.
 #[tokio::test]
 async fn unknown_username_locks_like_a_real_one() {
     let _g = SUITE.lock().await;
@@ -202,8 +202,15 @@ async fn unknown_username_locks_like_a_real_one() {
         u.abs_diff(k) <= 10 && u.min(k) > 800,
         "Retry-After {u} and {k}"
     );
+    let said = |a: &Answer| {
+        let wait = format!("\"retry_after\":{}", secs(a));
+        let body = String::from_utf8_lossy(&a.body).into_owned();
+        assert!(body.contains(&wait), "{wait} is not in {body}");
+        body.replace(&wait, "")
+    };
     assert_eq!(
-        unknown.body, known.body,
+        said(&unknown),
+        said(&known),
         "the lock must not reveal which name exists"
     );
 
