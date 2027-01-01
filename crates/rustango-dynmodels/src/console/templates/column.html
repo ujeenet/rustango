@@ -1,10 +1,8 @@
 {% if not column %}
 <style nonce="{{ nonce }}">
-@supports selector(:has(*)) { .dyn-line:not(:has(option[value=link]:checked)) .only-link { display: none; } }
-@supports selector(:has(*)) { .dyn-line:not(:has(option[value=text]:checked, option[value=long_text]:checked)) .only-text:has(textarea:placeholder-shown) { display: none; } }
-</style>
+{% include "line_rules.html" %}</style>
 {% endif %}
-{% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
+{% include "error.html" %}
 <div class="record-main">
 <form method="post" action="{{ here }}/{% if column %}column/{{ column }}{% else %}new-column{% endif %}" class="change-form">
 {{ csrf | safe }}<input type="hidden" name="version" value="{{ version }}">

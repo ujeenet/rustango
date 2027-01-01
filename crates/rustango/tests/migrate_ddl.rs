@@ -3,11 +3,12 @@
 //! Each model exercises a different combination of types, bounds, and
 //! relations. Live migration apply/drop is in [`migrate_live`](./migrate_live.rs).
 
+use chrono::{DateTime, Utc};
 use rustango::core::Model as _;
 use rustango::migrate::ddl::{
     create_constraints_sql, create_table_if_not_exists_sql, create_table_sql, drop_table_sql,
 };
-use rustango::Model;
+use rustango::{Auto, Model};
 
 // ---------------- scalar types ----------------
 
@@ -22,7 +23,7 @@ pub struct Scalars {
     flt64: f64,
     flag: bool,
     note: String,
-    when: chrono::DateTime<chrono::Utc>,
+    when: DateTime<Utc>,
     day: chrono::NaiveDate,
     handle: uuid::Uuid,
     payload: serde_json::Value,
@@ -127,7 +128,7 @@ pub struct Defaults {
     #[rustango(default = "true")]
     is_active: bool,
     #[rustango(default = "NOW()")]
-    created: chrono::DateTime<chrono::Utc>,
+    created: DateTime<Utc>,
     nickname: Option<String>,
 }
 
@@ -375,7 +376,7 @@ fn min_only_uses_signed_value_in_check() {
 #[rustango(table = "ddl_auto_big")]
 pub struct AutoBig {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     name: String,
 }
 
@@ -394,7 +395,7 @@ fn auto_i64_pk_emits_bigserial() {
 #[rustango(table = "ddl_auto_small")]
 pub struct AutoSmall {
     #[rustango(primary_key)]
-    id: rustango::Auto<i32>,
+    id: Auto<i32>,
     label: String,
 }
 

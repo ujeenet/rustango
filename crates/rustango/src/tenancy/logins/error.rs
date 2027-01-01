@@ -1,6 +1,8 @@
 //! Tenant login errors; each says what to run or change.
 
 use crate::sql::server::{InvalidName, LoginName};
+use crate::sql::ExecError;
+use std::fmt;
 
 use super::SecretError;
 
@@ -333,10 +335,11 @@ pub enum LoginError {
     )]
     HasSiblings { slug: String },
 
-    /// `--discard-old` while pods may still log in with the old password.
+    /// `--discard-old` or `--rotate-generation` while pods may still log in
+    /// with the old password.
     #[error(
         "{} is still set, so pods may log in with the old password: unset it, roll every \
-         pod, then run `ensure-tenant-roles --discard-old`",
+         pod, then run this command again",
         super::ROLE_SECRET_PREVIOUS_ENV
     )]
     PreviousSecretSet,
@@ -397,8 +400,8 @@ pub enum LoginStep {
     Reown,
 }
 
-impl std::fmt::Display for LoginStep {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for LoginStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Connect => "connect",
             Self::Lock => "take the login lock",
@@ -426,7 +429,7 @@ impl LoginError {
     }
 
     /// `e` at `step`, keeping only the driver's code.
-    pub(crate) fn at(step: LoginStep, e: &crate::sql::ExecError) -> Self {
+    pub(crate) fn at(step: LoginStep, e: &ExecError) -> Self {
         Self::Step {
             step,
             code: driver_code(e),
@@ -435,8 +438,8 @@ impl LoginError {
 }
 
 /// The SQLSTATE (MySQL: the error number) of a driver error.
-fn driver_code(e: &crate::sql::ExecError) -> Option<String> {
-    let crate::sql::ExecError::Driver(crate::sql::sqlx::Error::Database(db)) = e else {
+fn driver_code(e: &ExecError) -> Option<String> {
+    let ExecError::Driver(crate::sql::sqlx::Error::Database(db)) = e else {
         return None;
     };
     #[cfg(feature = "mysql")]
@@ -448,6 +451,7 @@ fn driver_code(e: &crate::sql::ExecError) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::UrlProblem;
     use super::*;
 
     /// A kept login that owns something is left on, and the text says why.
@@ -531,10 +535,10 @@ mod tests {
                 value: -1,
             },
             LoginError::GenerationExhausted { slug: "a".into() },
-            LoginError::BadUrl(super::super::UrlProblem::Ambiguous),
-            LoginError::BadUrl(super::super::UrlProblem::NotAServer),
-            LoginError::BadUrl(super::super::UrlProblem::NoHost),
-            LoginError::BadUrl(super::super::UrlProblem::RoutingKey { key: "user".into() }),
+            LoginError::BadUrl(UrlProblem::Ambiguous),
+            LoginError::BadUrl(UrlProblem::NotAServer),
+            LoginError::BadUrl(UrlProblem::NoHost),
+            LoginError::BadUrl(UrlProblem::RoutingKey { key: "user".into() }),
             LoginError::OwnsData {
                 login: LoginName::new("rgo_t_x").unwrap(),
                 objects: vec!["relation acme.t".into()],
@@ -619,7 +623,7 @@ mod step_tests {
     /// Login statements hold passwords: a failed one keeps only its code.
     #[test]
     fn a_failed_step_never_shows_the_driver_text() {
-        let e = crate::sql::ExecError::Driver(crate::sql::sqlx::Error::Protocol(
+        let e = ExecError::Driver(crate::sql::sqlx::Error::Protocol(
             "near IDENTIFIED BY 's3cret-pass'".into(),
         ));
         let text = LoginError::at(LoginStep::SetPassword, &e).to_string();
@@ -632,7 +636,8 @@ mod step_tests {
 mod login_failure_tests {
     use super::*;
     use crate::sql::sqlx;
-    use crate::tenancy::TenancyError;
+    use crate::tenancy::{pools, TenancyError};
+    use std::error;
 
     fn role(secret: u8, database: &str) -> super::super::TenantLogin {
         use crate::auth::signed_cookie::SessionSecret;
@@ -645,12 +650,12 @@ mod login_failure_tests {
 
     #[derive(Debug)]
     struct Refused(&'static str);
-    impl std::fmt::Display for Refused {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    impl fmt::Display for Refused {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("refused")
         }
     }
-    impl std::error::Error for Refused {}
+    impl error::Error for Refused {}
     impl sqlx::error::DatabaseError for Refused {
         fn message(&self) -> &str {
             "refused"
@@ -658,13 +663,13 @@ mod login_failure_tests {
         fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
             Some(self.0.into())
         }
-        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+        fn as_error(&self) -> &(dyn error::Error + Send + Sync + 'static) {
             self
         }
-        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+        fn as_error_mut(&mut self) -> &mut (dyn error::Error + Send + Sync + 'static) {
             self
         }
-        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+        fn into_error(self: Box<Self>) -> Box<dyn error::Error + Send + Sync + 'static> {
             self
         }
         fn kind(&self) -> sqlx::error::ErrorKind {
@@ -679,11 +684,11 @@ mod login_failure_tests {
         assert!(super::super::wrong_password(&err("28P01")));
         assert!(!super::super::wrong_password(&err("28000")));
         assert!(matches!(
-            crate::tenancy::pools::role_refused(&role(7, "app"), err("28000")),
+            pools::role_refused(&role(7, "app"), err("28000")),
             TenancyError::Login(LoginError::LoginRefused { .. })
         ));
         assert!(matches!(
-            crate::tenancy::pools::role_refused(&role(7, "app"), err("28P01")),
+            pools::role_refused(&role(7, "app"), err("28P01")),
             TenancyError::Login(LoginError::SecretMismatch { .. })
         ));
     }

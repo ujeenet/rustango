@@ -4,6 +4,8 @@
 
 #![cfg(all(feature = "sso", feature = "tenancy"))]
 
+use rustango::testkit::matrix;
+use serde_json::{json, Value};
 use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -16,10 +18,10 @@ use rustango::auth::sso::signals::{
     self as sig, SignupRoles, SsoSignedInContext, SsoSignedUpContext,
 };
 use rustango::auth::sso::{resolve_by_slug, LinkSource, SsoLink, SsoProvider};
-use rustango::auth::User;
+use rustango::auth::{permissions, User};
 use rustango::core::tenant::TenantSlug;
 use rustango::core::SqlValue;
-use rustango::sql::{Auto, FetcherPool as _, Pool, UpdaterPool as _};
+use rustango::sql::{Auto, ExecError, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::member_auth::TenantAccounts;
 use rustango::tri_dialect_test;
 use tokio::sync::mpsc;
@@ -34,7 +36,7 @@ struct Seen {
     found: bool,
     tenant: Option<String>,
     roles: Vec<String>,
-    claims: serde_json::Map<String, serde_json::Value>,
+    claims: serde_json::Map<String, Value>,
 }
 
 /// The pool the hook's pool-write branch writes through.
@@ -56,6 +58,10 @@ fn install_hook() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let hook = hooks::pre_sign_up_hook(|p: PreSignUp<'_, '_>| {
+            assert!(
+                !p.email.as_str().starts_with("early-"),
+                "the hook panics before its future"
+            );
             Box::pin(async move {
                 hook_calls().lock().unwrap().insert(
                     0,
@@ -80,13 +86,13 @@ fn install_hook() {
                 if email.starts_with("poolw-") {
                     let pool = hook_pool().lock().unwrap().clone().unwrap();
                     let name = format!("PoolWrite-{}", p.user_id);
-                    let _ = rustango::auth::permissions::get_or_create_role(&name, "", &pool).await;
+                    let _ = permissions::get_or_create_role(&name, "", &pool).await;
                 }
                 if email.starts_with("txw-") {
                     User::objects()
                         .filter("id", p.user_id)
                         .update()
-                        .set("data", SqlValue::Json(serde_json::json!({"hooked": true})))
+                        .set("data", SqlValue::Json(json!({"hooked": true})))
                         .execute_on(&mut *p.tx)
                         .await
                         .map_err(|_| SignUpVeto::new("tx_write_failed"))?;
@@ -175,14 +181,14 @@ async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::drop_table;
     std::env::set_var("RUSTANGO_SECRET_KEY", "sso-hooks-tri-key");
     drop_table(pool, "rustango_sso_links").await;
-    rustango::testkit::matrix::fresh_table::<SsoProvider>(pool).await;
+    matrix::fresh_table::<SsoProvider>(pool).await;
     rustango::auth::sso::link::ensure_table(pool)
         .await
         .expect("links table");
     rustango::testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
-    rustango::testkit::matrix::fresh_table::<SsoInvite>(pool).await;
+    matrix::fresh_table::<SsoInvite>(pool).await;
     install_hook();
     *hook_pool().lock().unwrap() = Some(pool.clone());
 }
@@ -220,7 +226,7 @@ fn person(sub: &str, email: &str) -> Identity {
         let mut v = NormalizedUser::new("oidc", sub);
         v.email = Some(email.into());
         v.email_verified = true;
-        v.raw = serde_json::json!({"dept": "ops", "secret": "s"});
+        v.raw = json!({"dept": "ops", "secret": "s"});
         v
     })
 }
@@ -271,7 +277,7 @@ async fn signals_follow_the_real_commit(pool: &Pool) {
     let mut rx = listen(false);
     let t = tok();
     let viewer = format!("Viewer-{t}");
-    rustango::auth::permissions::get_or_create_role(&viewer, "", pool)
+    permissions::get_or_create_role(&viewer, "", pool)
         .await
         .unwrap();
     provider(pool, "sig", "open", Some(&viewer)).await;
@@ -283,7 +289,7 @@ async fn signals_follow_the_real_commit(pool: &Pool) {
         let a = sign_in(&q, "sig", &first).await.unwrap();
         // Long enough for an early receiver to run while the block is open.
         tokio::time::sleep(Duration::from_millis(400)).await;
-        Ok::<_, rustango::sql::ExecError>(a)
+        Ok::<_, ExecError>(a)
     })
     .await
     .unwrap();
@@ -296,10 +302,7 @@ async fn signals_follow_the_real_commit(pool: &Pool) {
         assert!(s.created);
         assert_eq!(s.tenant.as_deref(), Some("acme"));
         assert_eq!(s.roles, [viewer.clone()]);
-        assert_eq!(
-            serde_json::Value::Object(s.claims.clone()),
-            serde_json::json!({"dept": "ops"})
-        );
+        assert_eq!(Value::Object(s.claims.clone()), json!({"dept": "ops"}));
     }
     assert_eq!([seen[0].kind, seen[1].kind], ["in", "up"]);
     let again = sign_in(pool, "sig", &id).await.unwrap();
@@ -319,9 +322,7 @@ async fn no_signal_without_a_commit(pool: &Pool) {
     let id = person(&format!("rb-{t}"), &format!("rb-{t}@client.org"));
     let res = rustango::atomic!(pool, |_tx| {
         assert!(sign_in(&q, "rb", &id).await.unwrap().created);
-        Err::<(), _>(rustango::sql::ExecError::Sql(
-            rustango::sql::SqlError::EmptyInList,
-        ))
+        Err::<(), _>(ExecError::Sql(rustango::sql::SqlError::EmptyInList))
     })
     .await;
     assert!(res.is_err());
@@ -347,6 +348,27 @@ async fn a_slow_receiver_does_not_delay_the_sign_in(pool: &Pool) {
         started.elapsed() < Duration::from_secs(3),
         "the sign-in waited for a receiver"
     );
+}
+
+/// A receiver that panics before its first await stops neither the sign-in nor
+/// the receivers after it.
+async fn a_receiver_that_panics_at_once_stops_nothing(pool: &Pool) {
+    let _rx = listen(false);
+    sig::clear_all();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    sig::connect_sso_signed_up(|ctx: SsoSignedUpContext| -> std::future::Ready<()> {
+        panic!("no welcome for {}", ctx.user_id)
+    });
+    sig::connect_sso_signed_up(move |ctx: SsoSignedUpContext| {
+        let _ = tx.send(ctx.user_id);
+        async {}
+    });
+    let t = tok();
+    provider(pool, "early", "open", None).await;
+    let id = person(&format!("er-{t}"), &format!("er-{t}@client.org"));
+    let admitted = sign_in(pool, "early", &id).await.unwrap();
+    let seen = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+    assert_eq!(seen.ok().flatten(), Some(admitted.user_id));
 }
 
 /// A veto rolls back the user, its link, its roles and the invite it used.
@@ -401,7 +423,11 @@ async fn a_veto_rolls_back_the_signup(pool: &Pool) {
 async fn a_slow_or_panicking_hook_refuses(pool: &Pool) {
     let t = tok();
     provider(pool, "hk", "open", None).await;
-    for (who, token) in [("slow", "hook_timed_out"), ("panic", "hook_panicked")] {
+    for (who, token) in [
+        ("slow", "hook_timed_out"),
+        ("panic", "hook_panicked"),
+        ("early", "hook_panicked"),
+    ] {
         let email = format!("{who}-{t}@client.org");
         let started = Instant::now();
         assert_eq!(
@@ -462,6 +488,7 @@ tri_dialect_test!(
         signals_follow_the_real_commit,
         no_signal_without_a_commit,
         a_slow_receiver_does_not_delay_the_sign_in,
+        a_receiver_that_panics_at_once_stops_nothing,
         a_veto_rolls_back_the_signup,
         a_slow_or_panicking_hook_refuses,
         the_hook_writes_through_its_transaction,
@@ -476,7 +503,7 @@ tri_dialect_test!(
 async fn schema_mode_receivers_write_to_the_tenant_schema() {
     use rustango::auth::permissions::Role;
     use rustango::testkit::two_tenants::{Side, TwoTenants};
-    let _g = rustango::testkit::matrix::live_lock().lock().await;
+    let _g = matrix::live_lock().lock().await;
     let Some(tt) = TwoTenants::schema("sso_hooks_schema_receivers")
         .await
         .expect("fixture")
@@ -490,7 +517,7 @@ async fn schema_mode_receivers_write_to_the_tenant_schema() {
         let tx = tx.clone();
         async move {
             let name = format!("Welcomed-{}", ctx.user_id);
-            rustango::auth::permissions::get_or_create_role(&name, "", &ctx.pool)
+            permissions::get_or_create_role(&name, "", &ctx.pool)
                 .await
                 .unwrap();
             let _ = tx.send(name);

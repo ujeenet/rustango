@@ -517,7 +517,7 @@ mod set {
 
     /// Replace the cached set for `url` with `doc`, fetched a refetch gap ago.
     #[cfg(test)]
-    pub(crate) fn plant_aged(url: &str, policy: TargetPolicy, doc: &serde_json::Value) {
+    pub(crate) fn plant_aged(url: &str, policy: TargetPolicy, doc: &Value) {
         let mut set = KeySet::from_doc(doc);
         set.fetched = Instant::now().checked_sub(REFETCH_GAP).unwrap();
         remember((url.to_owned(), policy, false), Ok(Arc::new(set)));

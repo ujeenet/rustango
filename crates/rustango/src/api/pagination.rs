@@ -80,6 +80,8 @@
 //! [`Cursor`]: crate::api::pagination::Cursor
 //! [`CursorPage`]: crate::api::pagination::CursorPage
 
+use crate::hex;
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// Page metadata for `LinkHeaderBuilder::with_page_info`.
@@ -252,7 +254,7 @@ impl PageLinks {
 
     /// Render the bundle as a JSON object to embed in a list response.
     #[must_use]
-    pub fn to_value(&self) -> serde_json::Value {
+    pub fn to_value(&self) -> Value {
         let mut m = serde_json::Map::new();
         for (k, v) in [
             ("current", &self.current),
@@ -262,10 +264,10 @@ impl PageLinks {
             ("last", &self.last),
         ] {
             if let Some(url) = v {
-                m.insert(k.into(), serde_json::Value::String(url.clone()));
+                m.insert(k.into(), Value::String(url.clone()));
             }
         }
-        serde_json::Value::Object(m)
+        Value::Object(m)
     }
 
     /// Render the RFC 5988 `Link:` header value:
@@ -362,25 +364,12 @@ fn base_params(base: &str) -> Query {
     query_params(base, &["page", PAGE_SIZE_KEY, "cursor"])
 }
 
-/// `base`'s query, decoded, without the `dropped` keys.
+/// `base`'s query, decoded (`join_url` encodes once), without the `dropped` keys.
 fn query_params(base: &str, dropped: &[&str]) -> Query {
-    let mut out = Query::new();
-    if let Some(qs) = base.split('?').nth(1) {
-        for pair in qs.split('&') {
-            if pair.is_empty() {
-                continue;
-            }
-            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            // Decode here: `join_url` encodes once, so `a%20b` must not become `a%2520b`.
-            let (k, v) = (
-                crate::http::url_codec::url_decode(k),
-                crate::http::url_codec::url_decode(v),
-            );
-            if !dropped.contains(&k.as_str()) {
-                out.push((k, v));
-            }
-        }
-    }
+    // From the first `?`: a later one is part of a value.
+    let qs = base.split_once('?').map_or("", |(_, q)| q);
+    let mut out = crate::http::urls::parse_query_pairs(qs);
+    out.retain(|(k, _)| !dropped.contains(&k.as_str()));
     out
 }
 
@@ -655,6 +644,16 @@ mod tests {
         assert_eq!(
             c.next.as_deref(),
             Some("/posts?cursor=c1&page_size=20&q=a%20b")
+        );
+    }
+
+    /// Only the first `?` starts the query; a later one is part of a value.
+    #[test]
+    fn a_question_mark_in_a_value_is_kept() {
+        let l = page_number_links("/posts?q=why?&tag=a", 1, 20, 100);
+        assert_eq!(
+            l.next.as_deref(),
+            Some("/posts?page=2&page_size=20&q=why%3F&tag=a")
         );
     }
 
@@ -1164,7 +1163,7 @@ where
             d: self.direction,
         };
         let json = serde_json::to_vec(&wire).expect("cursor position must serialize cleanly");
-        hex_encode(&json)
+        hex::hex_encode(&json)
     }
 }
 
@@ -1179,7 +1178,7 @@ where
     /// - [`CursorError::Json`] when the bytes do not match the
     ///   expected position shape.
     pub fn decode(s: &str) -> Result<Self, CursorError> {
-        let bytes = hex_decode(s).map_err(CursorError::Decode)?;
+        let bytes = hex::hex_decode(s).map_err(CursorError::Decode)?;
         let wire: CursorWire<T> =
             serde_json::from_slice(&bytes).map_err(|e| CursorError::Json(e.to_string()))?;
         Ok(Self {
@@ -1301,32 +1300,6 @@ impl<T, P: serde::Serialize> CursorPage<T, P> {
     #[must_use]
     pub fn previous_token(&self) -> Option<String> {
         self.previous.as_ref().map(Cursor::encode)
-    }
-}
-
-// `hex_decode` stays local: `crate::hex` has no decoder.
-use crate::hex::hex_encode;
-
-fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
-    if !s.len().is_multiple_of(2) {
-        return Err(format!("odd length: {}", s.len()));
-    }
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(s.len() / 2);
-    for chunk in bytes.chunks_exact(2) {
-        let hi = hex_nibble(chunk[0])?;
-        let lo = hex_nibble(chunk[1])?;
-        out.push((hi << 4) | lo);
-    }
-    Ok(out)
-}
-
-fn hex_nibble(b: u8) -> Result<u8, String> {
-    match b {
-        b'0'..=b'9' => Ok(b - b'0'),
-        b'a'..=b'f' => Ok(b - b'a' + 10),
-        b'A'..=b'F' => Ok(b - b'A' + 10),
-        other => Err(format!("non-hex byte: 0x{other:02x}")),
     }
 }
 
@@ -1633,31 +1606,6 @@ mod cursor_tests {
     struct CompositePos {
         created_at: String,
         id: i64,
-    }
-
-    // ---------- hex codec ----------
-
-    #[test]
-    fn hex_round_trip_random_bytes() {
-        let bytes: Vec<u8> = (0u8..=255).collect();
-        let encoded = hex_encode(&bytes);
-        assert_eq!(encoded.len(), 512);
-        assert_eq!(hex_decode(&encoded).unwrap(), bytes);
-    }
-
-    #[test]
-    fn hex_decode_accepts_mixed_case() {
-        assert_eq!(hex_decode("AbCdEf").unwrap(), vec![0xab, 0xcd, 0xef]);
-    }
-
-    #[test]
-    fn hex_decode_rejects_odd_length() {
-        assert!(hex_decode("abc").is_err());
-    }
-
-    #[test]
-    fn hex_decode_rejects_non_hex_byte() {
-        assert!(hex_decode("zz").is_err());
     }
 
     // ---------- Cursor encode/decode ----------

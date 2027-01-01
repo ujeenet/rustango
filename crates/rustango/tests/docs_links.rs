@@ -17,6 +17,7 @@
 //! from any renderer. This test keeps it that way.
 
 use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 fn repo_root() -> PathBuf {
@@ -32,7 +33,7 @@ fn repo_root() -> PathBuf {
 /// Anything absent is intentionally unpublished (internal audits), so a
 /// link to it 404s for readers.
 fn published_pages(root: &Path) -> HashSet<String> {
-    let toml = std::fs::read_to_string(root.join("docs/index.toml")).expect("read docs/index.toml");
+    let toml = fs::read_to_string(root.join("docs/index.toml")).expect("read docs/index.toml");
     let mut out = HashSet::new();
     let mut rest = toml.as_str();
     while let Some(i) = rest.find('"') {
@@ -128,7 +129,7 @@ fn every_anchor_resolves_in_every_locale() {
     for locale_dir in ["docs", "docs/de", "docs/es", "docs/fr"] {
         for page in &published {
             let path = root.join(locale_dir).join(page);
-            let Ok(text) = std::fs::read_to_string(&path) else {
+            let Ok(text) = fs::read_to_string(&path) else {
                 continue;
             };
             let own = heading_ids(&text);
@@ -145,7 +146,7 @@ fn every_anchor_resolves_in_every_locale() {
                     own.clone()
                 } else {
                     let sibling = path.parent().expect("parent").join(file);
-                    match std::fs::read_to_string(&sibling) {
+                    match fs::read_to_string(&sibling) {
                         Ok(t) => heading_ids(&t),
                         // A missing file is the other test's business.
                         Err(_) => continue,
@@ -195,7 +196,7 @@ fn every_published_doc_link_resolves_in_every_locale() {
                 continue;
             }
             checked += 1;
-            let text = std::fs::read_to_string(&path).expect("read page");
+            let text = fs::read_to_string(&path).expect("read page");
             for target in link_targets(&text) {
                 if target.starts_with("http")
                     || target.starts_with('#')
@@ -257,7 +258,7 @@ fn every_locale_has_every_published_page() {
 
     for locale in ["de", "es", "fr"] {
         let dir = root.join("docs").join(locale);
-        let have: HashSet<String> = std::fs::read_dir(&dir)
+        let have: HashSet<String> = fs::read_dir(&dir)
             .expect("read locale dir")
             .flatten()
             .filter_map(|e| e.file_name().into_string().ok())
@@ -312,12 +313,12 @@ fn every_locale_page_has_every_english_section() {
     pages.sort();
 
     for page in &pages {
-        let Ok(en) = std::fs::read_to_string(root.join("docs").join(page)) else {
+        let Ok(en) = fs::read_to_string(root.join("docs").join(page)) else {
             continue;
         };
         let want = section_count(&en);
         for locale in ["de", "es", "fr"] {
-            let Ok(t) = std::fs::read_to_string(root.join("docs").join(locale).join(page)) else {
+            let Ok(t) = fs::read_to_string(root.join("docs").join(locale).join(page)) else {
                 continue;
             };
             let have = section_count(&t);
@@ -360,7 +361,7 @@ fn every_repo_link_names_a_path_that_exists() {
 
     for locale_dir in ["docs", "docs/de", "docs/es", "docs/fr"] {
         let dir = root.join(locale_dir);
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -368,7 +369,7 @@ fn every_repo_link_names_a_path_that_exists() {
             if !name.ends_with(".md") {
                 continue;
             }
-            let text = std::fs::read_to_string(entry.path()).expect("read page");
+            let text = fs::read_to_string(entry.path()).expect("read page");
             for target in link_targets(&text) {
                 let Some(rest) = target
                     .strip_prefix("https://github.com/ujeenet/rustango/blob/main/")
@@ -412,7 +413,7 @@ fn every_repo_link_names_a_path_that_exists() {
 #[test]
 fn readme_links_are_absolute_and_exist() {
     let root = repo_root();
-    let text = std::fs::read_to_string(root.join("README.md")).expect("read README.md");
+    let text = fs::read_to_string(root.join("README.md")).expect("read README.md");
     let mut targets = link_targets(&text);
     for attr in ["href=\"", "src=\""] {
         for chunk in text.split(attr).skip(1) {
@@ -488,7 +489,7 @@ fn no_standing_heading_pins_itself_to_a_release() {
 
     for locale_dir in ["docs", "docs/de", "docs/es", "docs/fr"] {
         let dir = root.join(locale_dir);
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -496,7 +497,7 @@ fn no_standing_heading_pins_itself_to_a_release() {
             if !name.ends_with(".md") {
                 continue;
             }
-            let text = std::fs::read_to_string(entry.path()).expect("read page");
+            let text = fs::read_to_string(entry.path()).expect("read page");
             for line in text.lines() {
                 let Some(heading) = line.strip_prefix("## ") else {
                     continue;

@@ -3,16 +3,27 @@
 //! stream that carries `progress` and `list_changed` notifications
 //! back.
 
+use super::{auth, cluster, notifications, McpAgent};
+use crate::server::shutdown::Shutdown;
+use crate::sql::Pool;
+use crate::tenancy;
+use crate::tenancy::extractors::TenantScope;
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::{Arc, Once, OnceLock};
 use std::time::Duration;
+use tokio::sync::broadcast::error::RecvError;
 
 use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::extract::{OriginalUri, State};
+use axum::http::{Extensions, HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::Value;
 
+use crate::core::tenant::Org;
+use crate::http::api_errors::ApiError;
 use crate::tenancy::jwt_lifecycle::JwtLifecycle;
 use crate::text::json::{parse_max, MAX_JSON_BYTES};
 
@@ -115,46 +126,46 @@ pub(crate) async fn handle_message(
 /// then filters the shared bus, so an agent never sees another
 /// agent's or another tenant's frames. It ends at the JWT's `exp`, or
 /// within a minute of a revoke.
-pub(crate) fn sse_handler<T: Into<crate::tenancy::extractors::TenantScope>>(
+pub(crate) fn sse_handler<T: Into<TenantScope>>(
     t: T,
-    axum::extract::State(state): axum::extract::State<AuthedMcpState>,
-    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
-    headers: axum::http::HeaderMap,
-    extensions: axum::http::Extensions,
+    State(state): State<AuthedMcpState>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    extensions: Extensions,
 ) -> impl std::future::Future<Output = Response> + Send {
     let t = t.into();
     async move { sse_in(t, state.jwt, uri, headers, extensions).await }
 }
 
 async fn sse_in(
-    t: crate::tenancy::extractors::TenantScope,
-    jwt: std::sync::Arc<JwtLifecycle>,
+    t: TenantScope,
+    jwt: Arc<JwtLifecycle>,
     uri: axum::http::Uri,
-    headers: axum::http::HeaderMap,
-    extensions: axum::http::Extensions,
+    headers: HeaderMap,
+    extensions: Extensions,
 ) -> Response {
-    let Some(token) = super::auth::bearer(&headers) else {
-        return super::auth::unauthorized(&headers, &extensions, &uri);
+    let Some(token) = auth::bearer(&headers) else {
+        return auth::unauthorized(&headers, &extensions, &uri);
     };
     // Accept both bearer shapes the JSON-RPC POST accepts. See
     // `auth::authenticate_bearer` for why this stream must not be
     // stricter than the endpoint next to it.
     let ip = crate::auth::login_throttle::ClientIp::from_parts(&extensions, &headers);
     let Some(tenant) = crate::core::tenant::TenantSlug::of(&t.org) else {
-        return super::auth::rpc_fault("tenant has no id");
+        return auth::rpc_fault("tenant has no id");
     };
     jwt.bind_registry(t.registry());
-    let authed = super::auth::authenticate_bearer_until(&jwt, t.pool(), &tenant, token, &ip);
+    let authed = auth::authenticate_bearer_until(&jwt, t.pool(), &tenant, token, &ip);
     let (agent, exp) = match authed.await {
         Ok(v) => v,
         Err(e) => return e.into_response(&headers, &extensions, &uri),
     };
     open_capped(
-        Liveness::of(t.pool(), &extensions),
+        Liveness::of(t.pool(), &t.org, &extensions),
         agent,
         exp.map(|exp| JwtBound { jwt, exp }),
         StreamCaps::from_env(),
-        crate::server::shutdown::Shutdown::from_extensions(&extensions),
+        Shutdown::from_extensions(&extensions),
     )
     .await
 }
@@ -163,32 +174,36 @@ async fn sse_in(
 #[derive(Clone)]
 struct Liveness {
     /// The tenant's pool, holding the agent row.
-    pool: crate::sql::Pool,
-    /// The registry, holding the org row; `None` outside a tenant context.
-    registry: Option<crate::sql::Pool>,
+    pool: Pool,
+    /// The registry, and the org as the stream was opened on it; `None`
+    /// outside a tenant context.
+    home: Option<(Pool, Org)>,
 }
 
 impl Liveness {
-    /// `pool`, and the registry of the tenant context mounted in `extensions`.
-    fn of(pool: &crate::sql::Pool, extensions: &axum::http::Extensions) -> Self {
+    /// `org`'s `pool`, and the registry of the tenant context mounted in
+    /// `extensions`.
+    fn of(pool: &Pool, org: &Org, extensions: &Extensions) -> Self {
         Self {
             pool: pool.clone(),
-            registry: crate::tenancy::middleware::session_keys(extensions).map(|k| k.registry),
+            home: crate::tenancy::middleware::session_keys(extensions)
+                .map(|k| (k.registry, org.clone())),
         }
     }
 
-    /// `Ok(false)` once the agent is revoked, or the org is deactivated or gone.
-    async fn check(&self, agent: &super::McpAgent) -> Result<bool, String> {
-        if let Some(registry) = &self.registry {
+    /// `Ok(false)` once the agent is revoked, or the org is deactivated, gone
+    /// or moved: `pool` is its old database, where no revoke arrives.
+    async fn check(&self, agent: &McpAgent) -> Result<bool, String> {
+        if let Some((registry, opened)) = &self.home {
             // The resolver's cache: one query per tenant per TTL, not per stream.
-            let org = crate::tenancy::active_org_by_id(registry, agent.org_id)
+            let org = tenancy::active_org_by_id(registry, agent.org_id)
                 .await
                 .map_err(|e| e.to_string())?;
-            if org.is_none() {
+            if !org.is_some_and(|org| org.same_storage(opened)) {
                 return Ok(false);
             }
         }
-        crate::tenancy::agent_token_still_valid(
+        tenancy::agent_token_still_valid(
             &self.pool,
             agent.agent_id.get(),
             agent.user_id.map(crate::core::UserId::get),
@@ -202,19 +217,14 @@ impl Liveness {
 /// The agent's stream, or `429` when it or its tenant has too many open.
 async fn open_capped(
     live: Liveness,
-    agent: super::McpAgent,
+    agent: McpAgent,
     token: Option<JwtBound>,
     caps: StreamCaps,
-    shutdown: crate::server::shutdown::Shutdown,
+    shutdown: Shutdown,
 ) -> Response {
     let scope = agent.tenant_binding().namespace();
-    let full = || {
-        (
-            StatusCode::TOO_MANY_REQUESTS,
-            "too many open notification streams",
-        )
-            .into_response()
-    };
+    // Open streams are checked again once a minute.
+    let full = || ApiError::rate_limited_response("too many open notification streams", 60);
     let Some(slot) = StreamSlot::acquire(&scope, agent.agent_id.get(), caps) else {
         return full();
     };
@@ -267,12 +277,12 @@ impl StreamCaps {
 /// purged tenant's with the same slug, never touches another's.
 #[derive(Default)]
 struct OpenStreams {
-    by_agent: std::collections::HashMap<(String, i64), usize>,
-    by_tenant: std::collections::HashMap<String, usize>,
+    by_agent: HashMap<(String, i64), usize>,
+    by_tenant: HashMap<String, usize>,
 }
 
 fn open_streams() -> std::sync::MutexGuard<'static, OpenStreams> {
-    static OPEN: std::sync::OnceLock<std::sync::Mutex<OpenStreams>> = std::sync::OnceLock::new();
+    static OPEN: OnceLock<std::sync::Mutex<OpenStreams>> = OnceLock::new();
     OPEN.get_or_init(Default::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -348,7 +358,7 @@ impl ClusterSeat {
     }
 
     #[cfg(not(feature = "cache"))]
-    fn of(_: &super::McpAgent, cap: u32) -> Self {
+    fn of(_: &McpAgent, cap: u32) -> Self {
         if cap > 0 {
             warn_no_shared_cap("this build has no `cache` feature");
         }
@@ -356,7 +366,7 @@ impl ClusterSeat {
     }
 
     #[cfg(feature = "cache")]
-    fn of(agent: &super::McpAgent, cap: u32) -> Self {
+    fn of(agent: &McpAgent, cap: u32) -> Self {
         // Over what a semaphore holds: the most it holds is the stricter cap.
         let cap = cap.min(crate::cache::semaphore::MAX_PERMITS);
         let seats = std::num::NonZeroU32::new(cap).and_then(|cap| {
@@ -407,7 +417,7 @@ impl ClusterSeat {
 }
 
 fn warn_no_shared_cap(why: &str) {
-    static ONCE: std::sync::Once = std::sync::Once::new();
+    static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         tracing::warn!(
             target: "rustango::mcp::transport",
@@ -420,14 +430,14 @@ fn warn_no_shared_cap(why: &str) {
 
 /// What an open stream waits for.
 enum Got {
-    Frame(Result<super::notifications::ScopedFrame, tokio::sync::broadcast::error::RecvError>),
+    Frame(Result<super::notifications::ScopedFrame, RecvError>),
     /// A change from any process: these notifications.
     Lists(&'static [&'static str]),
 }
 
 /// A JWT stream's token: it ends at `exp` or when its JTI is revoked.
 struct JwtBound {
-    jwt: std::sync::Arc<JwtLifecycle>,
+    jwt: Arc<JwtLifecycle>,
     exp: i64,
 }
 
@@ -443,17 +453,16 @@ const MAX_RECHECK_ERRORS: u32 = 5;
 /// revoked, deactivated or rotated or the JWT revoked, the bus closing, or shutdown.
 fn agent_sse(
     live: Liveness,
-    agent: super::McpAgent,
+    agent: McpAgent,
     token: Option<JwtBound>,
     recheck_every: Duration,
     (slot, mut seat): (StreamSlot, ClusterSeat),
-    shutdown: crate::server::shutdown::Shutdown,
+    shutdown: Shutdown,
 ) -> Response {
-    use tokio::sync::broadcast::error::RecvError;
     // Own tenant's channel: another tenant's burst cannot make it lag.
     let tenant = agent.tenant_binding();
-    let mut rx = super::notifications::subscribe(&tenant);
-    let mut lists = super::cluster::feed(&live.pool, &tenant);
+    let mut rx = notifications::subscribe(&tenant);
+    let mut lists = cluster::feed(&live.pool, &tenant);
     let exp = token.as_ref().map(|t| t.exp);
     let stream = async_stream::stream! {
         // Held while the stream lives; the client going away frees it.
@@ -505,18 +514,18 @@ fn agent_sse(
                     continue;
                 }
                 r = rx.recv() => Got::Frame(r),
-                m = super::cluster::next(&mut lists, agent.agent_id.get()) => Got::Lists(m),
+                m = cluster::next(&mut lists, agent.agent_id.get()) => Got::Lists(m),
             };
             match received {
                 Got::Lists(methods) => {
                     for method in methods {
-                        let body = super::notifications::bare_body(method);
-                        yield Ok::<Event, std::convert::Infallible>(Event::default().data(body));
+                        let body = notifications::bare_body(method);
+                        yield Ok::<Event, Infallible>(Event::default().data(body));
                     }
                 }
                 Got::Frame(Ok(frame)) => {
-                    if super::notifications::frame_visible(&frame, &tenant, agent.agent_id.get()) {
-                        yield Ok::<Event, std::convert::Infallible>(Event::default().data(frame.body));
+                    if notifications::frame_visible(&frame, &tenant, agent.agent_id.get()) {
+                        yield Ok::<Event, Infallible>(Event::default().data(frame.body));
                     }
                     // Frames for anyone else are dropped.
                 }
@@ -549,30 +558,33 @@ fn jsonrpc_id_string(id: &Value) -> String {
 #[cfg(all(test, feature = "sqlite", feature = "testkit"))]
 mod tests {
     use super::*;
+    use crate::auth::login_throttle::ClientIp;
+    #[cfg(feature = "cache")]
+    use crate::cache::testing::SharedMemory;
+    #[cfg(feature = "cache")]
+    use crate::cache::{with_test_shared, BoxedCache};
+    use crate::core::tenant::TenantSlug;
+    use crate::core::AgentId;
     use crate::server::shutdown::Shutdown;
     use crate::tenancy::{create_agent, rotate_agent_secret};
+    use crate::{sql, testkit};
 
-    type World = (
-        crate::sql::Pool,
-        super::super::McpAgent,
-        Option<JwtBound>,
-        String,
-    );
+    type World = (Pool, McpAgent, Option<JwtBound>, String);
 
     /// A pool with agent `bot`, authenticated by a JWT from `jwt`, or by its raw key.
     async fn world(jwt: JwtLifecycle, raw_key: bool) -> World {
-        let jwt = std::sync::Arc::new(jwt);
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        crate::testkit::migrate_framework(&pool).await.unwrap();
+        let jwt = Arc::new(jwt);
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        testkit::migrate_framework(&pool).await.unwrap();
         let bot = create_agent(&pool, "bot").await.unwrap();
-        let ip = crate::auth::login_throttle::ClientIp::default();
+        let ip = ClientIp::default();
         let bearer = if raw_key {
             bot.token
         } else {
-            let Ok(minted) = super::super::auth::mint_agent_jwt(
+            let Ok(minted) = auth::mint_agent_jwt(
                 &jwt,
                 &pool,
-                &crate::core::tenant::TenantSlug::new(1, "acme"),
+                &TenantSlug::new(1, "acme"),
                 "bot",
                 &bot.token,
                 &ip,
@@ -583,14 +595,9 @@ mod tests {
             };
             minted.token
         };
-        let Ok((agent, exp)) = super::super::auth::authenticate_bearer_until(
-            &jwt,
-            &pool,
-            &crate::core::tenant::TenantSlug::new(1, "acme"),
-            &bearer,
-            &ip,
-        )
-        .await
+        let Ok((agent, exp)) =
+            auth::authenticate_bearer_until(&jwt, &pool, &TenantSlug::new(1, "acme"), &bearer, &ip)
+                .await
         else {
             panic!("authenticate");
         };
@@ -608,27 +615,14 @@ mod tests {
     };
 
     /// `agent_sse` with an uncapped slot.
-    fn open(
-        pool: crate::sql::Pool,
-        agent: super::super::McpAgent,
-        token: Option<JwtBound>,
-        recheck: Duration,
-    ) -> Response {
-        open_with(
-            Liveness {
-                pool,
-                registry: None,
-            },
-            agent,
-            token,
-            recheck,
-        )
+    fn open(pool: Pool, agent: McpAgent, token: Option<JwtBound>, recheck: Duration) -> Response {
+        open_with(Liveness { pool, home: None }, agent, token, recheck)
     }
 
     /// [`open`] re-checking against `live`.
     fn open_with(
         live: Liveness,
-        agent: super::super::McpAgent,
+        agent: McpAgent,
         token: Option<JwtBound>,
         recheck: Duration,
     ) -> Response {
@@ -642,6 +636,34 @@ mod tests {
             (slot, ClusterSeat::none()),
             Shutdown::default(),
         )
+    }
+
+    /// No token for a user key whose owner is switched off or gone.
+    #[tokio::test]
+    async fn no_token_for_a_key_without_a_live_owner() {
+        use super::super::auth::{mint_agent_jwt, MintError};
+        let (pool, ..) = world(jwt(), false).await;
+        let mut owner = testkit::user();
+        owner.insert(&pool).await.unwrap();
+        let id = owner.id.get().copied().unwrap();
+        let key = tenancy::create_user_key(&pool, id, "laptop", &[])
+            .await
+            .unwrap();
+        let mint = || async {
+            let tenant = TenantSlug::new(1, "acme");
+            let ip = ClientIp::default();
+            mint_agent_jwt(&jwt(), &pool, &tenant, &key.agent.name, &key.token, &ip)
+                .await
+                .map(|_| ())
+        };
+        assert!(mint().await.is_ok(), "a live owner's key");
+        owner.active = false;
+        owner.save(&pool).await.unwrap();
+        let off = mint().await;
+        assert!(matches!(off, Err(MintError::Unauthorized)), "switched off");
+        owner.delete(&pool).await.unwrap();
+        let gone = mint().await;
+        assert!(matches!(gone, Err(MintError::Unauthorized)), "gone");
     }
 
     /// Past either cap a stream is refused; a closed stream frees its place.
@@ -676,7 +698,7 @@ mod tests {
     async fn the_handler_refuses_past_the_cap() {
         let (pool, mut agent, _, _) = world(jwt(), false).await;
         // Its own agent id: parallel tests hold streams for the shared one.
-        agent.agent_id = crate::core::AgentId::new(i64::MAX - 443);
+        agent.agent_id = AgentId::new(i64::MAX - 443);
         let caps = StreamCaps {
             per_agent: 1,
             per_tenant: 0,
@@ -684,12 +706,10 @@ mod tests {
         };
         let scope = agent.tenant_binding().namespace();
         let held = StreamSlot::acquire(&scope, agent.agent_id.get(), caps).unwrap();
-        let live = Liveness {
-            pool,
-            registry: None,
-        };
+        let live = Liveness { pool, home: None };
         let resp = open_capped(live, agent, None, caps, Shutdown::default()).await;
         assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(resp.headers()["retry-after"], "60");
         drop(held);
     }
 
@@ -698,15 +718,13 @@ mod tests {
     #[cfg(feature = "cache")]
     #[tokio::test]
     async fn the_cluster_cap_counts_every_process() {
-        use crate::cache::{with_test_shared, BoxedCache};
         let (pool, agent, _, _) = world(jwt(), false).await;
         let mut other_agent = agent.clone();
-        other_agent.agent_id = crate::core::AgentId::new(i64::MAX - 444);
+        other_agent.agent_id = AgentId::new(i64::MAX - 444);
         let mut other_tenant = agent.clone();
         other_tenant.org_id += 1;
-        let shared: BoxedCache =
-            std::sync::Arc::new(crate::cache::testing::SharedMemory::default());
-        let down: BoxedCache = std::sync::Arc::new(crate::cache::testing::Down);
+        let shared: BoxedCache = Arc::new(SharedMemory::default());
+        let down: BoxedCache = Arc::new(crate::cache::testing::Down);
         let mut late = with_test_shared(Some(down), async {
             let mut one = ClusterSeat::of(&agent, 1);
             let mut two = ClusterSeat::of(&agent, 1);
@@ -731,7 +749,7 @@ mod tests {
             };
             let live = Liveness {
                 pool: pool.clone(),
-                registry: None,
+                home: None,
             };
             let resp = open_capped(live, agent.clone(), None, caps, Shutdown::default()).await;
             assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -746,19 +764,14 @@ mod tests {
     #[cfg(feature = "cache")]
     #[tokio::test]
     async fn an_open_stream_is_counted_again() {
-        use crate::cache::{with_test_shared, BoxedCache};
         let (pool, agent, _, _) = world(jwt(), false).await;
-        let shared: BoxedCache =
-            std::sync::Arc::new(crate::cache::testing::SharedMemory::default());
+        let shared: BoxedCache = Arc::new(SharedMemory::default());
         with_test_shared(Some(shared), async {
             // Opened while the cache was down: no permit yet.
-            let open = |pool: crate::sql::Pool| {
+            let open = |pool: Pool| {
                 let scope = agent.tenant_binding().namespace();
                 let slot = StreamSlot::acquire(&scope, agent.agent_id.get(), NO_CAP).unwrap();
-                let live = Liveness {
-                    pool,
-                    registry: None,
-                };
+                let live = Liveness { pool, home: None };
                 let seat = ClusterSeat::of(&agent, 1);
                 let every = Duration::from_millis(50);
                 drain(agent_sse(
@@ -789,11 +802,7 @@ mod tests {
     }
 
     /// Open a stream re-checking every 50ms, check it stays open, revoke, expect it to end.
-    async fn assert_ends_on_revoke(
-        pool: crate::sql::Pool,
-        agent: super::super::McpAgent,
-        token: Option<JwtBound>,
-    ) {
+    async fn assert_ends_on_revoke(pool: Pool, agent: McpAgent, token: Option<JwtBound>) {
         let body = drain(open(pool.clone(), agent, token, Duration::from_millis(50)));
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!body.is_finished(), "a live agent's stream must stay open");
@@ -846,10 +855,7 @@ mod tests {
         let scope = agent.tenant_binding().namespace();
         let slot = StreamSlot::acquire(&scope, agent.agent_id.get(), NO_CAP).unwrap();
         let resp = agent_sse(
-            Liveness {
-                pool,
-                registry: None,
-            },
+            Liveness { pool, home: None },
             agent,
             token,
             Duration::from_secs(3600),
@@ -866,7 +872,7 @@ mod tests {
     #[tokio::test]
     async fn a_raw_key_stream_ends_when_the_agent_is_revoked() {
         // The raw-key path writes the shared verify cache.
-        let _g = super::super::auth::raw_key_cache_test_lock().lock().await;
+        let _g = auth::raw_key_cache_test_lock().lock().await;
         let (pool, agent, token, _) = world(jwt(), true).await;
         assert!(token.is_none());
         assert_ends_on_revoke(pool, agent, token).await;
@@ -879,11 +885,11 @@ mod tests {
         use http_body_util::BodyExt as _;
         let (pool, agent, token, _) = world(jwt(), false).await;
         let own = agent.tenant_binding();
-        let heir = crate::core::tenant::TenantSlug::new(own.org_id + 1, own.slug.clone());
+        let heir = TenantSlug::new(own.org_id + 1, own.slug.clone());
         let agent_id = agent.agent_id.get();
         let mut body = open(pool, agent, token, Duration::from_secs(3600)).into_body();
-        super::super::notifications::notify_tools_list_changed(&heir, Some(agent_id));
-        super::super::notifications::notify_resources_list_changed(&own, None);
+        notifications::notify_tools_list_changed(&heir, Some(agent_id));
+        notifications::notify_resources_list_changed(&own, None);
         let first = tokio::time::timeout(Duration::from_secs(5), async {
             while let Some(Ok(frame)) = body.frame().await {
                 let data = frame.into_data().unwrap_or_default();
@@ -902,27 +908,32 @@ mod tests {
         );
     }
 
-    /// Org `id`'s registry row in `pool`, `active` or not.
-    async fn seed_org(pool: &crate::sql::Pool, id: i64, active: bool) {
-        let mut org = crate::testkit::org_with(|o| {
+    /// Org `id` as a stream was opened on it.
+    fn org_row(id: i64) -> Org {
+        testkit::org_with(|o| {
             o.id = crate::sql::Auto::Set(id);
             o.slug = format!("live-{id}");
-            o.active = active;
-        });
+        })
+    }
+
+    /// Org `id`'s registry row in `pool`, `active` or not.
+    async fn seed_org(pool: &Pool, id: i64, active: bool) {
+        let mut org = org_row(id);
+        org.active = active;
         org.insert(pool).await.unwrap();
     }
 
     /// Re-check `agent`'s stream against `registry` every 300ms; whether it
     /// ended within one second, before five failed re-checks could end it.
     async fn ends_within_a_second(
-        pool: crate::sql::Pool,
-        registry: crate::sql::Pool,
-        agent: super::super::McpAgent,
+        pool: Pool,
+        registry: Pool,
+        agent: McpAgent,
         token: Option<JwtBound>,
     ) -> bool {
         let live = Liveness {
             pool,
-            registry: Some(registry),
+            home: Some((registry, org_row(agent.org_id))),
         };
         let body = drain(open_with(live, agent, token, Duration::from_millis(300)));
         tokio::time::timeout(Duration::from_secs(1), body)
@@ -955,23 +966,33 @@ mod tests {
         assert!(!ends_within_a_second(pool.clone(), pool, agent, token).await);
     }
 
+    /// A moved org ends its streams: they hold a pool on its old database.
+    #[tokio::test]
+    async fn the_stream_ends_when_the_org_moves() {
+        let (pool, agent, token, _) = world(jwt(), false).await;
+        let mut org = org_row(agent.org_id);
+        org.active = true;
+        org.database_url = Some("sqlite:moved.db".into());
+        org.insert(&pool).await.unwrap();
+        assert!(ends_within_a_second(pool.clone(), pool, agent, token).await);
+    }
+
     /// The handler re-checks against the mounted tenant context's registry.
     #[tokio::test]
     async fn the_handler_wires_the_registry_from_the_tenant_context() {
         use crate::tenancy::extractors::TenantContext;
         use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
         let (pool, _, _, _) = world(jwt(), false).await;
-        assert!(Liveness::of(&pool, &axum::http::Extensions::new())
-            .registry
-            .is_none());
-        let mut ext = axum::http::Extensions::new();
-        ext.insert(std::sync::Arc::new(TenantContext {
-            pools: std::sync::Arc::new(TenantPools::new(pool.as_sqlite().unwrap().clone())),
-            resolver: ChainResolver::new(),
-            session_secret: SessionSecret::from_bytes(vec![1; 32]),
-            operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-        }));
-        assert!(Liveness::of(&pool, &ext).registry.is_some());
+        let org = org_row(1);
+        assert!(Liveness::of(&pool, &org, &Extensions::new()).home.is_none());
+        let mut ext = Extensions::new();
+        ext.insert(Arc::new(TenantContext::new(
+            Arc::new(TenantPools::new(pool.as_sqlite().unwrap().clone())),
+            ChainResolver::new(),
+            SessionSecret::from_bytes(vec![1; 32]),
+            SessionSecret::from_bytes(vec![2; 32]),
+        )));
+        assert!(Liveness::of(&pool, &org, &ext).home.is_some());
     }
 
     /// Another tenant's burst, past the buffer, does not drop this tenant's frame.
@@ -981,10 +1002,10 @@ mod tests {
         let (pool, agent, token, _) = world(jwt(), false).await;
         let tenant = agent.tenant_binding();
         let mut body = open(pool, agent, token, Duration::from_secs(3600)).into_body();
-        super::super::notifications::notify_resources_list_changed(&tenant, None);
-        let other = crate::core::tenant::TenantSlug::new(99, "other-tenant");
+        notifications::notify_resources_list_changed(&tenant, None);
+        let other = TenantSlug::new(99, "other-tenant");
         for _ in 0..1000 {
-            super::super::notifications::notify_tools_list_changed(&other, None);
+            notifications::notify_tools_list_changed(&other, None);
         }
         let found = tokio::time::timeout(Duration::from_secs(5), async {
             while let Some(Ok(frame)) = body.frame().await {
@@ -1007,13 +1028,9 @@ mod tests {
         let rename = |from: &'static str, to: &'static str| {
             let pool = pool.clone();
             async move {
-                crate::sql::raw_execute_pool(
-                    &format!("ALTER TABLE {from} RENAME TO {to}"),
-                    vec![],
-                    &pool,
-                )
-                .await
-                .unwrap();
+                sql::raw_execute_pool(&format!("ALTER TABLE {from} RENAME TO {to}"), vec![], &pool)
+                    .await
+                    .unwrap();
             }
         };
         rename("rustango_agents", "rustango_agents_off").await;
@@ -1031,10 +1048,10 @@ mod tests {
     /// stream, raw-key streams included, which have no `exp`.
     #[tokio::test]
     async fn the_stream_ends_after_repeated_recheck_errors() {
-        let _g = super::super::auth::raw_key_cache_test_lock().lock().await;
+        let _g = auth::raw_key_cache_test_lock().lock().await;
         let (pool, agent, token, _) = world(jwt(), true).await;
         assert!(token.is_none());
-        crate::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             "ALTER TABLE rustango_agents RENAME TO rustango_agents_gone",
             vec![],
             &pool,

@@ -8,10 +8,16 @@
 //! two cookies differ in name and shape while the crypto stays in one
 //! place.
 
+use crate::auth::object_permissions;
+use crate::orm::audit::AuditSource;
+use crate::sql;
+use axum::http::request::Parts;
+use axum::http::HeaderValue;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 pub use crate::auth::signed_cookie::SessionSecret as AdminSessionSecret;
-use crate::auth::signed_cookie::{IdleLimit, PasswordFingerprint};
+use crate::auth::signed_cookie::{IdleLimit, PasswordFingerprint, SealedToken};
 
 tokio::task_local! {
     /// Per-request session, set by the `require_session` middleware, so
@@ -29,10 +35,26 @@ pub fn current() -> Option<AdminSession> {
     CURRENT_SESSION.try_with(|s| s.clone()).ok()
 }
 
+/// `work` with this request's session in scope, for a task that outlives the
+/// request: an `admin_post_*` receiver may ask who wrote.
+pub(crate) fn carried(work: sql::AfterCommit) -> sql::AfterCommit {
+    match current() {
+        Some(session) => Box::pin(CURRENT_SESSION.scope(session, work)),
+        None => work,
+    }
+}
+
 /// The one "acts as superuser" rule for admin writes: a grant not scoped
 /// to codenames and, when signed in, a superuser session.
 pub(crate) fn acting_superuser(grant: &super::access::AdminGrant) -> bool {
     !grant.is_scoped() && current().is_none_or(|s| s.is_superuser)
+}
+
+/// Whether a superuser-only page of the admin lets this request write: a live
+/// superuser, whatever the session still says, or an admin mounted without
+/// auth, which has no session to judge.
+pub(crate) fn superuser_or_open(parts: &Parts) -> bool {
+    from_extensions(&parts.extensions).is_none() || object_permissions::is_superuser(parts)
 }
 
 /// The request's session: the extension, else the task-local. A
@@ -154,12 +176,10 @@ impl AdminSession {
     /// Who authored a write, by id only: a username could pose as an
     /// operator. `as_token()` gives `user:<id>` or `operator:<id>:impersonating`.
     #[must_use]
-    pub fn actor(&self) -> crate::orm::audit::AuditSource {
+    pub fn actor(&self) -> AuditSource {
         match (self.impersonated_by, self.user_id) {
-            (Some(id), _) => {
-                crate::orm::audit::AuditSource::Custom(format!("operator:{id}:impersonating"))
-            }
-            (None, id) => crate::orm::audit::AuditSource::User {
+            (Some(id), _) => AuditSource::Custom(format!("operator:{id}:impersonating")),
+            (None, id) => AuditSource::User {
                 id: id.map(|id| id.to_string()).unwrap_or_default(),
             },
         }
@@ -242,7 +262,7 @@ pub(crate) fn encode(
     secret: &AdminSessionSecret,
     session: CookieUser,
     auth_hash: &PasswordFingerprint,
-    sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    sessions_revoked_at: Option<DateTime<Utc>>,
     idle: Option<IdleLimit>,
 ) -> String {
     encode_for(
@@ -260,11 +280,11 @@ pub(crate) fn encode_until(
     secret: &AdminSessionSecret,
     session: CookieUser,
     auth_hash: &PasswordFingerprint,
-    sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    sessions_revoked_at: Option<DateTime<Utc>>,
     exp: i64,
     idle: Option<IdleLimit>,
 ) -> String {
-    let left = (exp - chrono::Utc::now().timestamp()).clamp(1, DEFAULT_TTL_SECS);
+    let left = (exp - Utc::now().timestamp()).clamp(1, DEFAULT_TTL_SECS);
     encode_for(secret, session, auth_hash, sessions_revoked_at, left, idle)
 }
 
@@ -273,7 +293,7 @@ pub(crate) fn encode_for(
     secret: &AdminSessionSecret,
     session: CookieUser,
     auth_hash: &PasswordFingerprint,
-    sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    sessions_revoked_at: Option<DateTime<Utc>>,
     ttl_secs: i64,
     idle: Option<IdleLimit>,
 ) -> String {
@@ -281,7 +301,7 @@ pub(crate) fn encode_for(
         user_id: session.id,
         username: session.username,
         is_superuser: session.is_superuser,
-        exp: chrono::Utc::now().timestamp() + ttl_secs,
+        exp: Utc::now().timestamp() + ttl_secs,
         auth_hash: auth_hash.clone(),
         iat: crate::auth::signed_cookie::issued_at(sessions_revoked_at),
         seen: IdleLimit::stamp(idle),
@@ -290,11 +310,11 @@ pub(crate) fn encode_for(
 }
 
 fn seal(secret: &AdminSessionSecret, payload: &CookiePayload) -> String {
-    crate::auth::signed_cookie::SealedToken::seal(secret.key(), ADMIN_SESSION_TAG, payload)
+    SealedToken::seal(secret.key(), ADMIN_SESSION_TAG, payload)
 }
 
 fn open(secret: &AdminSessionSecret, value: &str) -> Option<CookiePayload> {
-    crate::auth::signed_cookie::SealedToken::open(secret.key(), ADMIN_SESSION_TAG, value).ok()
+    SealedToken::open(secret.key(), ADMIN_SESSION_TAG, value).ok()
 }
 
 /// The cookie `value` with activity now. Its sign-in time, expiry and
@@ -306,10 +326,10 @@ pub(crate) fn touched(secret: &AdminSessionSecret, value: &str, idle: IdleLimit)
 }
 
 /// The `Set-Cookie` of the session cookie `value`; an empty one deletes it.
-pub(crate) fn set_cookie(value: &str, secure: bool) -> Option<axum::http::HeaderValue> {
+pub(crate) fn set_cookie(value: &str, secure: bool) -> Option<HeaderValue> {
     let gone = if value.is_empty() { "; Max-Age=0" } else { "" };
     let secure = if secure { "; Secure" } else { "" };
-    axum::http::HeaderValue::from_str(&format!(
+    HeaderValue::from_str(&format!(
         "{SESSION_COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax{gone}{secure}"
     ))
     .ok()
@@ -373,6 +393,26 @@ mod tests {
         );
     }
 
+    /// A session made before the user lost the flag is judged by today's grant.
+    #[test]
+    fn a_stale_superuser_session_does_not_open_superuser_pages() {
+        use super::super::access::{AdminGrant, AdminRequest};
+        let parts = |s: Option<AdminSession>, grant: AdminGrant| {
+            let (mut parts, ()) = axum::http::Request::new(()).into_parts();
+            if let Some(s) = s {
+                parts.extensions.insert(s);
+            }
+            parts.extensions.insert(AdminRequest::TenantUsers);
+            parts.extensions.insert(grant);
+            parts
+        };
+        let su = |is| Some(session(1, "u", is));
+        assert!(superuser_or_open(&parts(None, AdminGrant::Ungated)));
+        assert!(superuser_or_open(&parts(su(true), AdminGrant::Full)));
+        assert!(!superuser_or_open(&parts(su(true), AdminGrant::none())));
+        assert!(!superuser_or_open(&parts(su(false), AdminGrant::Full)));
+    }
+
     #[test]
     fn round_trip_recovers_session_fields_and_auth_hash() {
         let secret = AdminSessionSecret::from_bytes(vec![42u8; 32]);
@@ -395,9 +435,9 @@ mod tests {
         let exp = decode_full(&secret, &short).unwrap().1.exp;
         let again = encode_until(&secret, user(7, "alice", true), &fp, None, exp, None);
         assert!((decode_full(&secret, &again).unwrap().1.exp - exp).abs() <= 1);
-        let far = chrono::Utc::now().timestamp() + 10 * DEFAULT_TTL_SECS;
+        let far = Utc::now().timestamp() + 10 * DEFAULT_TTL_SECS;
         let capped = encode_until(&secret, user(7, "alice", true), &fp, None, far, None);
-        let left = decode_full(&secret, &capped).unwrap().1.exp - chrono::Utc::now().timestamp();
+        let left = decode_full(&secret, &capped).unwrap().1.exp - Utc::now().timestamp();
         assert!(left <= DEFAULT_TTL_SECS);
     }
 

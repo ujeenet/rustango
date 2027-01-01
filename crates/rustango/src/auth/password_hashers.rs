@@ -46,7 +46,13 @@
 //! [`PasswordHasher`]: crate::auth::password_hashers::PasswordHasher
 //! [`PasswordHasher::identify`]: crate::auth::password_hashers::PasswordHasher::identify
 
+#[cfg(feature = "passwords")]
+use crate::auth::passwords;
+#[cfg(feature = "passwords")]
+use crate::boot_slot::BootSlot;
 use std::fmt;
+#[cfg(feature = "passwords")]
+use std::sync::Arc;
 
 // ------------------------------------------------------------------ HasherError
 
@@ -224,12 +230,9 @@ impl PasswordHasherChain {
     ///
     /// # Errors
     /// As [`Self::hash`], or [`HasherError::Busy`].
-    pub async fn hash_async(
-        self: &std::sync::Arc<Self>,
-        password: &str,
-    ) -> Result<String, HasherError> {
-        let (chain, password) = (std::sync::Arc::clone(self), password.to_owned());
-        crate::auth::passwords::off_runtime(move || chain.hash(&password))
+    pub async fn hash_async(self: &Arc<Self>, password: &str) -> Result<String, HasherError> {
+        let (chain, password) = (Arc::clone(self), password.to_owned());
+        passwords::off_runtime(move || chain.hash(&password))
             .await
             .map_err(|_| HasherError::Busy)?
     }
@@ -239,13 +242,13 @@ impl PasswordHasherChain {
     /// # Errors
     /// As [`Self::verify`], or [`HasherError::Busy`].
     pub async fn verify_async(
-        self: &std::sync::Arc<Self>,
+        self: &Arc<Self>,
         password: &str,
         stored: &str,
     ) -> Result<VerifyOutcome, HasherError> {
-        let chain = std::sync::Arc::clone(self);
+        let chain = Arc::clone(self);
         let (password, stored) = (password.to_owned(), stored.to_owned());
-        crate::auth::passwords::off_runtime(move || chain.verify(&password, &stored))
+        passwords::off_runtime(move || chain.verify(&password, &stored))
             .await
             .map_err(|_| HasherError::Busy)?
     }
@@ -266,11 +269,10 @@ impl PasswordHasher for Argon2idHasher {
         "argon2id"
     }
     fn hash(&self, password: &str) -> Result<String, HasherError> {
-        crate::auth::passwords::hash(password).map_err(|e| HasherError::Hash(e.to_string()))
+        passwords::hash(password).map_err(|e| HasherError::Hash(e.to_string()))
     }
     fn verify(&self, password: &str, stored: &str) -> Result<bool, HasherError> {
-        crate::auth::passwords::verify(password, stored)
-            .map_err(|e| HasherError::Malformed(e.to_string()))
+        passwords::verify(password, stored).map_err(|e| HasherError::Malformed(e.to_string()))
     }
     /// Any argon2 variant: `verify` checks them all, and `needs_rehash`
     /// moves argon2i/argon2d to argon2id.
@@ -278,15 +280,14 @@ impl PasswordHasher for Argon2idHasher {
         stored.starts_with("$argon2")
     }
     fn needs_rehash(&self, stored: &str) -> bool {
-        crate::auth::passwords::needs_rehash(stored)
+        passwords::needs_rehash(stored)
     }
 }
 
 // ------------------------------------------------------------------ Login chain
 
 #[cfg(feature = "passwords")]
-static LOGIN_CHAIN: crate::boot_slot::BootSlot<PasswordHasherChain> =
-    crate::boot_slot::BootSlot::new();
+static LOGIN_CHAIN: BootSlot<PasswordHasherChain> = BootSlot::new();
 
 /// Install the chain every built-in password login verifies with, so
 /// users with an older hash sign in and get an argon2id one. Call at
@@ -319,10 +320,11 @@ pub fn password_hashers() -> &'static PasswordHasherChain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::secrets;
     use std::sync::Mutex;
 
     fn pw() -> String {
-        crate::testkit::secrets::password("user")
+        secrets::password("user")
     }
 
     /// Test-only hasher storing `"legacy$<password>"` verbatim, so the
@@ -428,10 +430,7 @@ mod tests {
     fn verify_mismatch_against_known_format() {
         let chain = PasswordHasherChain::new().with(Box::new(LegacyPlainHasher::new()));
         let outcome = chain
-            .verify(
-                &crate::testkit::secrets::password("wrong"),
-                &format!("legacy${}", pw()),
-            )
+            .verify(&secrets::password("wrong"), &format!("legacy${}", pw()))
             .unwrap();
         assert_eq!(outcome, VerifyOutcome::Mismatch);
         assert!(!outcome.is_match());
@@ -491,9 +490,7 @@ mod tests {
         let stored = h.hash(&pw()).unwrap();
         assert!(h.identify(&stored));
         assert!(h.verify(&pw(), &stored).unwrap());
-        assert!(!h
-            .verify(&crate::testkit::secrets::password("wrong"), &stored)
-            .unwrap());
+        assert!(!h.verify(&secrets::password("wrong"), &stored).unwrap());
     }
 
     #[cfg(feature = "passwords")]

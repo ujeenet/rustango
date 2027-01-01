@@ -10,7 +10,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use rustango::admin::AdminSession;
+use rustango::admin::{AdminSession, Builder};
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
@@ -170,8 +170,8 @@ async fn send(app: axum::Router, method: &str, uri: &str, form: &str) -> (Status
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn admin(pool: &Pool) -> rustango::admin::Builder {
-    rustango::admin::Builder::new(pool.clone()).admin_prefix("")
+fn admin(pool: &Pool) -> Builder {
+    Builder::new(pool.clone()).admin_prefix("")
 }
 
 fn perms(list: &[&str]) -> Vec<String> {

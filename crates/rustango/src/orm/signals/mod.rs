@@ -349,7 +349,7 @@ pub(crate) fn signals_suppressed() -> bool {
 /// ```
 pub async fn without_signals<F, R>(fut: F) -> R
 where
-    F: std::future::Future<Output = R>,
+    F: Future<Output = R>,
 {
     SUPPRESS_SIGNALS.scope(true, fut).await
 }
@@ -363,7 +363,7 @@ where
 /// ```
 pub async fn save_quietly<F, R>(fut: F) -> R
 where
-    F: std::future::Future<Output = R>,
+    F: Future<Output = R>,
 {
     without_signals(fut).await
 }
@@ -372,7 +372,7 @@ where
 /// delete that sends its own signals; `delete` alone sends none.
 pub async fn delete_quietly<F, R>(fut: F) -> R
 where
-    F: std::future::Future<Output = R>,
+    F: Future<Output = R>,
 {
     without_signals(fut).await
 }

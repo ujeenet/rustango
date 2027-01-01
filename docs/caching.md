@@ -279,7 +279,7 @@ if flags.is_enabled_for("new_checkout", "u-7").await {
 }
 ```
 
-For one user the first rule that applies wins: their own override, then the global `enable` or `disable`, then the percentage. The percentage hashes the user id, so a person stays on the same side and does not flicker. `is_enabled(name)` reads the global switch only. Flags never expire unless you call `.ttl(duration)`. Under tenancy, `FeatureFlags::for_tenant(&slug)` keeps the per-user overrides apart for each tenant.
+For one user the first rule that applies wins: their own override, then the global `enable` or `disable`, then the percentage. The percentage hashes the user id, so a person stays on the same side and does not flicker. `is_enabled(name)` reads the global switch only. When the cache cannot be read, the answer is `false`: an outage never turns a flag on. Flags never expire unless you call `.ttl(duration)`. Under tenancy, `FeatureFlags::for_tenant(&slug)` keeps the per-user overrides apart for each tenant.
 
 ---
 
@@ -555,9 +555,13 @@ To drop a page after a write, call
 `layer.invalidate(&[PageKey::new(path, host)]).await?` on a clone of the layer
 (under tenancy add `.tenant(&slug)`, the request's `TenantSlug`, e.g. from
 `RequestTenant::tenant()`). It purges every cached variant
-of that path: any query string, any `vary_on` value, GET and `QUERY` alike. It
+of that path: any query string, any `vary_on` value, any language, GET and `QUERY` alike. It
 works through a per-path generation counter, so each cached GET reads one more
 small cache key.
+
+`invalidate` also deletes the stored entry of the variant you name; the others go
+when their TTL ends. With a `LocaleMiddleware` outside the layer, name the language
+too: `PageKey::new(path, host).locale("fr")`.
 
 Under tenancy, mount the layer inside the tenancy layer; see
 [Middleware](middleware.md).
@@ -581,6 +585,7 @@ Under tenancy, mount the layer inside the tenancy layer; see
 (`.purge_every(n)`, `0` turns it off). `FileCache` keeps at most 100 000 entries
 and 1 GiB (`.max_entries(n)`, `.max_bytes(n)`, or `file_cache_max_entries` /
 `file_cache_max_bytes` in `[cache]`; `0` lifts a cap) and drops the oldest first.
+`set_forever` entries are kept while they fit 16 MiB and 10 000 entries.
 
 **What's built on the cache:** server-side [sessions](auth-sessions.md),
 distributed [rate limiting](middleware.md) (`CacheRateLimitLayer`), idempotency

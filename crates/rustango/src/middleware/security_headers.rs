@@ -38,12 +38,15 @@
 //! [`SecurityHeadersLayer::relaxed`]: crate::middleware::security_headers::SecurityHeadersLayer::relaxed
 //! [`SecurityHeadersLayer::dev`]: crate::middleware::security_headers::SecurityHeadersLayer::dev
 
+use super::access_log::RedactPaths;
+use super::after::After;
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::header::HeaderValue;
-use axum::http::{HeaderName, Request, Response};
+use axum::http::{Extensions, HeaderName, Request, Response, StatusCode};
 use axum::Router;
 
 /// Configuration for the security headers middleware.
@@ -333,7 +336,7 @@ where
 {
     type Response = Response<Body>;
     type Error = S::Error;
-    type Future = super::after::After<S::Future, HeaderList, Response<Body>>;
+    type Future = After<S::Future, HeaderList, Response<Body>>;
 
     fn poll_ready(
         &mut self,
@@ -343,7 +346,7 @@ where
     }
 
     fn call(&mut self, req: Request<Body>) -> Self::Future {
-        super::after::After::new(self.inner.call(req), self.own.clone(), add_missing)
+        After::new(self.inner.call(req), self.own.clone(), add_missing)
     }
 }
 
@@ -441,10 +444,10 @@ fn add_missing(own: HeaderList, response: &mut Response<Body>) {
 /// `application/reports+json` and plain JSON, up to 64 KiB. The CSRF layer
 /// lets the two report types through without a token only at a path in
 /// [`crate::forms::csrf::CsrfConfig::report_paths`] (default `/__csp-report`).
-pub fn csp_report_router(path: &str) -> axum::Router {
+pub fn csp_report_router(path: &str) -> Router {
     use axum::routing::post;
     let path = path.to_owned();
-    axum::Router::new().route(
+    Router::new().route(
         &path,
         post(handle_csp_report).layer(axum::extract::DefaultBodyLimit::max(CSP_REPORT_MAX_BYTES)),
     )
@@ -453,18 +456,19 @@ pub fn csp_report_router(path: &str) -> axum::Router {
 /// Largest CSP report body accepted.
 const CSP_REPORT_MAX_BYTES: usize = 64 * 1024;
 
-async fn handle_csp_report(body: axum::body::Bytes) -> axum::http::StatusCode {
-    let Ok(value) = crate::text::json::parse_max::<serde_json::Value>(&body, CSP_REPORT_MAX_BYTES)
-    else {
-        return axum::http::StatusCode::BAD_REQUEST;
+async fn handle_csp_report(extensions: Extensions, body: axum::body::Bytes) -> StatusCode {
+    let hidden = RedactPaths::shared(&extensions).unwrap_or_default();
+    let Ok(value) = crate::text::json::parse_max::<Value>(&body, CSP_REPORT_MAX_BYTES) else {
+        return StatusCode::BAD_REQUEST;
     };
     match value {
         // Reporting API: `[{"type": "csp-violation", "body": {...}}, ...]`.
-        serde_json::Value::Array(reports) => {
+        Value::Array(reports) => {
             let mut violations = reports.iter().filter(|r| r["type"] == "csp-violation");
             for r in violations.by_ref().take(CSP_REPORTS_LOGGED) {
                 let b = &r["body"];
                 log_csp_violation(
+                    &hidden,
                     str_at(b, "documentURL"),
                     str_at(b, "effectiveDirective"),
                     str_at(b, "blockedURL"),
@@ -479,16 +483,17 @@ async fn handle_csp_report(body: axum::body::Bytes) -> axum::http::StatusCode {
         v => {
             let report = v.get("csp-report").unwrap_or(&v);
             log_csp_violation(
+                &hidden,
                 str_at(report, "document-uri"),
                 str_at(report, "violated-directive"),
                 str_at(report, "blocked-uri"),
             );
         }
     }
-    axum::http::StatusCode::NO_CONTENT
+    StatusCode::NO_CONTENT
 }
 
-fn str_at<'a>(v: &'a serde_json::Value, key: &str) -> &'a str {
+fn str_at<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(|v| v.as_str()).unwrap_or("?")
 }
 
@@ -496,13 +501,14 @@ fn str_at<'a>(v: &'a serde_json::Value, key: &str) -> &'a str {
 const CSP_REPORTS_LOGGED: usize = 10;
 
 // `?` escapes the newlines a forged report may carry.
-fn log_csp_violation(document_uri: &str, violated: &str, blocked: &str) {
-    // Query and fragment can carry tokens (`?token=`, `?code=`): log the path only.
-    let no_query = |u: &'_ str| u.split(['?', '#']).next().unwrap_or_default().to_owned();
+fn log_csp_violation(hidden: &RedactPaths, document_uri: &str, violated: &str, blocked: &str) {
+    // Query and fragment can carry tokens (`?token=`, `?code=`): log the path
+    // only, without the segments `[audit] redact_paths` hides.
+    let shown = |u: &str| hidden.apply_url(u.split(['?', '#']).next().unwrap_or_default());
     tracing::warn!(
-        target: "rustango::security_headers", document_uri = ?no_query(document_uri),
+        target: "rustango::security_headers", document_uri = ?shown(document_uri),
         violated_directive = ?violated,
-        blocked_uri = ?no_query(blocked),
+        blocked_uri = ?shown(blocked),
         "CSP violation report",
     );
 }
@@ -709,6 +715,9 @@ pub fn csp_hash(content: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "config")]
+    use crate::config::SecuritySettings;
+    use axum::routing::get;
 
     #[test]
     fn strict_preset_has_all_canonical_headers() {
@@ -725,7 +734,6 @@ mod tests {
     /// handoff's `no-referrer` must survive the outer layer.
     #[tokio::test]
     async fn a_header_the_handler_set_wins() {
-        use axum::routing::get;
         use tower::ServiceExt as _;
         let app = Router::new()
             .route(
@@ -744,7 +752,6 @@ mod tests {
     /// `.header()` still overrides the preset for the same name.
     #[tokio::test]
     async fn a_custom_header_overrides_the_preset() {
-        use axum::routing::get;
         use tower::ServiceExt as _;
         let app = Router::new()
             .route("/", get(|| async { "ok" }))
@@ -905,7 +912,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_default_picks_strict() {
-        let s = crate::config::SecuritySettings::default();
+        let s = SecuritySettings::default();
         let l = SecurityHeadersLayer::from_settings(&s);
         assert_eq!(
             l.hsts.as_deref(),
@@ -916,7 +923,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_honors_preset_name() {
-        let mut s = crate::config::SecuritySettings::default();
+        let mut s = SecuritySettings::default();
         s.headers_preset = Some("dev".into());
         let l = SecurityHeadersLayer::from_settings(&s);
         assert!(l.hsts.is_none());
@@ -927,7 +934,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_zero_hsts_disables_header() {
-        let mut s = crate::config::SecuritySettings::default();
+        let mut s = SecuritySettings::default();
         s.headers_preset = Some("strict".into());
         s.hsts_max_age_secs = Some(0);
         let l = SecurityHeadersLayer::from_settings(&s);
@@ -937,7 +944,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_custom_hsts_max_age() {
-        let mut s = crate::config::SecuritySettings::default();
+        let mut s = SecuritySettings::default();
         s.hsts_max_age_secs = Some(60);
         let l = SecurityHeadersLayer::from_settings(&s);
         let hsts = l.hsts.expect("hsts present");
@@ -954,7 +961,7 @@ mod tests {
     #[test]
     fn a_max_age_keeps_the_presets_directives() {
         let hsts = |preset: &str, secs| {
-            let mut s = crate::config::SecuritySettings::default();
+            let mut s = SecuritySettings::default();
             s.headers_preset = Some(preset.into());
             s.hsts_max_age_secs = Some(secs);
             SecurityHeadersLayer::from_settings(&s).hsts
@@ -973,7 +980,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_custom_csp_overrides_preset() {
-        let mut s = crate::config::SecuritySettings::default();
+        let mut s = SecuritySettings::default();
         s.csp = Some("default-src 'self'; img-src *".into());
         let l = SecurityHeadersLayer::from_settings(&s);
         assert_eq!(l.csp.as_deref(), Some("default-src 'self'; img-src *"));
@@ -1045,13 +1052,22 @@ mod tests {
 
 #[cfg(all(test, feature = "csrf"))]
 mod csp_report_tests {
+    use crate::forms::csrf;
+    #[cfg(feature = "runtime")]
+    use crate::middleware::access_log::{AccessLogLayer, AccessLogRouterExt as _};
+    #[cfg(feature = "runtime")]
+    use crate::testkit::CaptureWriter;
     use axum::body::Body;
+    #[cfg(feature = "runtime")]
+    use axum::http::Extensions;
     use axum::http::Request;
+    #[cfg(feature = "runtime")]
+    use tokio::runtime::Builder;
     use tower::ServiceExt as _;
 
     /// The app as deployed: report route behind the CSRF layer.
     async fn post(content_type: &str, origin: Option<&str>, body: String) -> u16 {
-        let app = super::csp_report_router("/__csp-report").layer(crate::forms::csrf::layer());
+        let app = super::csp_report_router("/__csp-report").layer(csrf::layer());
         let mut req = Request::post("/__csp-report")
             .header("host", "app.test")
             .header("content-type", content_type);
@@ -1106,8 +1122,8 @@ mod csp_report_tests {
                 axum::routing::post(|b: String| async move { b }),
             )
             .merge(super::csp_report_router("/__csp-report"))
-            .layer(crate::forms::csrf::layer())
-            .layer(crate::forms::csrf::layer());
+            .layer(csrf::layer())
+            .layer(csrf::layer());
         for ct in ["application/reports+json", "application/csp-report"] {
             let req = Request::post("/api/items")
                 .header("host", "app.test")
@@ -1124,18 +1140,16 @@ mod csp_report_tests {
     #[cfg(feature = "runtime")]
     #[test]
     fn a_report_batch_logs_a_bounded_number_of_lines() {
-        let buf = crate::testkit::CaptureWriter::default();
+        let buf = CaptureWriter::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(buf.clone())
             .with_ansi(false)
             .finish();
         let one = r#"{"type":"csp-violation","body":{"documentURL":"a\nFAKE b"}}"#;
         let body = format!("[{}]", vec![one; 500].join(","));
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
+        let rt = Builder::new_current_thread().build().unwrap();
         let status = tracing::subscriber::with_default(subscriber, || {
-            rt.block_on(super::handle_csp_report(body.into()))
+            rt.block_on(super::handle_csp_report(Extensions::new(), body.into()))
         });
         assert_eq!(status, 204);
         let out = buf.contents();
@@ -1147,17 +1161,15 @@ mod csp_report_tests {
     #[cfg(feature = "runtime")]
     #[test]
     fn a_report_logs_urls_without_query_or_fragment() {
-        let buf = crate::testkit::CaptureWriter::default();
+        let buf = CaptureWriter::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(buf.clone())
             .with_ansi(false)
             .finish();
         let body = r#"{"csp-report":{"document-uri":"https://app.test/reset?token=SECRET1#x","violated-directive":"img-src","blocked-uri":"https://app.test/cb?code=SECRET2"}}"#;
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
+        let rt = Builder::new_current_thread().build().unwrap();
         let status = tracing::subscriber::with_default(subscriber, || {
-            rt.block_on(super::handle_csp_report(body.into()))
+            rt.block_on(super::handle_csp_report(Extensions::new(), body.into()))
         });
         assert_eq!(status, 204);
         let out = buf.contents();
@@ -1165,11 +1177,36 @@ mod csp_report_tests {
         assert!(!out.contains("SECRET"), "{out}");
     }
 
+    /// A page whose path holds a token is reported without it.
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn a_report_hides_the_paths_the_access_log_hides() {
+        let buf = CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .finish();
+        let rt = Builder::new_current_thread().build().unwrap();
+        let body = r#"{"csp-report":{"document-uri":"https://app.test/reset/SECRET1","violated-directive":"img-src","blocked-uri":"https://app.test/reset/SECRET2"}}"#;
+        let app = super::csp_report_router("/__csp-report")
+            .access_log(AccessLogLayer::default().redact_path("/reset/{token}"));
+        let status = tracing::subscriber::with_default(subscriber, || {
+            let req = Request::post("/__csp-report")
+                .body(Body::from(body))
+                .unwrap();
+            rt.block_on(app.oneshot(req)).unwrap().status()
+        });
+        assert_eq!(status, 204);
+        let out = buf.contents();
+        assert!(out.contains("https://app.test/reset/"), "{out}");
+        assert!(!out.contains("SECRET"), "{out}");
+    }
+
     /// Over HTTPS a report with no Origin is taken; a foreign one is not.
     #[tokio::test]
     async fn https_report_without_origin_is_accepted() {
         let send = |origin: Option<&'static str>| async move {
-            let app = super::csp_report_router("/__csp-report").layer(crate::forms::csrf::layer());
+            let app = super::csp_report_router("/__csp-report").layer(csrf::layer());
             let mut req = Request::post("/__csp-report")
                 .header("host", "app.test")
                 .header("x-forwarded-proto", "https")

@@ -14,10 +14,14 @@
 //!   only record of the key, so dropping it would leak the object while
 //!   `purge` says `Ok(())`, which a caller reads as "access revoked".
 
+use rustango::core::SqlValue;
+use rustango::{sql, testkit};
+use serde_json::json;
 use std::sync::Arc;
+use std::time::Duration;
 
-use rustango::media::{MediaManager, SaveOpts};
-use rustango::sql::{Auto, Pool};
+use rustango::media::{Media, MediaManager, SaveOpts};
+use rustango::sql::{Auto, Pool, SqlitePoolOptions};
 use rustango::storage::{InMemoryStorage, StorageError, StorageRegistry};
 
 async fn manager() -> MediaManager {
@@ -33,14 +37,14 @@ async fn manager_with_pool() -> (MediaManager, Pool) {
     // database across the pool. Every test here seeds then reads back,
     // which is the control. Dropping it to 1 would make the suite pass
     // for a reason it does not intend.
-    let pool = rustango::sql::SqlitePoolOptions::new()
+    let pool = SqlitePoolOptions::new()
         .min_connections(2)
         .max_connections(2)
         .connect("sqlite::memory:")
         .await
         .expect("sqlite connect");
     let pool_enum = Pool::Sqlite(pool);
-    rustango::testkit::migrate_framework(&pool_enum)
+    testkit::migrate_framework(&pool_enum)
         .await
         .expect("migrate framework media tables");
     let registry = StorageRegistry::new()
@@ -49,19 +53,19 @@ async fn manager_with_pool() -> (MediaManager, Pool) {
     (MediaManager::new(pool_enum.clone(), registry), pool_enum)
 }
 
-async fn seed(mgr: &MediaManager, collection_id: Option<i64>) -> rustango::media::Media {
+async fn seed(mgr: &MediaManager, collection_id: Option<i64>) -> Media {
     mgr.save_bytes(
         SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt")
             .with_key_prefix("t/".into())
             .with_uploaded_by_id(Some(1))
             .with_collection_id(collection_id)
-            .with_metadata(serde_json::json!({})),
+            .with_metadata(json!({})),
     )
     .await
     .expect("seed")
 }
 
-fn id_of(m: &rustango::media::Media) -> i64 {
+fn id_of(m: &Media) -> i64 {
     match m.id {
         Auto::Set(v) => v,
         _ => panic!("no id"),
@@ -148,7 +152,7 @@ async fn a_failed_purge_keeps_the_tag_links() {
     let (mgr, pool) = manager_with_pool().await;
     let m = seed(&mgr, None).await;
     mgr.tag(id_of(&m), &["kept"]).await.expect("tag");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TRIGGER fail_media_delete BEFORE DELETE ON rustango_media \
          BEGIN SELECT RAISE(ABORT, 'simulated failure'); END",
         Vec::new(),
@@ -346,7 +350,7 @@ async fn a_failed_collection_delete_orphans_nothing() {
     };
     let inside = seed(&mgr, Some(cid)).await;
 
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TRIGGER fail_soft_delete \
          BEFORE UPDATE OF deleted_at ON rustango_media_collections \
          BEGIN SELECT RAISE(ABORT, 'simulated failure'); END",
@@ -416,14 +420,14 @@ impl rustango::storage::Storage for FlakyDelete {
 }
 
 async fn flaky_manager() -> MediaManager {
-    let pool = rustango::sql::SqlitePoolOptions::new()
+    let pool = SqlitePoolOptions::new()
         .min_connections(2)
         .max_connections(2)
         .connect("sqlite::memory:")
         .await
         .expect("sqlite connect");
     let pool = Pool::Sqlite(pool);
-    rustango::testkit::migrate_framework(&pool)
+    testkit::migrate_framework(&pool)
         .await
         .expect("migrate framework media tables");
     let registry = StorageRegistry::new()
@@ -432,13 +436,13 @@ async fn flaky_manager() -> MediaManager {
     MediaManager::new(pool, registry)
 }
 
-async fn seed_under(mgr: &MediaManager, prefix: &str) -> rustango::media::Media {
+async fn seed_under(mgr: &MediaManager, prefix: &str) -> Media {
     mgr.save_bytes(
         SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt")
             .with_key_prefix(prefix.into())
             .with_uploaded_by_id(Some(1))
             .with_collection_id(None)
-            .with_metadata(serde_json::json!({})),
+            .with_metadata(json!({})),
     )
     .await
     .expect("seed")
@@ -463,9 +467,9 @@ async fn a_failed_storage_delete_does_not_take_the_row_with_it() {
          reads as `revoked`"
     );
 
-    let row = rustango::sql::raw_query_pool::<(i64,)>(
+    let row = sql::raw_query_pool::<(i64,)>(
         "SELECT id FROM rustango_media WHERE id = ?",
-        vec![rustango::core::SqlValue::I64(id)],
+        vec![SqlValue::I64(id)],
         mgr.pool(),
     )
     .await
@@ -491,7 +495,7 @@ async fn one_unreachable_object_does_not_stop_the_sweep() {
     }
 
     assert_eq!(
-        mgr.purge_orphans_dry_run(std::time::Duration::ZERO)
+        mgr.purge_orphans_dry_run(Duration::ZERO)
             .await
             .expect("dry run")
             .len(),
@@ -500,7 +504,7 @@ async fn one_unreachable_object_does_not_stop_the_sweep() {
          below are measuring an empty set"
     );
 
-    let result = mgr.purge_orphans(std::time::Duration::ZERO).await;
+    let result = mgr.purge_orphans(Duration::ZERO).await;
     assert!(
         result.is_err(),
         "a row was left in place and the sweep reported success — a scheduler \
@@ -508,7 +512,7 @@ async fn one_unreachable_object_does_not_stop_the_sweep() {
     );
 
     let left = mgr
-        .purge_orphans_dry_run(std::time::Duration::ZERO)
+        .purge_orphans_dry_run(Duration::ZERO)
         .await
         .expect("dry run");
     let keys: Vec<&str> = left.iter().map(|m| m.storage_key.as_str()).collect();
@@ -544,9 +548,9 @@ async fn purging_from_an_unregistered_disk_is_not_a_silent_success() {
          object cannot have been deleted, so this is not a success"
     );
 
-    let row = rustango::sql::raw_query_pool::<(i64,)>(
+    let row = sql::raw_query_pool::<(i64,)>(
         "SELECT id FROM rustango_media WHERE id = ?",
-        vec![rustango::core::SqlValue::I64(id)],
+        vec![SqlValue::I64(id)],
         mgr.pool(),
     )
     .await
@@ -593,7 +597,7 @@ async fn a_failed_set_tags_leaves_the_old_tags_in_place() {
     // `rustango_media_tags`, a different table, so it still succeeds —
     // which is the realistic shape: the new tag exists, the link does
     // not.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TRIGGER fail_link_insert \
          BEFORE INSERT ON rustango_media_tag_links \
          BEGIN SELECT RAISE(ABORT, 'simulated failure'); END",
@@ -675,31 +679,28 @@ async fn purge_pending_leaves_a_finalized_row_alone() {
     let ready_id = id_of(&ready);
 
     // Both old enough for a zero cutoff; one has finalized.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "UPDATE rustango_media SET status = 'pending', uploaded_at = '2000-01-01 00:00:00'",
         Vec::new(),
         &pool,
     )
     .await
     .expect("age both rows");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "UPDATE rustango_media SET status = 'ready' WHERE id = ?",
-        vec![rustango::core::SqlValue::I64(ready_id)],
+        vec![SqlValue::I64(ready_id)],
         &pool,
     )
     .await
     .expect("finalize one");
 
-    let purged = mgr
-        .purge_pending(std::time::Duration::ZERO)
-        .await
-        .expect("sweep");
+    let purged = mgr.purge_pending(Duration::ZERO).await.expect("sweep");
     assert_eq!(
         purged, 1,
         "control: exactly the one pending row should be purged, not {purged}"
     );
 
-    let left: Vec<(i64,)> = rustango::sql::raw_query_pool(
+    let left: Vec<(i64,)> = sql::raw_query_pool(
         "SELECT id FROM rustango_media ORDER BY id",
         Vec::new(),
         &pool,
@@ -729,7 +730,7 @@ async fn purge_pending_does_not_strip_tags_from_a_surviving_row() {
     let ready_id = id_of(&ready);
     mgr.tag(ready_id, &["keep-me"]).await.expect("tag");
 
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "UPDATE rustango_media SET status = 'ready', uploaded_at = '2000-01-01 00:00:00'",
         Vec::new(),
         &pool,
@@ -737,9 +738,7 @@ async fn purge_pending_does_not_strip_tags_from_a_surviving_row() {
     .await
     .expect("age and finalize");
 
-    mgr.purge_pending(std::time::Duration::ZERO)
-        .await
-        .expect("sweep");
+    mgr.purge_pending(Duration::ZERO).await.expect("sweep");
 
     let tags: Vec<String> = mgr
         .tags_for(ready_id)
@@ -765,7 +764,7 @@ async fn purge_pending_reclaims_links_of_rows_it_deletes() {
     let id = id_of(&doomed);
     mgr.tag(id, &["going"]).await.expect("tag");
 
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "UPDATE rustango_media SET status = 'pending', uploaded_at = '2000-01-01 00:00:00'",
         Vec::new(),
         &pool,
@@ -774,14 +773,12 @@ async fn purge_pending_reclaims_links_of_rows_it_deletes() {
     .expect("age");
 
     assert_eq!(
-        mgr.purge_pending(std::time::Duration::ZERO)
-            .await
-            .expect("sweep"),
+        mgr.purge_pending(Duration::ZERO).await.expect("sweep"),
         1,
         "control: the row is purged"
     );
 
-    let links: Vec<(i64,)> = rustango::sql::raw_query_pool(
+    let links: Vec<(i64,)> = sql::raw_query_pool(
         "SELECT media_id FROM rustango_media_tag_links",
         Vec::new(),
         &pool,
@@ -823,12 +820,12 @@ async fn purge_pending_stops_at_one_batch() {
              'pending','2000-01-01 00:00:00','{}')",
         );
     }
-    rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+    sql::raw_execute_pool(&sql, Vec::new(), &pool)
         .await
         .expect("seed a backlog");
 
     let first = mgr
-        .purge_pending(std::time::Duration::ZERO)
+        .purge_pending(Duration::ZERO)
         .await
         .expect("first sweep");
     assert_eq!(
@@ -840,7 +837,7 @@ async fn purge_pending_stops_at_one_batch() {
     );
 
     let second = mgr
-        .purge_pending(std::time::Duration::ZERO)
+        .purge_pending(Duration::ZERO)
         .await
         .expect("second sweep");
     assert_eq!(
@@ -905,4 +902,25 @@ async fn a_deleted_subtrees_slugs_can_be_reused() {
         .await
         .expect("child"));
     assert_eq!(mgr.collection_path(child).await.unwrap(), "root/child");
+}
+
+/// The trash time is the first delete's: a second one must not keep the file
+/// past the purge.
+#[tokio::test]
+async fn a_second_delete_keeps_the_first_time() {
+    let (mgr, _pool) = manager_with_pool().await;
+    let media = seed(&mgr, None).await;
+    let id = id_of(&media);
+    let mut times = Vec::new();
+    for _ in 0..2 {
+        mgr.delete(&media).await.expect("delete");
+        let row = mgr
+            .get_including_deleted(id)
+            .await
+            .expect("get")
+            .expect("row");
+        times.push(row.deleted_at.expect("deleted"));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(times[0], times[1]);
 }

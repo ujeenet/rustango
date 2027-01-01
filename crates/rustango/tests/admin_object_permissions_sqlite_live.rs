@@ -6,10 +6,17 @@
 #![cfg(all(feature = "sqlite", feature = "admin", feature = "tenancy"))]
 
 use axum::body::Body;
+use axum::http::request::Parts;
 use axum::http::{header, Method, Request, StatusCode};
+use rustango::admin::{ActionCtx, ActionPerm, AdminActionFuture, Builder};
+use rustango::auth::object_permissions::Actor;
+use rustango::core::tenant::RequestTenant;
+use rustango::core::SqlValue;
+use rustango::orm::audit;
 use rustango::sql::{FetcherPool as _, Pool};
-use rustango::Model;
+use rustango::{sql, Auto, Model};
 use serde_json::Value;
+use std::sync::Mutex;
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -17,7 +24,7 @@ use tower::ServiceExt;
 #[allow(dead_code)]
 pub struct OpPost {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 200)]
     pub title: String,
     pub owner_id: i64,
@@ -26,19 +33,19 @@ pub struct OpPost {
 // Per-object hooks. The "owner_id == 42" rule deliberately denies
 // the seeded row (which has owner_id = 7) for every action.
 /// Owner 8 is visible but, like everyone but 42, may not change or delete.
-fn only_owner_42_view(_parts: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+fn only_owner_42_view(_parts: &Parts, row: Option<&Value>) -> bool {
     matches!(
         row.and_then(|r| r.get("owner_id").and_then(Value::as_i64)),
         Some(42 | 8)
     )
 }
-fn only_owner_42_change(_parts: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+fn only_owner_42_change(_parts: &Parts, row: Option<&Value>) -> bool {
     row.and_then(|r| r.get("owner_id").and_then(Value::as_i64)) == Some(42)
 }
-fn only_owner_42_delete(_parts: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+fn only_owner_42_delete(_parts: &Parts, row: Option<&Value>) -> bool {
     row.and_then(|r| r.get("owner_id").and_then(Value::as_i64)) == Some(42)
 }
-fn deny_add(_parts: &axum::http::request::Parts, _row: Option<&Value>) -> bool {
+fn deny_add(_parts: &Parts, _row: Option<&Value>) -> bool {
     false
 }
 
@@ -48,12 +55,12 @@ rustango::register_object_permission!("op_post", "delete", only_owner_42_delete)
 rustango::register_object_permission!("op_post", "add", deny_add);
 
 fn build_app(pool: Pool) -> axum::Router {
-    rustango::admin::Builder::new(pool).admin_prefix("").build()
+    Builder::new(pool).admin_prefix("").build()
 }
 
 async fn fresh_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE op_post (
             id       INTEGER PRIMARY KEY AUTOINCREMENT,
             title    TEXT NOT NULL,
@@ -64,7 +71,7 @@ async fn fresh_pool() -> Pool {
     )
     .await
     .expect("create");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "INSERT INTO op_post (id, title, owner_id) VALUES (1, 'Hi', 7), (2, 'Seen', 8)",
         Vec::new(),
         &pool,
@@ -149,19 +156,19 @@ async fn add_hook_blocks_create_submit_with_403() {
 #[allow(dead_code)]
 pub struct OpBulk {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     pub owner_id: i64,
     #[rustango(soft_delete)]
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-fn owner_42(_parts: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+fn owner_42(_parts: &Parts, row: Option<&Value>) -> bool {
     row.and_then(|r| r.get("owner_id").and_then(Value::as_i64)) == Some(42)
 }
 rustango::register_object_permission!("op_bulk", "delete", owner_42);
 rustango::register_object_permission!("op_bulk", "change", owner_42);
 
-fn deny(_parts: &axum::http::request::Parts, _row: Option<&Value>) -> bool {
+fn deny(_parts: &Parts, _row: Option<&Value>) -> bool {
     false
 }
 rustango::register_object_permission!("op_bulk", "stamp_selected", deny);
@@ -169,22 +176,20 @@ rustango::register_object_permission!("op_bulk", "stamp_selected", deny);
 /// Row 1 belongs to owner 42, row 2 to owner 7; both deleted when `deleted`.
 async fn bulk_pool(deleted: bool) -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TABLE op_bulk (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, deleted_at TEXT)",
         Vec::new(),
         &pool,
     )
     .await
     .expect("create");
-    rustango::orm::audit::ensure_table(&pool)
-        .await
-        .expect("audit table");
+    audit::ensure_table(&pool).await.expect("audit table");
     let at = if deleted {
         "'2026-01-01T00:00:00Z'"
     } else {
         "NULL"
     };
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         &format!(
             "INSERT INTO op_bulk (id, owner_id, deleted_at) VALUES (1, 42, {at}), (2, 7, {at})"
         ),
@@ -223,7 +228,7 @@ async fn delete_selected_refuses_when_a_row_hook_denies() {
     let form = "action=delete_selected&_selected=1&_selected=2";
     assert_eq!(run_action(&pool, form).await, StatusCode::FORBIDDEN);
     assert_eq!(live_ids(&pool).await, vec![1, 2], "nothing deleted");
-    let audit = rustango::orm::audit::fetch_for_entity(&pool, "op_bulk", "1").await;
+    let audit = audit::fetch_for_entity(&pool, "op_bulk", "1").await;
     assert!(
         audit.unwrap().is_empty(),
         "a refused action writes no audit row"
@@ -232,7 +237,7 @@ async fn delete_selected_refuses_when_a_row_hook_denies() {
     let form = "action=delete_selected&_selected=1";
     assert_eq!(run_action(&pool, form).await, StatusCode::SEE_OTHER);
     assert_eq!(live_ids(&pool).await, vec![2]);
-    let audit = rustango::orm::audit::fetch_for_entity(&pool, "op_bulk", "1").await;
+    let audit = audit::fetch_for_entity(&pool, "op_bulk", "1").await;
     assert_eq!(audit.unwrap().len(), 1, "the allowed delete is audited");
 }
 
@@ -248,16 +253,15 @@ async fn restore_selected_refuses_when_a_row_hook_denies() {
 }
 
 // A custom action needs the `change` hook and a hook named after it.
-static TOUCHED: std::sync::Mutex<Vec<rustango::core::SqlValue>> = std::sync::Mutex::new(Vec::new());
+static TOUCHED: Mutex<Vec<SqlValue>> = Mutex::new(Vec::new());
 
-fn record(ctx: rustango::admin::ActionCtx<'_>) -> rustango::admin::AdminActionFuture<'_> {
+fn record(ctx: ActionCtx<'_>) -> AdminActionFuture<'_> {
     TOUCHED.lock().unwrap().extend_from_slice(ctx.pks());
     Box::pin(async { Ok(()) })
 }
 
 async fn run_custom(pool: &Pool, form: &'static str) -> StatusCode {
-    use rustango::admin::ActionPerm;
-    let app = rustango::admin::Builder::new(pool.clone())
+    let app = Builder::new(pool.clone())
         .admin_prefix("")
         .register_action("op_bulk", "touch_selected", ActionPerm::Change, record)
         .register_action("op_bulk", "stamp_selected", ActionPerm::Change, record)
@@ -284,10 +288,7 @@ async fn custom_action_refuses_when_a_row_hook_denies() {
 
     let form = "action=touch_selected&_selected=1";
     assert_eq!(run_custom(&pool, form).await, StatusCode::SEE_OTHER);
-    assert_eq!(
-        *TOUCHED.lock().unwrap(),
-        vec![rustango::core::SqlValue::I64(1)]
-    );
+    assert_eq!(*TOUCHED.lock().unwrap(), vec![SqlValue::I64(1)]);
 }
 
 // An action's context holds the rows and the actor the checks approved.
@@ -296,36 +297,31 @@ async fn custom_action_refuses_when_a_row_hook_denies() {
 #[allow(dead_code)]
 pub struct OpCtx {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     pub owner_id: i64,
 }
 
 /// The actor each `view` hook call saw; owner 7's rows are hidden.
-static HOOK_ACTORS: std::sync::Mutex<Vec<rustango::auth::object_permissions::Actor>> =
-    std::sync::Mutex::new(Vec::new());
+static HOOK_ACTORS: Mutex<Vec<Actor>> = Mutex::new(Vec::new());
 
-fn ctx_view(parts: &axum::http::request::Parts, row: Option<&Value>) -> bool {
-    HOOK_ACTORS
-        .lock()
-        .unwrap()
-        .push(rustango::auth::object_permissions::Actor::of(parts));
+fn ctx_view(parts: &Parts, row: Option<&Value>) -> bool {
+    HOOK_ACTORS.lock().unwrap().push(Actor::of(parts));
     row.and_then(|r| r.get("owner_id").and_then(Value::as_i64)) != Some(7)
 }
 rustango::register_object_permission!("op_ctx", "view", ctx_view);
 
 type CtxSeen = (
-    Vec<rustango::core::SqlValue>,
-    rustango::auth::object_permissions::Actor,
+    Vec<SqlValue>,
+    Actor,
     String,
     String,
     Option<std::net::IpAddr>,
     bool,
 );
-static CTX_SEEN: std::sync::Mutex<Vec<CtxSeen>> = std::sync::Mutex::new(Vec::new());
+static CTX_SEEN: Mutex<Vec<CtxSeen>> = Mutex::new(Vec::new());
 
 #[tokio::test]
 async fn action_ctx_has_the_checked_rows_and_actor() {
-    use rustango::admin::{ActionCtx, ActionPerm, AdminActionFuture};
     fn note(ctx: ActionCtx<'_>) -> AdminActionFuture<'_> {
         CTX_SEEN.lock().unwrap().push((
             ctx.pks().to_vec(),
@@ -342,11 +338,11 @@ async fn action_ctx_has_the_checked_rows_and_actor() {
         "CREATE TABLE op_ctx (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL)",
         "INSERT INTO op_ctx (id, owner_id) VALUES (1, 42), (2, 7), (3, 42)",
     ] {
-        rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
+        sql::raw_execute_pool(sql, Vec::new(), &pool)
             .await
             .expect(sql);
     }
-    let app = rustango::admin::Builder::new(pool)
+    let app = Builder::new(pool)
         .admin_prefix("")
         .register_action("op_ctx", "note_selected", ActionPerm::Change, note)
         .build();
@@ -379,7 +375,7 @@ async fn action_ctx_has_the_checked_rows_and_actor() {
         !hooks.is_empty() && hooks.iter().all(|a| a == actor),
         "{hooks:?} vs {actor:?}"
     );
-    assert_eq!(actor, &rustango::auth::object_permissions::Actor::OpenAdmin);
+    assert_eq!(actor, &Actor::OpenAdmin);
     assert_eq!(
         (method.as_str(), path.as_str()),
         ("POST", "/op_ctx/__action")
@@ -394,7 +390,7 @@ async fn action_ctx_has_the_checked_rows_and_actor() {
 #[allow(dead_code)]
 pub struct OpNote {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(fk = "op_post", on = "id")]
     pub post_id: i64,
 }
@@ -405,7 +401,7 @@ pub struct OpNote {
 #[allow(dead_code)]
 pub struct OpCite {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(fk = "op_post", on = "id")]
     pub post_id: i64,
 }
@@ -423,7 +419,7 @@ async fn view_pool() -> Pool {
         "CREATE TABLE op_cite (id INTEGER PRIMARY KEY, post_id INTEGER NOT NULL)",
         "INSERT INTO op_cite (id, post_id) VALUES (1, 1), (2, 2)",
     ] {
-        rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
+        sql::raw_execute_pool(sql, Vec::new(), &pool)
             .await
             .expect(sql);
     }
@@ -469,34 +465,31 @@ async fn view_hook_hides_fk_facet_names() {
 #[allow(dead_code)]
 pub struct OpPurge {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
 }
 rustango::register_object_permission!("op_purge", "delete", deny);
 
-static PURGED: std::sync::Mutex<Vec<rustango::core::SqlValue>> = std::sync::Mutex::new(Vec::new());
+static PURGED: Mutex<Vec<SqlValue>> = Mutex::new(Vec::new());
 
-fn purge(ctx: rustango::admin::ActionCtx<'_>) -> rustango::admin::AdminActionFuture<'_> {
+fn purge(ctx: ActionCtx<'_>) -> AdminActionFuture<'_> {
     PURGED.lock().unwrap().extend_from_slice(ctx.pks());
     Box::pin(async { Ok(()) })
 }
 
 async fn run_purge(perms: Option<&[&str]>, form: &'static str) -> StatusCode {
-    use rustango::admin::ActionPerm;
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TABLE op_purge (id INTEGER PRIMARY KEY)",
         Vec::new(),
         &pool,
     )
     .await
     .expect("create");
-    rustango::sql::raw_execute_pool("INSERT INTO op_purge (id) VALUES (1)", Vec::new(), &pool)
+    sql::raw_execute_pool("INSERT INTO op_purge (id) VALUES (1)", Vec::new(), &pool)
         .await
         .expect("seed");
-    rustango::orm::audit::ensure_table(&pool)
-        .await
-        .expect("audit table");
-    let mut b = rustango::admin::Builder::new(pool)
+    audit::ensure_table(&pool).await.expect("audit table");
+    let mut b = Builder::new(pool)
         .admin_prefix("")
         .register_action("op_purge", "purge_selected", ActionPerm::Delete, purge)
         .register_action("op_purge", "tidy_selected", ActionPerm::Change, purge);
@@ -561,15 +554,14 @@ async fn autocomplete_fills_past_denied_rows() {
 #[allow(dead_code)]
 pub struct OpShared {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 200)]
     pub title: String,
 }
 
 /// Visible only when the request is marked as no tenant's.
-fn only_global(parts: &axum::http::request::Parts, _row: Option<&Value>) -> bool {
-    rustango::core::tenant::RequestTenant::get(&parts.extensions)
-        == Some(&rustango::core::tenant::RequestTenant::Global)
+fn only_global(parts: &Parts, _row: Option<&Value>) -> bool {
+    RequestTenant::get(&parts.extensions) == Some(&RequestTenant::Global)
 }
 rustango::register_object_permission!("op_shared", "view", only_global);
 
@@ -578,14 +570,14 @@ rustango::register_object_permission!("op_shared", "view", only_global);
 #[tokio::test]
 async fn the_fixed_pool_admin_is_no_tenants() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TABLE op_shared (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)",
         Vec::new(),
         &pool,
     )
     .await
     .expect("create");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "INSERT INTO op_shared (id, title) VALUES (1, 'Shared')",
         Vec::new(),
         &pool,
@@ -595,10 +587,9 @@ async fn the_fixed_pool_admin_is_no_tenants() {
     // Stands in for the Builder's dispatcher on a tenant host.
     let app = build_app(pool).layer(axum::middleware::from_fn(
         |mut req: Request<Body>, next: axum::middleware::Next| async move {
-            req.extensions_mut()
-                .insert(rustango::core::tenant::RequestTenant::Tenant(
-                    rustango::core::tenant::TenantSlug::new(1, "acme"),
-                ));
+            req.extensions_mut().insert(RequestTenant::Tenant(
+                rustango::core::tenant::TenantSlug::new(1, "acme"),
+            ));
             next.run(req).await
         },
     ));

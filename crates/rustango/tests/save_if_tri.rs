@@ -3,11 +3,12 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use rustango::orm::audit::AuditLog;
 use rustango::prelude::*;
 use rustango::sql::{Auto, ExecError, Pool, SaveIf};
-use rustango::{tri_dialect_test, Model};
+use rustango::testkit::matrix;
+use rustango::{sql, tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "sif_doc", app = "save_if")]
@@ -42,9 +43,9 @@ pub struct Note {
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Doc>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Note>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Card>(pool).await;
+    matrix::fresh_table::<Doc>(pool).await;
+    matrix::fresh_table::<Note>(pool).await;
+    matrix::fresh_table::<Card>(pool).await;
     rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
@@ -85,14 +86,14 @@ async fn the_second_of_two_writers_is_refused(pool: &Pool) {
     let read = a.updated_at;
 
     a.title = "final".into();
-    a.updated_at = Some(now() + chrono::Duration::seconds(1));
+    a.updated_at = Some(now() + Duration::seconds(1));
     assert_eq!(
         a.save_if(Doc::updated_at, read, pool).await.unwrap(),
         SaveIf::Saved
     );
 
     b.pages = 9;
-    b.updated_at = Some(now() + chrono::Duration::seconds(2));
+    b.updated_at = Some(now() + Duration::seconds(2));
     assert_eq!(
         b.save_if(Doc::updated_at, read, pool).await.unwrap(),
         SaveIf::Stale
@@ -133,7 +134,7 @@ async fn null_and_executor_forms(pool: &Pool) {
         d.save_if_on(Doc::updated_at, None, pool).await.unwrap(),
         SaveIf::Stale
     );
-    let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
+    let mut tx = sql::transaction_pool(pool).await.unwrap();
     assert_eq!(
         d.save_if_on(Doc::updated_at, read, &mut tx).await.unwrap(),
         SaveIf::Saved
@@ -178,7 +179,7 @@ async fn an_audited_refusal_writes_no_audit_row(pool: &Pool) {
         .unwrap();
 
     c.title = "two".into();
-    c.updated_at = Some(now() + chrono::Duration::seconds(1));
+    c.updated_at = Some(now() + Duration::seconds(1));
     assert_eq!(
         c.save_if(Card::updated_at, read, pool).await.unwrap(),
         SaveIf::Saved
@@ -239,7 +240,7 @@ async fn an_externally_stamped_row_still_guards(pool: &Pool) {
     } else {
         "2026-01-01 10:00:00"
     };
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         &format!("UPDATE sif_doc SET updated_at = '{stamp}' WHERE id = {id}"),
         Vec::new(),
         pool,

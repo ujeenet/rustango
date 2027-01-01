@@ -129,7 +129,14 @@ pub(crate) use guard::{only_managed, Acting, AdminGrantWrite, By, GrantCheckErro
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 mod read {
     use super::Effective;
+    #[cfg(feature = "tenancy")]
+    use super::{source, GrantQuery};
     use crate::core::{Model as _, ModelSchema, UserId};
+    use crate::sql::{ExecError, Pool, PoolId, RowRef, SqlExecutor};
+    #[cfg(feature = "tenancy")]
+    use crate::tenancy::TenancyError;
+    use axum::http::Extensions;
+    use std::sync::Arc;
 
     /// Whose grants. Carries its tables, so a holder is never read against
     /// another's. Read only on the pool its user table lives on.
@@ -269,7 +276,7 @@ mod read {
     pub(crate) fn replaced(kind: HolderKind) -> bool {
         #[cfg(feature = "tenancy")]
         {
-            super::source::peek().is_some_and(|m| m.replaces(kind))
+            source::peek().is_some_and(|m| m.replaces(kind))
         }
         #[cfg(not(feature = "tenancy"))]
         {
@@ -282,14 +289,14 @@ mod read {
     #[derive(Debug, thiserror::Error)]
     pub(crate) enum ReadError {
         #[error(transparent)]
-        Exec(#[from] crate::sql::ExecError),
+        Exec(#[from] ExecError),
         #[cfg(feature = "tenancy")]
         #[error(transparent)]
-        Source(crate::tenancy::TenancyError),
+        Source(TenancyError),
     }
 
     #[cfg(feature = "tenancy")]
-    impl From<ReadError> for crate::tenancy::TenancyError {
+    impl From<ReadError> for TenancyError {
         fn from(e: ReadError) -> Self {
             match e {
                 ReadError::Exec(e) => e.into(),
@@ -352,20 +359,17 @@ mod read {
         /// What `holder` holds on `pool`, from the process's grant source: the
         /// framework tables, the app's source, or both. The source is asked
         /// only for an active holder, and never decides superuser.
-        pub(crate) async fn read(
-            holder: Holder,
-            pool: &crate::sql::Pool,
-        ) -> Result<Self, ReadError> {
+        pub(crate) async fn read(holder: Holder, pool: &Pool) -> Result<Self, ReadError> {
             // Fixes the mode on the first read, active holder or not.
             #[cfg(feature = "tenancy")]
-            let mode = super::source::mode();
+            let mode = source::mode();
             let rows = Rows::of(Self::rows(holder, pool).await?);
             if !rows.active {
                 return Ok(Self::default());
             }
             #[cfg(feature = "tenancy")]
             if let Some((source, replace)) = mode.source_for(holder.kind()) {
-                let q = super::GrantQuery::new(holder.id(), holder.kind(), pool);
+                let q = GrantQuery::new(holder.id(), holder.kind(), pool);
                 let from = source.codenames(&q).await.map_err(ReadError::Source)?;
                 if replace {
                     return Ok(Self::new(rows.superuser, from));
@@ -377,11 +381,11 @@ mod read {
 
         /// The framework tables on `exec` and `extra`, the source's codenames
         /// read before: for a check inside a transaction, where a source cannot be asked.
-        pub(crate) async fn read_tables<'c, E: crate::sql::SqlExecutor<'c>>(
+        pub(crate) async fn read_tables<'c, E: SqlExecutor<'c>>(
             holder: Holder,
             exec: E,
             extra: Vec<String>,
-        ) -> Result<Self, crate::sql::ExecError> {
+        ) -> Result<Self, ExecError> {
             Ok(Rows::of(Self::rows(holder, exec).await?).framework_effective(extra))
         }
 
@@ -389,14 +393,14 @@ mod read {
         /// `holder` on `pool`; nothing, and no read, in any other mode.
         pub(crate) async fn source_codenames(
             holder: Holder,
-            pool: &crate::sql::Pool,
+            pool: &Pool,
         ) -> Result<Vec<String>, ReadError> {
             #[cfg(feature = "tenancy")]
-            if let Some((source, false)) = super::source::mode().source_for(holder.kind()) {
+            if let Some((source, false)) = source::mode().source_for(holder.kind()) {
                 if !Rows::of(Self::rows(holder, pool).await?).active {
                     return Ok(Vec::new());
                 }
-                let q = super::GrantQuery::new(holder.id(), holder.kind(), pool);
+                let q = GrantQuery::new(holder.id(), holder.kind(), pool);
                 return source.codenames(&q).await.map_err(ReadError::Source);
             }
             let _ = (holder, pool);
@@ -405,10 +409,10 @@ mod read {
 
         /// One statement: the active holder's row, its role grants and its
         /// per-user rows.
-        async fn rows<'c, E: crate::sql::SqlExecutor<'c>>(
+        async fn rows<'c, E: SqlExecutor<'c>>(
             holder: Holder,
             exec: E,
-        ) -> Result<Vec<(Option<String>, bool)>, crate::sql::ExecError> {
+        ) -> Result<Vec<(Option<String>, bool)>, ExecError> {
             use crate::core::SqlValue;
             // Raw SQL because the ORM's `union_all` combines one model, and this reads three tables in one round trip.
             let t = holder.kind().tables();
@@ -431,41 +435,37 @@ mod read {
             );
             let uid_v = SqlValue::I64(holder.id().get());
             let binds = crate::sql::BindParams::check(dialect, vec![uid_v.clone(); 3])
-                .map_err(crate::sql::ExecError::from)?;
+                .map_err(ExecError::from)?;
             crate::sql::run_on(exec, &sql, binds, decode_effective_row).await
         }
     }
 
     /// `(codename, flag)`; MySQL and SQLite store the flag as an integer.
     fn decode_effective_row(
-        row: crate::sql::RowRef<'_>,
+        row: RowRef<'_>,
     ) -> Result<(Option<String>, bool), crate::sql::sqlx::Error> {
         use crate::sql::sqlx::Row as _;
         Ok(match row {
             #[cfg(feature = "postgres")]
-            crate::sql::RowRef::Postgres(r) => (r.try_get("codename")?, r.try_get("flag")?),
+            RowRef::Postgres(r) => (r.try_get("codename")?, r.try_get("flag")?),
             #[cfg(feature = "mysql")]
-            crate::sql::RowRef::Mysql(r) => {
-                (r.try_get("codename")?, r.try_get::<i64, _>("flag")? != 0)
-            }
+            RowRef::Mysql(r) => (r.try_get("codename")?, r.try_get::<i64, _>("flag")? != 0),
             #[cfg(feature = "sqlite")]
-            crate::sql::RowRef::Sqlite(r) => {
-                (r.try_get("codename")?, r.try_get::<i64, _>("flag")? != 0)
-            }
+            RowRef::Sqlite(r) => (r.try_get("codename")?, r.try_get::<i64, _>("flag")? != 0),
         })
     }
 
-    type Cached = (Holder, crate::sql::PoolId, std::sync::Arc<Effective>);
+    type Cached = (Holder, PoolId, Arc<Effective>);
 
     /// The caller's [`Effective`] permissions, read once per request: a
     /// request extension, so nothing outlives the request or crosses tenants.
     /// Keyed by holder and pool, so a check on another database reads afresh.
     #[derive(Clone, Default)]
-    pub(crate) struct RequestPerms(std::sync::Arc<std::sync::Mutex<Vec<Cached>>>);
+    pub(crate) struct RequestPerms(Arc<std::sync::Mutex<Vec<Cached>>>);
 
     impl RequestPerms {
         /// The request's cache, put into `ext` when missing.
-        pub(crate) fn install(ext: &mut axum::http::Extensions) -> Self {
+        pub(crate) fn install(ext: &mut Extensions) -> Self {
             if let Some(cache) = ext.get::<Self>() {
                 return cache.clone();
             }
@@ -476,7 +476,7 @@ mod read {
 
         /// The request's cache, or one for this check alone when no gate installed it.
         #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-        pub(crate) fn of(ext: &axum::http::Extensions) -> Self {
+        pub(crate) fn of(ext: &Extensions) -> Self {
             ext.get::<Self>().cloned().unwrap_or_default()
         }
 
@@ -484,22 +484,17 @@ mod read {
         pub(crate) async fn get(
             &self,
             holder: Holder,
-            pool: &crate::sql::Pool,
-        ) -> Result<std::sync::Arc<Effective>, ReadError> {
+            pool: &Pool,
+        ) -> Result<Arc<Effective>, ReadError> {
             if let Some(held) = self.cached(holder, pool) {
                 return Ok(held);
             }
-            let held = std::sync::Arc::new(Effective::read(holder, pool).await?);
-            self.lock()
-                .push((holder, crate::sql::PoolId::of(pool), held.clone()));
+            let held = Arc::new(Effective::read(holder, pool).await?);
+            self.lock().push((holder, PoolId::of(pool), held.clone()));
             Ok(held)
         }
 
-        fn cached(
-            &self,
-            holder: Holder,
-            pool: &crate::sql::Pool,
-        ) -> Option<std::sync::Arc<Effective>> {
+        fn cached(&self, holder: Holder, pool: &Pool) -> Option<Arc<Effective>> {
             self.lock()
                 .iter()
                 .find(|(h, p, _)| *h == holder && p.is(pool))

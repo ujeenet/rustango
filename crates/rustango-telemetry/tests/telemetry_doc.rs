@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-/// The pages' blocks that the example app does not have.
+/// The pages' blocks that the example app does not have. Paths stay full, as on the page.
 #[allow(dead_code)]
 mod blocks {
     use axum::body::Body;
@@ -15,8 +15,10 @@ mod blocks {
 
     mod my_app {
         pub mod urls {
-            pub fn api() -> axum::Router {
-                axum::Router::new()
+            use axum::Router;
+
+            pub fn api() -> Router {
+                Router::new()
             }
         }
     }

@@ -6,6 +6,7 @@
 
 use rustango::sql::Auto;
 use rustango::Model;
+use std::cell::Cell;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "wut_post")]
@@ -24,7 +25,6 @@ fn when_true_runs_closure_and_when_false_skips() {
     // observable by the SQL the queryset compiles to. We don't
     // compile here (would need a dialect) — instead use a captured
     // `Cell<bool>` that flips when the closure runs.
-    use std::cell::Cell;
     let fired = Cell::new(false);
     let _qs = Post::objects().when(true, |qs| {
         fired.set(true);
@@ -42,7 +42,6 @@ fn when_true_runs_closure_and_when_false_skips() {
 
 #[test]
 fn unless_inverts_when_semantics() {
-    use std::cell::Cell;
     let fired = Cell::new(false);
     let _qs = Post::objects().unless(false, |qs| {
         fired.set(true);
@@ -60,7 +59,6 @@ fn unless_inverts_when_semantics() {
 
 #[test]
 fn tap_runs_side_effect_and_returns_self_unchanged() {
-    use std::cell::Cell;
     let observed = Cell::new(false);
     let _qs = Post::objects()
         .filter("status", "draft")

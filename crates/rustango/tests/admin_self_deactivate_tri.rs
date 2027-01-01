@@ -16,16 +16,16 @@ use rustango::sql::{FetcherPool as _, Pool};
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 use tower::ServiceExt as _;
 
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
     // A narrower build may have made this table without `email`.
-    rustango::testkit::add_missing_columns::<AdminUser>(pool)
+    testkit::add_missing_columns::<AdminUser>(pool)
         .await
         .expect("admin user columns");
     #[cfg(feature = "totp")]

@@ -20,6 +20,8 @@
 //! `f64`, `chrono::NaiveDate`, `chrono::DateTime<Utc>`; `K` is the target
 //! column's type (`i32` for an `Auto<i32>` key).
 
+#[cfg(feature = "mysql")]
+use super::FlatScalar;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -27,7 +29,7 @@ use std::marker::PhantomData;
 use crate::core::{FkTarget, Model, Op, Pk, SqlValue};
 use crate::query::QuerySet;
 
-use super::ExecError;
+use super::{ExecError, UnsavedRow};
 
 /// Lazy-loaded reference to a parent row. See module docs.
 ///
@@ -198,13 +200,13 @@ impl<T: Model, K, On: FkTarget<T, K>> ForeignKey<T, K, On> {
     /// # Errors
     /// [`super::UnsavedRow`] when that column has no value: an unsaved
     /// `Auto` key, or a NULL unique column.
-    pub fn from_parent(value: T) -> Result<Self, super::UnsavedRow> {
+    pub fn from_parent(value: T) -> Result<Self, UnsavedRow> {
         let table = T::SCHEMA.table;
         let key = On::key_of(&value).ok_or_else(|| {
             if T::SCHEMA.pk_column() == Some(On::COLUMN) {
-                super::UnsavedRow::primary_key(table)
+                UnsavedRow::primary_key(table)
             } else {
-                super::UnsavedRow {
+                UnsavedRow {
                     table,
                     column: On::COLUMN,
                 }
@@ -350,7 +352,7 @@ where
 /// `FlatScalar`, which owns the MySQL cell rules (a `Uuid` key is
 /// `CHAR(36)` text there).
 #[cfg(feature = "mysql")]
-impl<'r, T, K: super::FlatScalar, On> sqlx::Decode<'r, sqlx::MySql> for ForeignKey<T, K, On> {
+impl<'r, T, K: FlatScalar, On> sqlx::Decode<'r, sqlx::MySql> for ForeignKey<T, K, On> {
     fn decode(
         value: <sqlx::MySql as sqlx::Database>::ValueRef<'r>,
     ) -> Result<Self, sqlx::error::BoxDynError> {
@@ -361,7 +363,7 @@ impl<'r, T, K: super::FlatScalar, On> sqlx::Decode<'r, sqlx::MySql> for ForeignK
 }
 
 #[cfg(feature = "mysql")]
-impl<T, K: super::FlatScalar, On> sqlx::Type<sqlx::MySql> for ForeignKey<T, K, On> {
+impl<T, K: FlatScalar, On> sqlx::Type<sqlx::MySql> for ForeignKey<T, K, On> {
     fn type_info() -> sqlx::mysql::MySqlTypeInfo {
         <K::Cell as sqlx::Type<sqlx::MySql>>::type_info()
     }

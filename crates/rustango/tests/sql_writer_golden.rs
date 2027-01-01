@@ -2,6 +2,7 @@
 //! three dialects, against a fixture captured before the writer went
 //! alloc-free. Re-bless with `RUSTANGO_BLESS_SQL_GOLDEN=1` only on purpose.
 
+use chrono::{DateTime, Utc};
 use rustango::core::aggregates::{count_all, sum};
 use rustango::core::case::{case, value};
 use rustango::core::{
@@ -12,6 +13,8 @@ use rustango::core::{
 use rustango::query::Q;
 use rustango::sql::{CompiledStatement, Dialect, ForeignKey, MySql, Postgres, SqlError, Sqlite};
 use rustango::Model;
+use serde_json::json;
+use std::fs;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "gold_author", app = "sql_writer_golden")]
@@ -45,7 +48,7 @@ pub struct Post {
     pub body: String,
     pub views: i64,
     pub published: bool,
-    pub created: chrono::DateTime<chrono::Utc>,
+    pub created: DateTime<Utc>,
     pub data: serde_json::Value,
 }
 
@@ -62,8 +65,8 @@ fn list(values: &[i64]) -> SqlValue {
     SqlValue::List(values.iter().map(|v| SqlValue::I64(*v)).collect())
 }
 
-fn ts() -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap()
+fn ts() -> DateTime<Utc> {
+    DateTime::from_timestamp(1_700_000_000, 0).unwrap()
 }
 
 fn cases() -> Vec<Case> {
@@ -126,11 +129,8 @@ fn cases() -> Vec<Case> {
         ("created__date", ts().date_naive().into()),
         ("created__gt", ts().into()),
         ("author__name__icontains", "ann".into()),
-        (
-            "data__contains",
-            SqlValue::Json(serde_json::json!({"k": 1})),
-        ),
-        ("data", SqlValue::Json(serde_json::json!([1, 2]))),
+        ("data__contains", SqlValue::Json(json!({"k": 1}))),
+        ("data", SqlValue::Json(json!([1, 2]))),
         ("category", SqlValue::Null),
     ];
     for (key, v) in lookups {
@@ -160,7 +160,7 @@ fn cases() -> Vec<Case> {
             "op_json_contained_by",
             "data",
             Op::JsonContainedBy,
-            SqlValue::Json(serde_json::json!({"k": [1]})),
+            SqlValue::Json(json!({"k": [1]})),
         ),
         ("op_regex", "title", Op::Regex, "^a".into()),
         ("op_not_iregex", "title", Op::NotIRegex, "^a".into()),
@@ -298,7 +298,7 @@ fn cases() -> Vec<Case> {
             "t".into(),
             0_i64.into(),
             false.into(),
-            SqlValue::Json(serde_json::json!({"a": null})),
+            SqlValue::Json(json!({"a": null})),
         ],
     );
     ins.returning = vec!["id"];
@@ -428,10 +428,10 @@ fn sql_text_matches_the_golden_fixture() {
     );
     let got = render();
     if std::env::var_os("RUSTANGO_BLESS_SQL_GOLDEN").is_some() {
-        std::fs::write(path, &got).unwrap();
+        fs::write(path, &got).unwrap();
         return;
     }
-    let want = std::fs::read_to_string(path).unwrap();
+    let want = fs::read_to_string(path).unwrap();
     for (i, (g, w)) in got.lines().zip(want.lines()).enumerate() {
         assert_eq!(g, w, "line {} differs", i + 1);
     }

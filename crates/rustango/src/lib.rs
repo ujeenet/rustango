@@ -550,12 +550,14 @@ pub use rustango_macros::Serializer;
 
 #[cfg(test)]
 mod build_guard_tests {
+    use std::fs;
+
     /// `sqlx-core` is pinned for `TransactionManager`, an API sqlx does not
     /// keep stable: the pin must name the sqlx release the lock resolves.
     #[test]
     fn the_sqlx_core_pin_matches_the_locked_sqlx() {
         let dir = env!("CARGO_MANIFEST_DIR");
-        let manifest = std::fs::read_to_string(format!("{dir}/Cargo.toml")).unwrap();
+        let manifest = fs::read_to_string(format!("{dir}/Cargo.toml")).unwrap();
         let pin = manifest
             .lines()
             .find(|l| l.starts_with("sqlx-core"))
@@ -563,7 +565,7 @@ mod build_guard_tests {
             .and_then(|v| v.split('"').next())
             .expect("sqlx-core pinned with `=`");
         // A packaged crate has no workspace lock: nothing to compare.
-        let Ok(lock) = std::fs::read_to_string(format!("{dir}/../../Cargo.lock")) else {
+        let Ok(lock) = fs::read_to_string(format!("{dir}/../../Cargo.lock")) else {
             return;
         };
         let locked = |name: &str| {

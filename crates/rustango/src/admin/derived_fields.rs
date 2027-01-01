@@ -1,6 +1,7 @@
 //! Columns the admin computes on every create and update, from the other
 //! submitted values (and, on update, the stored row). Registered per table.
 
+use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -16,16 +17,13 @@ pub struct DeriveContext<'a> {
     /// The columns the form is writing. Change them, or add to them.
     pub values: &'a mut Vec<(&'static str, SqlValue)>,
     /// The stored row, on update.
-    pub before: Option<&'a serde_json::Value>,
+    pub before: Option<&'a Value>,
 }
 
 impl<'a> DeriveContext<'a> {
     /// For a test of your own hook; the admin builds it otherwise.
     #[must_use]
-    pub fn new(
-        values: &'a mut Vec<(&'static str, SqlValue)>,
-        before: Option<&'a serde_json::Value>,
-    ) -> Self {
+    pub fn new(values: &'a mut Vec<(&'static str, SqlValue)>, before: Option<&'a Value>) -> Self {
         Self { values, before }
     }
 }
@@ -54,7 +52,7 @@ inventory::collect!(AdminDerivedField);
 pub(crate) async fn apply(
     table: &str,
     values: &mut Vec<(&'static str, SqlValue)>,
-    before: Option<&serde_json::Value>,
+    before: Option<&Value>,
 ) -> Result<(), String> {
     for entry in inventory::iter::<AdminDerivedField> {
         if entry.table == table {
@@ -75,7 +73,7 @@ pub(crate) fn has_hook(table: &str) -> bool {
 #[cfg_attr(not(feature = "sso"), allow(dead_code))]
 pub(crate) fn text(
     values: &[(&'static str, SqlValue)],
-    before: Option<&serde_json::Value>,
+    before: Option<&Value>,
     column: &str,
 ) -> Option<String> {
     values
@@ -134,7 +132,7 @@ pub(crate) fn take_secret(
 /// The policy's message, shown on the form.
 pub(crate) fn take_new_password(
     values: &mut Vec<(&'static str, SqlValue)>,
-    before: Option<&serde_json::Value>,
+    before: Option<&Value>,
     column: &str,
 ) -> Result<Option<String>, String> {
     let Some(plain) = take_secret(values, column) else {

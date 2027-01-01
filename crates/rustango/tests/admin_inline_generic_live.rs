@@ -11,10 +11,10 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::admin::inlines::InlineKind;
 use rustango::orm::contenttypes;
-use rustango::register_admin_inline_generic;
-use rustango::sql::sqlx;
 use rustango::sql::Auto;
+use rustango::sql::{sqlx, PgPool, Pool};
 use rustango::Model;
+use rustango::{admin, register_admin_inline_generic};
 use tower::ServiceExt;
 
 use tokio::sync::Mutex;
@@ -25,10 +25,10 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
@@ -73,8 +73,8 @@ register_admin_inline_generic!(
     fields = &["name"],
 );
 
-async fn fresh(pool: &rustango::sql::PgPool) {
-    let p = rustango::sql::Pool::from(pool.clone());
+async fn fresh(pool: &PgPool) {
+    let p = Pool::from(pool.clone());
     contenttypes::ensure_seeded(&p).await.unwrap();
     for t in ["gig_tag", "gig_post"] {
         rustango::testkit::sql::query(&format!(r#"DROP TABLE IF EXISTS "{t}" CASCADE"#))
@@ -112,7 +112,7 @@ async fn parent_detail_renders_generic_inline_panel_with_child_rows() {
         return;
     };
     fresh(&pool).await;
-    let p = rustango::sql::Pool::from(pool.clone());
+    let p = Pool::from(pool.clone());
 
     let mut post = Post {
         id: Auto::Unset,
@@ -167,7 +167,7 @@ async fn parent_detail_renders_generic_inline_panel_with_child_rows() {
     tag_c.save(&p).await.unwrap();
 
     // GET the parent detail page.
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let req = Request::builder()
         .uri(format!("/gig_post/{post_pk}"))
         .body(Body::empty())
@@ -210,7 +210,7 @@ async fn parent_detail_renders_empty_state_when_no_generic_children() {
         return;
     };
     fresh(&pool).await;
-    let p = rustango::sql::Pool::from(pool.clone());
+    let p = Pool::from(pool.clone());
 
     let mut post = Post {
         id: Auto::Unset,
@@ -219,7 +219,7 @@ async fn parent_detail_renders_empty_state_when_no_generic_children() {
     post.save(&p).await.unwrap();
     let post_pk = *post.id.get().unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let req = Request::builder()
         .uri(format!("/gig_post/{post_pk}"))
         .body(Body::empty())

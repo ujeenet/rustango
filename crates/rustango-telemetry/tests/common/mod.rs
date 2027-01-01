@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use std::{fs, thread};
 
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
@@ -52,10 +53,10 @@ impl Collector {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let received = Arc::new(Mutex::new(Vec::new()));
         let store = Arc::clone(&received);
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             for stream in listener.incoming() {
                 let (store, answer) = (Arc::clone(&store), answer.clone());
-                std::thread::spawn(move || serve(stream.unwrap(), &answer, &store));
+                thread::spawn(move || serve(stream.unwrap(), &answer, &store));
             }
         });
         Self { url, received }
@@ -229,7 +230,7 @@ fn serve(mut stream: TcpStream, answer: &Answer, store: &Mutex<Vec<Received>>) {
                 Answer::Ok => stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n"),
                 Answer::Hang => Ok(()),
                 Answer::Slow(wait) => {
-                    std::thread::sleep(*wait);
+                    thread::sleep(*wait);
                     stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
                 }
                 Answer::RedirectTo(url) => write!(
@@ -300,9 +301,9 @@ impl App {
     /// It exports to `endpoint` and logs at `warn`, plus the line with its port.
     pub fn new(endpoint: &str) -> Self {
         let dir = Arc::new(tempfile::tempdir().unwrap());
-        std::fs::create_dir(dir.path().join("config")).unwrap();
-        std::fs::create_dir(dir.path().join("migrations")).unwrap();
-        std::fs::write(
+        fs::create_dir(dir.path().join("config")).unwrap();
+        fs::create_dir(dir.path().join("migrations")).unwrap();
+        fs::write(
             dir.path().join("config/default.toml"),
             "[server]\nrequest_timeout_secs = 3\n",
         )
@@ -370,7 +371,7 @@ impl App {
             .unwrap();
         let start = Instant::now();
         let port = loop {
-            let said = std::fs::read_to_string(&output).unwrap();
+            let said = fs::read_to_string(&output).unwrap();
             if let Some(port) = port(&said) {
                 break port;
             }
@@ -379,7 +380,7 @@ impl App {
                 let _ = child.kill();
                 panic!("the server did not start: {ended:?}\n{said}");
             }
-            std::thread::sleep(Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(50));
         };
         Server {
             child,
@@ -454,7 +455,7 @@ impl Server {
         Ended {
             ok,
             out: String::new(),
-            err: std::fs::read_to_string(&self.output).unwrap(),
+            err: fs::read_to_string(&self.output).unwrap(),
             took: start.elapsed(),
         }
     }

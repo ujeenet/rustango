@@ -9,7 +9,10 @@
 //!
 //! Run: `DATABASE_URL=... cargo test --test inspectdb_live -- --test-threads=1`
 
-use rustango::sql::sqlx;
+use rustango::manage::migrate;
+use rustango::sql::{sqlx, PgPool, Pool};
+use std::env;
+use std::path::Path;
 
 use tokio::sync::Mutex;
 
@@ -24,12 +27,12 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
-    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
+async fn pool() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
+    Some(PgPool::connect(&url).await.unwrap())
 }
 
-async fn fresh_fixture(pool: &rustango::sql::PgPool) {
+async fn fresh_fixture(pool: &PgPool) {
     // Drop in dependency order so the FK doesn't block.
     for tbl in ["inspectdb_post", "inspectdb_author"] {
         rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {tbl} CASCADE"))
@@ -81,10 +84,10 @@ async fn inspectdb_emits_models_for_fixture_tables() {
     fresh_fixture(&pool).await;
 
     let mut buf: Vec<u8> = Vec::new();
-    let pool_enum: rustango::sql::Pool = pool.clone().into();
-    rustango::manage::migrate::run_with_writer(
+    let pool_enum: Pool = pool.clone().into();
+    migrate::run_with_writer(
         &pool_enum,
-        std::path::Path::new("/tmp/_inspectdb_unused"),
+        Path::new("/tmp/_inspectdb_unused"),
         vec![
             "inspectdb".into(),
             "--table".into(),
@@ -159,18 +162,20 @@ async fn inspectdb_finds_the_pk_as_a_select_only_role() {
     for sql in [
         "CREATE ROLE rustango_ro_pk LOGIN PASSWORD 'ro'",
         "GRANT SELECT ON inspectdb_author TO rustango_ro_pk",
+        "CREATE VIEW inspectdb_names AS SELECT name FROM inspectdb_author",
+        "GRANT SELECT ON inspectdb_names TO rustango_ro_pk",
     ] {
         sqlx::query(sql).execute(&pool).await.unwrap();
     }
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     let host = url.rsplit_once('@').map_or(url.as_str(), |(_, h)| h);
-    let ro = rustango::sql::Pool::connect(&format!("postgres://rustango_ro_pk:ro@{host}"))
+    let ro = Pool::connect(&format!("postgres://rustango_ro_pk:ro@{host}"))
         .await
         .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &ro,
-        std::path::Path::new("/tmp/_inspectdb_unused"),
+        Path::new("/tmp/_inspectdb_unused"),
         vec![
             "inspectdb".into(),
             "--table".into(),
@@ -180,12 +185,15 @@ async fn inspectdb_finds_the_pk_as_a_select_only_role() {
     )
     .await
     .expect("inspectdb as a read-only role");
+    // The definition of a view it does not own reads as NULL.
+    let view = inspected(&ro, "inspectdb_names").await;
     ro.close().await;
     for sql in ["DROP OWNED BY rustango_ro_pk", "DROP ROLE rustango_ro_pk"] {
         sqlx::query(sql).execute(&pool).await.unwrap();
     }
     let out = String::from_utf8(buf).unwrap();
     assert!(out.contains("primary_key"), "pk not found: {out}");
+    assert!(view.contains("pub struct InspectdbNames"), "{view}");
 }
 
 /// inspectdb on the FK-bearing table emits `fk = "..."` on the
@@ -197,10 +205,10 @@ async fn inspectdb_emits_fk_uuid_and_jsonb_correctly() {
     fresh_fixture(&pool).await;
 
     let mut buf: Vec<u8> = Vec::new();
-    let pool_enum: rustango::sql::Pool = pool.clone().into();
-    rustango::manage::migrate::run_with_writer(
+    let pool_enum: Pool = pool.clone().into();
+    migrate::run_with_writer(
         &pool_enum,
-        std::path::Path::new("/tmp/_inspectdb_unused"),
+        Path::new("/tmp/_inspectdb_unused"),
         vec![
             "inspectdb".into(),
             "--table".into(),
@@ -242,10 +250,10 @@ async fn inspectdb_unknown_schema_emits_friendly_comment() {
     let Some(pool) = pool().await else { return };
 
     let mut buf: Vec<u8> = Vec::new();
-    let pool_enum: rustango::sql::Pool = pool.clone().into();
-    rustango::manage::migrate::run_with_writer(
+    let pool_enum: Pool = pool.clone().into();
+    migrate::run_with_writer(
         &pool_enum,
-        std::path::Path::new("/tmp/_inspectdb_unused"),
+        Path::new("/tmp/_inspectdb_unused"),
         vec![
             "inspectdb".into(),
             "--schema".into(),
@@ -284,10 +292,10 @@ async fn inspectdb_emits_view_with_marker_and_definition_on_pg() {
     .unwrap();
 
     let mut buf: Vec<u8> = Vec::new();
-    let pool_enum: rustango::sql::Pool = pool.clone().into();
-    rustango::manage::migrate::run_with_writer(
+    let pool_enum: Pool = pool.clone().into();
+    migrate::run_with_writer(
         &pool_enum,
-        std::path::Path::new("/tmp/_inspectdb_unused"),
+        Path::new("/tmp/_inspectdb_unused"),
         vec!["inspectdb".into()],
         &mut buf,
     )
@@ -314,4 +322,46 @@ async fn inspectdb_emits_view_with_marker_and_definition_on_pg() {
         .execute(&pool)
         .await
         .unwrap();
+}
+
+/// `inspectdb --table <table>`'s output.
+async fn inspected(pool: &Pool, table: &str) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    let args = vec!["inspectdb".into(), "--table".into(), table.to_owned()];
+    migrate::run_with_writer(pool, Path::new("./migrations"), args, &mut buf)
+        .await
+        .expect("inspectdb_cmd --table");
+    String::from_utf8(buf).expect("utf8 output")
+}
+
+/// A foreign key names its column when that is not `id`, a decimal its size.
+#[tokio::test]
+async fn inspectdb_names_the_target_column_and_the_decimal_size() {
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else { return };
+    for sql in [
+        "DROP TABLE IF EXISTS inspectdb_line, inspectdb_order CASCADE",
+        "CREATE TABLE inspectdb_order (id BIGSERIAL PRIMARY KEY, code UUID NOT NULL UNIQUE, \
+         a INT NOT NULL, b INT NOT NULL, UNIQUE (a, b))",
+        "CREATE TABLE inspectdb_line (id BIGSERIAL PRIMARY KEY, \
+         order_code UUID NOT NULL REFERENCES inspectdb_order(code), \
+         x INT NOT NULL, y INT NOT NULL, price NUMERIC(12, 3) NOT NULL, \
+         FOREIGN KEY (x, y) REFERENCES inspectdb_order(a, b))",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let out = inspected(&pool.clone().into(), "inspectdb_line").await;
+    sqlx::query("DROP TABLE inspectdb_line, inspectdb_order")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for want in [
+        r#"fk = "inspectdb_order", on = "code""#,
+        // Each column of a composite key keeps its own partner.
+        r#"fk = "inspectdb_order", on = "a""#,
+        r#"fk = "inspectdb_order", on = "b""#,
+        "max_digits = 12, decimal_places = 3",
+    ] {
+        assert!(out.contains(want), "missing `{want}` in:\n{out}");
+    }
 }

@@ -1,5 +1,10 @@
 //! Why a runtime model could not be built.
 
+use rustango::__dynmodels::CatalogError;
+use rustango::core::QueryError;
+use rustango::forms::FormError;
+use rustango::sql::{ExecError, SchemaAliasError};
+
 /// Why a [`DynModel`](super::DynModel) could not be built or used.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -79,14 +84,14 @@ pub enum DynModelError {
     CredentialField { table: String, fields: Vec<String> },
     /// A value is missing or does not fit its column.
     #[error(transparent)]
-    Form(Box<rustango::forms::FormError>),
+    Form(Box<FormError>),
     /// A shared alias schema is read-only: mark every column read-only.
     #[error("schema `{logical}` is shared; a model in it must be read-only")]
     #[non_exhaustive]
     SharedSchemaWrite { logical: String },
     /// The schema alias cannot be resolved here.
     #[error(transparent)]
-    SchemaAlias(Box<rustango::sql::SchemaAliasError>),
+    SchemaAlias(Box<SchemaAliasError>),
     /// A JSON key path a view would refuse.
     #[error("JSON path `{path}`: {why}")]
     #[non_exhaustive]
@@ -245,10 +250,10 @@ pub enum DynModelError {
     Ddl { table: String, why: String },
     /// Building the query failed.
     #[error(transparent)]
-    Query(Box<rustango::core::QueryError>),
+    Query(Box<QueryError>),
     /// Running it failed.
     #[error(transparent)]
-    Exec(Box<rustango::sql::ExecError>),
+    Exec(Box<ExecError>),
 }
 
 /// The framework's errors are boxed, so a `Result` of this one stays small.
@@ -263,10 +268,10 @@ macro_rules! boxed {
 }
 
 boxed! {
-    Form(rustango::forms::FormError),
-    SchemaAlias(rustango::sql::SchemaAliasError),
-    Query(rustango::core::QueryError),
-    Exec(rustango::sql::ExecError),
+    Form(FormError),
+    SchemaAlias(SchemaAliasError),
+    Query(QueryError),
+    Exec(ExecError),
 }
 
 // Clippy warns at 128 bytes, in every app that returns it.
@@ -274,7 +279,7 @@ const _: () = assert!(std::mem::size_of::<DynModelError>() <= 96);
 
 /// `atomic_retry` sees a conflict inside it.
 impl rustango::sql::RetryError for DynModelError {
-    fn exec_error(&self) -> Option<&rustango::sql::ExecError> {
+    fn exec_error(&self) -> Option<&ExecError> {
         match self {
             Self::Exec(e) => Some(e),
             _ => None,
@@ -395,8 +400,8 @@ pub enum TotalsError {
 #[error("catalog read: {0}")]
 pub struct CatalogFailure(String);
 
-impl From<rustango::__dynmodels::CatalogError> for DynModelError {
-    fn from(e: rustango::__dynmodels::CatalogError) -> Self {
+impl From<CatalogError> for DynModelError {
+    fn from(e: CatalogError) -> Self {
         Self::Catalog(CatalogFailure(e.0))
     }
 }

@@ -10,7 +10,10 @@ use super::{
     FetcherPool, PoolTx, SqlExecutor,
 };
 use crate::core::{Model, SelectQuery};
+use crate::query::QuerySet;
 use crate::sql::Pool;
+use std::future::Future;
+use std::pin::Pin;
 
 /// `get_or_create`. Runs the queryset; if it
 /// matches exactly one row return `(row, false)`; if it matches none
@@ -60,14 +63,14 @@ use crate::sql::Pool;
 /// - Whatever the `create_fn` closure returns when matching no rows.
 /// - Whatever [`FetcherPool::fetch`] returns.
 pub async fn get_or_create<T, F, Fut>(
-    qs: crate::query::QuerySet<T>,
+    qs: QuerySet<T>,
     create_fn: F,
     pool: &Pool,
 ) -> Result<(T, bool), ExecError>
 where
     T: Model + DecodeModel,
     F: FnOnce(Pool) -> Fut,
-    Fut: std::future::Future<Output = Result<T, ExecError>>,
+    Fut: Future<Output = Result<T, ExecError>>,
 {
     get_or_create_as("get_or_create", qs, create_fn, pool).await
 }
@@ -76,14 +79,14 @@ where
 #[doc(hidden)]
 pub async fn get_or_create_as<T, F, Fut>(
     op: &'static str,
-    qs: crate::query::QuerySet<T>,
+    qs: QuerySet<T>,
     create_fn: F,
     pool: &Pool,
 ) -> Result<(T, bool), ExecError>
 where
     T: Model + DecodeModel,
     F: FnOnce(Pool) -> Fut,
-    Fut: std::future::Future<Output = Result<T, ExecError>>,
+    Fut: Future<Output = Result<T, ExecError>>,
 {
     match fetch_at_most_one(qs.clone(), op, pool).await? {
         Some(row) => Ok((row, false)),
@@ -118,7 +121,7 @@ where
 /// # Errors
 /// As [`get_or_create`].
 pub async fn get_or_create_tx<'t, T, F>(
-    qs: crate::query::QuerySet<T>,
+    qs: QuerySet<T>,
     create_fn: F,
     tx: &mut PoolTx<'t>,
 ) -> Result<(T, bool), ExecError>
@@ -126,9 +129,7 @@ where
     T: Model + DecodeModel,
     F: for<'a> FnOnce(
         &'a mut PoolTx<'t>,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'a>,
-    >,
+    ) -> Pin<Box<dyn Future<Output = Result<T, ExecError>> + Send + 'a>>,
 {
     let twin = trashed_twin(&qs);
     let select = qs.compile()?;
@@ -152,7 +153,7 @@ where
 /// # Errors
 /// As [`update_or_create`].
 pub async fn update_or_create_tx<'t, T, UF, CF>(
-    qs: crate::query::QuerySet<T>,
+    qs: QuerySet<T>,
     update_fn: UF,
     create_fn: CF,
     tx: &mut PoolTx<'t>,
@@ -162,14 +163,10 @@ where
     UF: for<'a> FnOnce(
         &'a mut PoolTx<'t>,
         T,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'a>,
-    >,
+    ) -> Pin<Box<dyn Future<Output = Result<T, ExecError>> + Send + 'a>>,
     CF: for<'a> FnOnce(
         &'a mut PoolTx<'t>,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'a>,
-    >,
+    ) -> Pin<Box<dyn Future<Output = Result<T, ExecError>> + Send + 'a>>,
 {
     let twin = trashed_twin(&qs);
     let select = qs.compile()?;
@@ -215,7 +212,7 @@ impl Savepoint {
 /// concurrent writer inserted first, with `(row, created)`.
 async fn create_or_winner_tx<'t, T, F>(
     select: SelectQuery,
-    twin: Option<crate::query::QuerySet<T>>,
+    twin: Option<QuerySet<T>>,
     create_fn: F,
     tx: &mut PoolTx<'t>,
     op: &'static str,
@@ -225,9 +222,7 @@ where
     T: Model + DecodeModel,
     F: for<'a> FnOnce(
         &'a mut PoolTx<'t>,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'a>,
-    >,
+    ) -> Pin<Box<dyn Future<Output = Result<T, ExecError>> + Send + 'a>>,
 {
     let point = Savepoint::open(tx).await?;
     let err = match create_fn(tx).await {
@@ -271,13 +266,13 @@ fn winner_read(mut select: SelectQuery, dialect: &dyn super::Dialect, share: boo
 async fn create<T, F, Fut>(create_fn: F, pool: &Pool) -> Result<T, ExecError>
 where
     F: FnOnce(Pool) -> Fut,
-    Fut: std::future::Future<Output = Result<T, ExecError>>,
+    Fut: Future<Output = Result<T, ExecError>>,
 {
     atomic::caught(pool, create_fn(pool.clone())).await
 }
 
 /// The soft-deleted rows `qs` hides, `None` when it hides none.
-fn trashed_twin<T: Model>(qs: &crate::query::QuerySet<T>) -> Option<crate::query::QuerySet<T>> {
+fn trashed_twin<T: Model>(qs: &QuerySet<T>) -> Option<QuerySet<T>> {
     qs.hides_trashed().then(|| qs.clone().only_trashed())
 }
 
@@ -286,7 +281,7 @@ fn trashed_twin<T: Model>(qs: &crate::query::QuerySet<T>) -> Option<crate::query
 /// lost race, `relock` reads it as [`winner_read`] does: a twin inserted
 /// concurrently is newer than a MySQL snapshot.
 async fn refuse_trashed<'c, T, E>(
-    twin: Option<crate::query::QuerySet<T>>,
+    twin: Option<QuerySet<T>>,
     op: &'static str,
     executor: E,
     relock: Option<bool>,
@@ -314,7 +309,7 @@ where
 
 /// The one row `qs` matches, if any.
 async fn fetch_at_most_one<T>(
-    qs: crate::query::QuerySet<T>,
+    qs: QuerySet<T>,
     op: &'static str,
     pool: &Pool,
 ) -> Result<Option<T>, ExecError>
@@ -340,7 +335,7 @@ fn at_most_one<T: Model>(mut rows: Vec<T>, op: &'static str) -> Result<Option<T>
 /// After `create_fn` failed with `err`: the row a concurrent writer
 /// inserted first when `err` is a unique violation, else `err`.
 async fn lost_race<T>(
-    qs: crate::query::QuerySet<T>,
+    qs: QuerySet<T>,
     err: ExecError,
     op: &'static str,
     pool: &Pool,
@@ -403,7 +398,7 @@ where
 /// # Errors
 /// As [`get_or_create`].
 pub async fn update_or_create<T, UF, UFut, CF, CFut>(
-    qs: crate::query::QuerySet<T>,
+    qs: QuerySet<T>,
     update_fn: UF,
     create_fn: CF,
     pool: &Pool,
@@ -411,9 +406,9 @@ pub async fn update_or_create<T, UF, UFut, CF, CFut>(
 where
     T: Model + DecodeModel,
     UF: FnOnce(Pool, T) -> UFut,
-    UFut: std::future::Future<Output = Result<T, ExecError>>,
+    UFut: Future<Output = Result<T, ExecError>>,
     CF: FnOnce(Pool) -> CFut,
-    CFut: std::future::Future<Output = Result<T, ExecError>>,
+    CFut: Future<Output = Result<T, ExecError>>,
 {
     let existing = match fetch_at_most_one(qs.clone(), "update_or_create", pool).await? {
         Some(row) => row,
@@ -428,7 +423,7 @@ where
     Ok((update_fn(pool.clone(), existing).await?, false))
 }
 
-impl<T> crate::query::QuerySet<T>
+impl<T> QuerySet<T>
 where
     T: Model + DecodeModel,
 {
@@ -448,7 +443,7 @@ where
     ) -> Result<(T, bool), ExecError>
     where
         F: FnOnce(Pool) -> Fut,
-        Fut: std::future::Future<Output = Result<T, ExecError>>,
+        Fut: Future<Output = Result<T, ExecError>>,
     {
         get_or_create(self, create_fn, pool).await
     }
@@ -464,7 +459,7 @@ where
     ) -> Result<(T, bool), ExecError>
     where
         F: FnOnce(Pool) -> Fut,
-        Fut: std::future::Future<Output = Result<T, ExecError>>,
+        Fut: Future<Output = Result<T, ExecError>>,
     {
         self.get_or_create(create_fn, pool).await
     }
@@ -486,9 +481,9 @@ where
     ) -> Result<(T, bool), ExecError>
     where
         UF: FnOnce(Pool, T) -> UFut,
-        UFut: std::future::Future<Output = Result<T, ExecError>>,
+        UFut: Future<Output = Result<T, ExecError>>,
         CF: FnOnce(Pool) -> CFut,
-        CFut: std::future::Future<Output = Result<T, ExecError>>,
+        CFut: Future<Output = Result<T, ExecError>>,
     {
         update_or_create(self, update_fn, create_fn, pool).await
     }

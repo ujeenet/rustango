@@ -6,7 +6,8 @@
 
 use rustango::orm::audit::{self, AuditLog};
 use rustango::prelude::*;
-use rustango::sql::{DialectKind, Pool};
+use rustango::sql::{DialectKind, ExecError, Pool};
+use rustango::testkit::matrix;
 use rustango::tri_dialect_test;
 
 /// Fields named like shortcuts: the column wins `Tally::count`.
@@ -63,10 +64,10 @@ pub struct Audited {
 const AUDITED: &str = "shortcuts_audited";
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Tally>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Rank>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Note>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Audited>(pool).await;
+    matrix::fresh_table::<Tally>(pool).await;
+    matrix::fresh_table::<Rank>(pool).await;
+    matrix::fresh_table::<Note>(pool).await;
+    matrix::fresh_table::<Audited>(pool).await;
     audit::ensure_table(pool).await.expect("audit table");
     AuditLog::delete_where("entity_table", AUDITED, pool)
         .await
@@ -175,7 +176,7 @@ async fn audited_bulk_writes_audit_through_the_trait(pool: &Pool) {
     let res = <Audited as ModelShortcuts>::bulk_insert(&mut rows, pool).await;
     if mysql {
         assert!(
-            matches!(res, Err(rustango::sql::ExecError::AuditUnsupported { .. })),
+            matches!(res, Err(ExecError::AuditUnsupported { .. })),
             "{res:?}"
         );
     } else {
@@ -200,7 +201,7 @@ async fn audited_bulk_writes_audit_through_the_trait(pool: &Pool) {
     let res = one.upsert(pool).await;
     if mysql {
         assert!(
-            matches!(res, Err(rustango::sql::ExecError::AuditUnsupported { .. })),
+            matches!(res, Err(ExecError::AuditUnsupported { .. })),
             "{res:?}"
         );
     } else {

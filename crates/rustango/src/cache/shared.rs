@@ -7,6 +7,7 @@
 //! `[cache] backend = "redis"`) unless they were given their own. With none,
 //! each replica counts on its own and boot logs which stores do.
 
+use crate::boot_slot::BootSlot;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
@@ -14,7 +15,7 @@ use super::{BoxedCache, Cache, InMemoryCache};
 use crate::weak_store::log_weak_store;
 pub(crate) use crate::weak_store::{SecurityStore, Weakness};
 
-static SHARED: crate::boot_slot::BootSlot<Option<BoxedCache>> = crate::boot_slot::BootSlot::new();
+static SHARED: BootSlot<Option<BoxedCache>> = BootSlot::new();
 
 /// Install the app's shared cache (Redis, a database) at boot, before the
 /// first request. It replaces the `[cache]` one; `false` if an earlier call won.
@@ -131,7 +132,10 @@ pub(crate) fn note_on_shared(store: SecurityStore) {
 }
 
 /// [`note_weak_store`] for a store on `cache`, if `cache` is weak.
-#[cfg_attr(not(any(feature = "admin", feature = "hmac-auth")), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "admin", feature = "hmac-auth", feature = "auth_flows")),
+    allow(dead_code)
+)]
 pub(crate) fn note_cache(store: SecurityStore, cache: &dyn Cache) {
     if let Some(w) = Weakness::of(cache) {
         note_weak_store(store, w);

@@ -27,19 +27,31 @@
 //! returns `Ok(None)`, and the apex serves the operator console at its
 //! root (`/`, `/login`, `/orgs`, ...) instead of a tenant.
 
+use super::OrgHost;
 use crate::core::Column as _;
+use crate::http::urls;
 use crate::sql::FetcherPool;
 use crate::sql::Pool;
+#[cfg(all(feature = "mcp", feature = "sqlite", test))]
+use crate::testkit;
+use crate::{env, sql};
 use async_trait::async_trait;
 use http::request::Parts;
 use http::HeaderName;
+use rustango::core::TypedFilter;
+#[cfg(any(test, feature = "testkit"))]
+use std::time::Instant;
+use tokio::sync::watch::Sender;
+#[cfg(all(feature = "sqlite", test))]
+use tokio::sync::Mutex;
 
 use super::error::TenancyError;
 use super::resolver_cache::{Breaker, Cached, GenerationPoll, HostTtlCache};
 use super::unresolved::TenantRegistry;
 use crate::core::tenant::Org;
 use crate::sql::PoolId;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, LazyLock, Once, OnceLock, PoisonError, RwLock};
+use std::time::Duration;
 
 /// Resolve an HTTP request to an [`Org`] from the registry.
 ///
@@ -105,7 +117,7 @@ pub trait OrgResolver: Send + Sync + 'static {
 /// Panic when `resolver` is unsafe on this process's tier: the boot check
 /// for builders that cannot return an error.
 pub(crate) fn assert_boot_safe(resolver: &dyn OrgResolver, who: &str) {
-    if let Err(e) = resolver.check_boot(&crate::env::tier_from_env()) {
+    if let Err(e) = resolver.check_boot(&env::tier_from_env()) {
         panic!("{who}: {e}");
     }
 }
@@ -186,31 +198,16 @@ impl SubdomainResolver {
         if is_apex(&host, &self.apex_domain) {
             return Ok(None);
         }
-        // Pick up a tenant created or suspended by another pod before
-        // trusting anything cached here. Throttled to one aggregate per
-        // interval — see `sync_org_generation`.
         let st = state(registry);
-        sync_org_generation(registry, &st).await;
-        match st.org_cache.get(&host) {
-            Cached::Miss => return Ok(None),
-            Cached::Hit(org) => return Ok(Some(org)),
-            Cached::Absent => {}
-        }
-        // One query per host; the callers behind it read what it cached.
-        let _flight = st.org_cache.single_flight(&host).await;
-        match st.org_cache.get(&host) {
-            Cached::Miss => return Ok(None),
-            Cached::Hit(org) => return Ok(Some(org)),
-            Cached::Absent => {}
-        }
-        let found = find_active_org_by(registry, &st, Org::host_pattern.eq(host.clone()))
-            .await?
-            .map(Arc::new);
-        // Cache the miss too: this resolver runs first for *every*
-        // request, so an unregistered host would otherwise be a free
-        // registry query per request. See `RegistryState::org_cache`.
-        st.org_cache.put(&host, found.clone());
-        Ok(found)
+        cached_org_by(
+            registry,
+            &st,
+            &st.org_cache,
+            &host,
+            || Org::host_pattern.eq(host.clone()),
+            |_, _| true,
+        )
+        .await
     }
 }
 
@@ -286,10 +283,13 @@ struct RegistryState {
     /// before everything else, so an outage is otherwise paid per request.
     /// The caller still gets `Err`, just in microseconds.
     registry_down: Breaker,
-    /// Backs off while the host-table lookup fails. An error is not a
+    /// Backs off while the host table is missing. An error is not a
     /// miss, so it can't be cached as one; without this the error path is
     /// uncached and unthrottled.
     host_table_down: Breaker,
+    /// Fails fast after any other failed host lookup. Not `registry_down`: a
+    /// fault of this one table must not stop the tenants' own hosts.
+    host_lookup_down: Breaker,
 }
 
 impl RegistryState {
@@ -305,6 +305,7 @@ impl RegistryState {
             host_gen: GenerationPoll::new(),
             registry_down: Breaker::new(),
             host_table_down: Breaker::new(),
+            host_lookup_down: Breaker::new(),
         }
     }
 
@@ -326,8 +327,7 @@ impl RegistryState {
 const REGISTRY_MAX: usize = 8;
 
 /// One [`RegistryState`] per registry pool, oldest first.
-static STATES: std::sync::RwLock<Vec<(PoolId, Arc<RegistryState>)>> =
-    std::sync::RwLock::new(Vec::new());
+static STATES: RwLock<Vec<(PoolId, Arc<RegistryState>)>> = RwLock::new(Vec::new());
 
 /// The state for `registry`, created on first use.
 fn state(registry: &Pool) -> Arc<RegistryState> {
@@ -364,13 +364,13 @@ fn each_state(f: impl Fn(&RegistryState)) {
 
 /// How long a failed host-table lookup suppresses further attempts.
 /// Shares the fingerprint poll's interval, so one env var tunes both.
-fn host_table_retry_after() -> std::time::Duration {
+fn host_table_retry_after() -> Duration {
     gen_check_every().unwrap_or(GEN_CHECK_EVERY_DEFAULT)
 }
 
 /// One TTL and one cap for both caches, so they cannot drift apart the
 /// way the two hand-written copies did.
-pub(crate) const CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const CACHE_TTL: Duration = Duration::from_secs(30);
 const CACHE_MAX: usize = 1024;
 
 /// Drop every cached resolution that carries `Org` data — **both**
@@ -394,8 +394,7 @@ pub fn invalidate_org_cache() {
 }
 
 /// Ticks on every [`invalidate_org_cache`]: no tenant data, only "re-read".
-static ORG_WRITES: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
-    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(()));
+static ORG_WRITES: LazyLock<Sender<()>> = LazyLock::new(|| Sender::new(()));
 
 /// Ticks when this process wrote `rustango_orgs`, so tenant job workers
 /// re-read the org list at once.
@@ -446,7 +445,11 @@ async fn sync_org_generation(registry: &Pool, st: &RegistryState) {
             // whole `Org` rows too, so an extra hostname pointing at a
             // tenant that has since been suspended has to stop resolving
             // on the same bound as its base host does.
-            || st.invalidate_orgs(),
+            // A purged tenant made again numbers its content types anew.
+            || {
+                st.invalidate_orgs();
+                crate::orm::contenttypes::clear_cache();
+            },
         )
         .await;
 }
@@ -463,7 +466,7 @@ pub(crate) fn reset_org_cache() {
 
 /// Default interval between fingerprint reads — the bound on how long
 /// another pod can serve a stale answer.
-const GEN_CHECK_EVERY_DEFAULT: std::time::Duration = std::time::Duration::from_secs(5);
+const GEN_CHECK_EVERY_DEFAULT: Duration = Duration::from_secs(5);
 
 /// Env override for [`GEN_CHECK_EVERY_DEFAULT`], in seconds. `0` disables
 /// cross-process polling entirely.
@@ -475,20 +478,31 @@ const GEN_CHECK_EVERY_DEFAULT: std::time::Duration = std::time::Duration::from_s
 /// on the path that must not acquire new ways to fail.
 const GEN_CHECK_ENV: &str = "RUSTANGO_HOST_GEN_CHECK_SECS";
 
-/// How long another pod may keep serving an `Org` row this pod changed:
-/// two fingerprint polls, capped by the cache TTL that also bounds it.
-pub(crate) fn org_change_settles_within() -> std::time::Duration {
+/// How long another pod may keep serving an `Org` row this pod switched off
+/// or re-keyed: two fingerprint polls, capped by the cache TTL. An in-place
+/// edit does not move the fingerprint: [`org_edit_settles_within`].
+pub(crate) fn org_change_settles_within() -> Duration {
     gen_check_every().map_or(CACHE_TTL, |every| (every * 2).min(CACHE_TTL))
+}
+
+/// How long another pod may keep serving an `Org` row edited in place, as
+/// after a new `database_url`: only the cache TTL ends it.
+pub(crate) fn org_edit_settles_within() -> Duration {
+    #[cfg(feature = "testkit")]
+    if super::decommission::SKIP_SETTLE.load(std::sync::atomic::Ordering::Relaxed) {
+        return Duration::ZERO;
+    }
+    CACHE_TTL
 }
 
 /// Resolved once — reading and parsing an env var on every resolve would
 /// cost more than the check it is gating.
-pub(crate) fn gen_check_every() -> Option<std::time::Duration> {
-    static CACHED: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
+pub(crate) fn gen_check_every() -> Option<Duration> {
+    static CACHED: OnceLock<Option<Duration>> = OnceLock::new();
     *CACHED.get_or_init(|| match std::env::var(GEN_CHECK_ENV) {
         Ok(raw) => match raw.trim().parse::<u64>() {
             Ok(0) => None,
-            Ok(secs) => Some(std::time::Duration::from_secs(secs)),
+            Ok(secs) => Some(Duration::from_secs(secs)),
             Err(_) => {
                 tracing::warn!(
                     target: "rustango::tenancy::resolver",
@@ -555,6 +569,7 @@ pub(crate) fn reset_generation() {
         // A test that exercised an absent table would otherwise suppress
         // the lookup for its next resolve.
         s.host_table_down.close();
+        s.host_lookup_down.close();
     });
 }
 
@@ -573,8 +588,7 @@ pub(crate) fn expire_generation() {
 /// Earliest `Instant` this process can name. Used as a saturating floor
 /// by [`expire_generation`].
 #[cfg(any(test, feature = "testkit"))]
-static PROCESS_START: std::sync::LazyLock<std::time::Instant> =
-    std::sync::LazyLock::new(std::time::Instant::now);
+static PROCESS_START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Drop cached resolutions. Called after a host is bound, unbound or
 /// toggled so the admin's next request reflects the change instead of
@@ -604,19 +618,21 @@ impl RegisteredHostResolver {
         // anything cached here. Throttled — see `GEN_CHECK_EVERY`.
         let st = state(registry);
         sync_generation(registry, &st).await;
+        // The cached value is an org, so a changed org row counts too.
+        sync_org_generation(registry, &st).await;
         // Cached, including the miss — see `RegistryState::host_cache`.
         match st.host_cache.get(&host) {
             Cached::Miss => return Ok(None),
             Cached::Hit(org) => return Ok(Some(org)),
             Cached::Absent => {}
         }
-        let _flight = st.host_cache.single_flight(&host).await;
+        let flight = st.host_cache.single_flight(&host).await;
         match st.host_cache.get(&host) {
             Cached::Miss => return Ok(None),
             Cached::Hit(org) => return Ok(Some(org)),
             Cached::Absent => {}
         }
-        // The table was failing very recently — don't re-ask on every
+        // The table was missing very recently — don't re-ask on every
         // request. See `RegistryState::host_table_down`. Pre-upgrade
         // behaviour is "no match", which is what we return anyway, so
         // backing off costs nothing and stops a per-request storm against
@@ -624,15 +640,34 @@ impl RegisteredHostResolver {
         if st.host_table_down.is_open(host_table_retry_after()) {
             return Ok(None);
         }
-        let rows = match super::OrgHost::objects()
-            .where_(super::OrgHost::hostname.eq(host.clone()))
-            .where_(super::OrgHost::enabled.eq(true))
+        if registry_is_down(&st) || st.host_lookup_down.is_open(REGISTRY_RETRY_AFTER) {
+            return Err(registry_unavailable());
+        }
+        let rows = match OrgHost::objects()
+            .where_(OrgHost::hostname.eq(host.clone()))
+            .where_(OrgHost::enabled.eq(true))
             .fetch(registry)
             .await
         {
             Ok(rows) => {
                 st.host_table_down.close();
+                st.host_lookup_down.close();
                 rows
+            }
+            // The host may well be a tenant's: no answer is not "no tenant".
+            Err(e) if !e.is_missing_table() => {
+                if !e.is_row_decode() {
+                    st.host_lookup_down.open();
+                }
+                st.host_lookup_down.warn_once(|| {
+                    tracing::warn!(
+                        target: "rustango::tenancy::resolver",
+                        error = %e,
+                        "could not read rustango_org_hosts; requests to extra tenant \
+                         hostnames fail until it can be read"
+                    );
+                });
+                return Err(TenancyError::Driver(driver_from_exec(e)));
             }
             Err(e) => {
                 st.host_table_down.open();
@@ -648,16 +683,16 @@ impl RegisteredHostResolver {
             }
         };
         let Some(row) = rows.into_iter().next() else {
-            st.host_cache.put(&host, None);
+            flight.put(None);
             return Ok(None);
         };
         // Resolve the row to its Org once, then cache the Org itself.
         // Caching `row.org_id` instead would make every later hit pay
         // this same fetch.
-        let found = find_active_org_by(registry, &st, Org::id.eq(row.org_id))
+        let found = find_active_org_by(registry, &st, Org::id.eq(row.org_id), |_| true)
             .await?
             .map(Arc::new);
-        st.host_cache.put(&host, found.clone());
+        flight.put(found.clone());
         Ok(found)
     }
 }
@@ -692,42 +727,52 @@ impl PathPrefixResolver {
         };
         let candidate = format!("/{first}");
         let st = state(registry);
-        cached_org_by(registry, &st, &st.prefix_cache, &candidate, || {
-            Org::path_prefix.eq(candidate.clone())
-        })
+        cached_org_by(
+            registry,
+            &st,
+            &st.prefix_cache,
+            &candidate,
+            || Org::path_prefix.eq(candidate.clone()),
+            |org, key| org.path_prefix.as_deref() == Some(key),
+        )
         .await
     }
 }
 
 /// Look `key` up in `cache`, else run [`find_active_org_by`] once for all
 /// waiters and cache the answer, a miss included. Same invalidation as the
-/// host lookups.
+/// host lookups. `exact` drops a row the database only found by ignoring case,
+/// as MySQL does, so every backend answers the same.
 async fn cached_org_by<F>(
     registry: &Pool,
     st: &RegistryState,
     cache: &HostTtlCache<Arc<Org>>,
     key: &str,
     filter: impl FnOnce() -> F,
+    exact: fn(&Org, &str) -> bool,
 ) -> Result<Option<Arc<Org>>, TenancyError>
 where
-    F: Into<rustango::core::TypedFilter<Org>>,
+    F: Into<TypedFilter<Org>>,
 {
+    // Another pod's create or suspend counts before anything cached here.
     sync_org_generation(registry, st).await;
     match cache.get(key) {
         Cached::Miss => return Ok(None),
         Cached::Hit(org) => return Ok(Some(org)),
         Cached::Absent => {}
     }
-    let _flight = cache.single_flight(key).await;
+    // One query per key; the callers behind it read what it cached.
+    let flight = cache.single_flight(key).await;
     match cache.get(key) {
         Cached::Miss => return Ok(None),
         Cached::Hit(org) => return Ok(Some(org)),
         Cached::Absent => {}
     }
-    let found = find_active_org_by(registry, st, filter())
+    let found = find_active_org_by(registry, st, filter(), |org| exact(org, key))
         .await?
         .map(Arc::new);
-    cache.put(key, found.clone());
+    // The miss too: an unregistered host would otherwise cost a query each time.
+    flight.put(found.clone());
     Ok(found)
 }
 
@@ -744,9 +789,14 @@ pub(crate) async fn active_org_by_id(
 ) -> Result<Option<Org>, TenancyError> {
     let st = state(registry);
     owned(
-        cached_org_by(registry, &st, &st.id_cache, &id.to_string(), || {
-            Org::id.eq(id)
-        })
+        cached_org_by(
+            registry,
+            &st,
+            &st.id_cache,
+            &id.to_string(),
+            || Org::id.eq(id),
+            |_, _| true,
+        )
         .await,
     )
 }
@@ -882,14 +932,14 @@ shared_resolver!(HeaderResolver, {
     /// tenant and the app never said so.
     fn check_boot(&self, tier: &str) -> Result<(), TenancyError> {
         match &self.allowed {
-            HeaderAllow::Unset if crate::env::is_prod_tier(tier) => {
+            HeaderAllow::Unset if env::is_prod_tier(tier) => {
                 Err(TenancyError::OpenHeaderResolver {
                     header: self.header_name.to_string(),
                 })
             }
             HeaderAllow::Any(reason) => {
                 // Once: the chain, the admin and the server each check it.
-                static WARNED: std::sync::Once = std::sync::Once::new();
+                static WARNED: Once = Once::new();
                 WARNED.call_once(|| {
                     tracing::warn!(
                         target: "rustango::tenancy",
@@ -928,9 +978,14 @@ impl HeaderResolver {
             }
         }
         let st = state(registry);
-        cached_org_by(registry, &st, &st.slug_cache, slug, || {
-            Org::slug.eq(slug.to_owned())
-        })
+        cached_org_by(
+            registry,
+            &st,
+            &st.slug_cache,
+            slug,
+            || Org::slug.eq(slug.to_owned()),
+            |org, key| org.slug == key,
+        )
         .await
     }
 }
@@ -965,9 +1020,14 @@ impl PortResolver {
             return Ok(None);
         };
         let st = state(registry);
-        cached_org_by(registry, &st, &st.port_cache, &port.to_string(), || {
-            Org::port.eq(i32::from(port))
-        })
+        cached_org_by(
+            registry,
+            &st,
+            &st.port_cache,
+            &port.to_string(),
+            || Org::port.eq(i32::from(port)),
+            |_, _| true,
+        )
         .await
     }
 }
@@ -1066,7 +1126,7 @@ impl OrgResolver for ChainResolver {
             // This runs before the request timeout, and one lookup holds up
             // every request for its host.
             let found = resolver.resolve_shared_in(parts, registry);
-            match crate::sql::within(registry.pool(), found).await?? {
+            match sql::within(registry.pool(), found).await?? {
                 Some(org) => {
                     // The one funnel every request path goes through —
                     // extractors, tenant admin, operator console. Publish
@@ -1115,10 +1175,10 @@ fn host_from_parts(parts: &Parts) -> Option<String> {
 fn host_of(headers: &http::HeaderMap, uri: &http::Uri) -> Option<String> {
     if let Some(value) = headers.get(http::header::HOST) {
         if let Ok(s) = value.to_str() {
-            return crate::http::urls::normalize_host(s);
+            return urls::normalize_host(s);
         }
     }
-    uri.host().and_then(crate::http::urls::normalize_host)
+    uri.host().and_then(urls::normalize_host)
 }
 
 /// How long a recorded failure suppresses further attempts.
@@ -1127,7 +1187,7 @@ fn host_of(headers: &http::HeaderMap, uri: &http::Uri) -> Option<String> {
 /// delaying recovery: at most one probe per second reaches a registry
 /// that is still down, and a registry that has come back is picked up
 /// within a second of the next request.
-pub(crate) const REGISTRY_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+pub(crate) const REGISTRY_RETRY_AFTER: Duration = Duration::from_secs(1);
 
 /// True when a recent registry lookup failed and the retry window has
 /// not elapsed.
@@ -1142,15 +1202,16 @@ fn registry_unavailable() -> TenancyError {
 }
 
 /// Run `Org::objects().where_(filter).where_(active=true)` and
-/// return the first match. Helper extracted because every resolver
-/// shape ends in this same query.
+/// return the first match that passes `exact`. Helper extracted because
+/// every resolver shape ends in this same query.
 async fn find_active_org_by<F>(
     registry: &Pool,
     st: &RegistryState,
     filter: F,
+    exact: impl Fn(&Org) -> bool,
 ) -> Result<Option<Org>, TenancyError>
 where
-    F: Into<rustango::core::TypedFilter<Org>>,
+    F: Into<TypedFilter<Org>>,
 {
     // A very recent failure means the registry is unreachable; don't
     // queue behind it. See `RegistryState::registry_down`.
@@ -1158,7 +1219,7 @@ where
         return Err(registry_unavailable());
     }
 
-    let typed: rustango::core::TypedFilter<Org> = filter.into();
+    let typed: TypedFilter<Org> = filter.into();
     let result: Result<Vec<Org>, _> = Org::objects()
         .where_(typed)
         .where_(Org::active.eq(true))
@@ -1170,7 +1231,7 @@ where
     match result {
         Ok(rows) => {
             st.registry_down.close();
-            Ok(rows.into_iter().next())
+            Ok(rows.into_iter().find(exact))
         }
         // The registry answered; one tenant's row is bad. Failing every
         // tenant fast for it would turn one bad row into an outage.
@@ -1213,16 +1274,14 @@ async fn active_org_by_id_answers_from_the_cache() {
     let pool = Pool::connect("sqlite:file:resolver_id_cache?mode=memory&cache=shared")
         .await
         .unwrap();
-    crate::testkit::create_tables_for::<Org>(&pool)
-        .await
-        .unwrap();
-    let mut org = crate::testkit::org_with(|o| {
+    testkit::create_tables_for::<Org>(&pool).await.unwrap();
+    let mut org = testkit::org_with(|o| {
         o.slug = "idc".into();
     });
     org.insert(&pool).await.unwrap();
     let id = *org.id.get().unwrap();
     assert!(active_org_by_id(&pool, id).await.unwrap().is_some());
-    crate::sql::raw_execute_pool("DROP TABLE rustango_orgs", Vec::new(), &pool)
+    sql::raw_execute_pool("DROP TABLE rustango_orgs", Vec::new(), &pool)
         .await
         .unwrap();
     assert!(
@@ -1237,7 +1296,7 @@ async fn active_org_by_id_answers_from_the_cache() {
 /// starts each from a closed breaker and empty caches.
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) async fn isolated() -> tokio::sync::MutexGuard<'static, ()> {
-    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static LOCK: Mutex<()> = Mutex::const_new(());
     let guard = LOCK.lock().await;
     reset_registry_breaker();
     reset_org_cache();
@@ -1266,6 +1325,14 @@ fn driver_from_exec(e: rustango::sql::ExecError) -> rustango::sql::sqlx::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "sqlite")]
+    use crate::sql::SqlitePool;
+    #[cfg(feature = "sqlite")]
+    use crate::testkit;
+    #[cfg(feature = "sqlite")]
+    use std::sync::atomic;
+    #[cfg(feature = "sqlite")]
+    use std::sync::atomic::AtomicBool;
 
     // Lock in the HeaderResolver allowlist behaviour at the
     // builder level. The full resolve() path requires a live Pool +
@@ -1347,7 +1414,7 @@ mod tests {
         let path: http::Uri = "/".parse().unwrap();
         assert!(host_is_apex(&h, &path, "App.Test."));
         // The apex short-circuits before any registry query, so a lazy pool is enough.
-        let pool = Pool::Sqlite(crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap());
+        let pool = Pool::Sqlite(SqlitePool::connect_lazy("sqlite::memory:").unwrap());
         let parts = http::Request::builder()
             .uri("/")
             .header(http::header::HOST, "app.test.")
@@ -1364,7 +1431,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_chain_calls_resolve_in_on_its_members() {
-        struct InOnly(Arc<std::sync::atomic::AtomicBool>);
+        struct InOnly(Arc<AtomicBool>);
         #[async_trait]
         impl OrgResolver for InOnly {
             async fn resolve(&self, _: &Parts, _: &Pool) -> Result<Option<Org>, TenancyError> {
@@ -1379,13 +1446,13 @@ mod tests {
                     registry.pool().dialect().kind(),
                     crate::sql::DialectKind::Sqlite
                 );
-                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                self.0.store(true, atomic::Ordering::SeqCst);
                 Ok(None)
             }
         }
-        let hit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hit = Arc::new(AtomicBool::new(false));
         let chain = ChainResolver::new().push(InOnly(hit.clone()));
-        let pool = Pool::Sqlite(crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap());
+        let pool = Pool::Sqlite(SqlitePool::connect_lazy("sqlite::memory:").unwrap());
         let parts = http::Request::builder()
             .uri("/")
             .body(())
@@ -1393,11 +1460,11 @@ mod tests {
             .into_parts()
             .0;
         assert!(chain.resolve(&parts, &pool).await.unwrap().is_none());
-        assert!(hit.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(hit.load(atomic::Ordering::SeqCst));
         let registry = TenantRegistry::new(pool);
-        hit.store(false, std::sync::atomic::Ordering::SeqCst);
+        hit.store(false, atomic::Ordering::SeqCst);
         assert!(chain.resolve_in(&parts, &registry).await.unwrap().is_none());
-        assert!(hit.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(hit.load(atomic::Ordering::SeqCst));
     }
 
     /// A registry that never answers, as when its host is gone and the
@@ -1418,12 +1485,12 @@ mod tests {
     #[tokio::test]
     async fn a_lookup_on_a_silent_registry_ends_as_an_outage() {
         let pool = Pool::connect("sqlite::memory:").await.unwrap();
-        let limit = pool.acquire_timeout() + std::time::Duration::from_secs(5);
+        let limit = pool.acquire_timeout() + Duration::from_secs(5);
         let (parts, ()) = http::Request::new(()).into_parts();
         let chain = ChainResolver::new().push(Silent);
         tokio::time::pause();
         let found = chain.resolve(&parts, &pool);
-        let found = tokio::time::timeout(limit + std::time::Duration::from_secs(1), found)
+        let found = tokio::time::timeout(limit + Duration::from_secs(1), found)
             .await
             .expect("the lookup waits without a limit");
         use crate::tenancy::extractors::TenantRejection;
@@ -1442,10 +1509,8 @@ mod tests {
         let pool = Pool::connect("sqlite:file:resolver_shared_hit?mode=memory&cache=shared")
             .await
             .unwrap();
-        crate::testkit::create_tables_for::<Org>(&pool)
-            .await
-            .unwrap();
-        let mut org = crate::testkit::org_with(|o| {
+        testkit::create_tables_for::<Org>(&pool).await.unwrap();
+        let mut org = testkit::org_with(|o| {
             o.slug = "shr".into();
             o.host_pattern = Some("shr.app.test".into());
         });
@@ -1464,6 +1529,102 @@ mod tests {
         let (first, again) = (first.expect("resolved"), again.expect("cached"));
         assert_eq!(again.slug, "shr");
         assert!(Arc::ptr_eq(&first, &again), "the hit copied the org");
+    }
+
+    /// Another server's writes, as seen from this one: a new URL shows only
+    /// when the cached row expires, a tenant switched off at the next poll.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn an_edit_in_place_outlives_the_fingerprint_poll() {
+        use crate::sql::UpdaterPool as _;
+        let _iso = isolated().await;
+        let pool = Pool::connect("sqlite:file:resolver_in_place?mode=memory&cache=shared")
+            .await
+            .unwrap();
+        testkit::create_tables_for::<Org>(&pool).await.unwrap();
+        let mut org = testkit::org_with(|o| {
+            o.slug = "inplace".into();
+            o.path_prefix = Some("/inplace".into());
+            o.database_url = Some("sqlite::memory:?old".into());
+        });
+        org.insert(&pool).await.unwrap();
+        let parts = http::Request::builder().uri("/inplace/x").body(()).unwrap();
+        let parts = parts.into_parts().0;
+        let url = async || {
+            let org = PathPrefixResolver.resolve(&parts, &pool).await.unwrap();
+            org.map(|o| o.database_url.unwrap())
+        };
+        let poll_due = || {
+            let long_ago = GEN_CHECK_EVERY_DEFAULT * 2;
+            state(&pool).org_gen.expire(long_ago, *PROCESS_START);
+        };
+        let old = Some("sqlite::memory:?old".to_owned());
+        assert_eq!(url().await, old);
+
+        let edit = || Org::objects().where_(Org::slug.eq("inplace".to_owned()));
+        let new = Some("sqlite::memory:?new".to_owned());
+        edit()
+            .update()
+            .set("database_url", new)
+            .execute(&pool)
+            .await
+            .unwrap();
+        poll_due();
+        assert_eq!(url().await, old, "the poll saw an in-place edit");
+
+        edit()
+            .update()
+            .set("active", false)
+            .execute(&pool)
+            .await
+            .unwrap();
+        poll_due();
+        assert_eq!(url().await, None, "the poll missed the suspend");
+    }
+
+    /// A tenant purged and made again on another server numbers its content
+    /// types anew, so the ids cached here go with the cached tenants.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_moved_fingerprint_forgets_content_type_ids() {
+        use crate::orm::contenttypes::ContentType;
+        let _iso = isolated().await;
+        let pool = Pool::connect("sqlite:file:resolver_ct_ids?mode=memory&cache=shared")
+            .await
+            .unwrap();
+        testkit::create_tables_for::<Org>(&pool).await.unwrap();
+        testkit::create_tables_for::<ContentType>(&pool)
+            .await
+            .unwrap();
+        let seed = async |id: i64| {
+            let mut ct = ContentType {
+                id: crate::sql::Auto::Set(id),
+                app_label: "shop".into(),
+                model_name: "order".into(),
+                table: "orders".into(),
+            };
+            ct.insert(&pool).await.unwrap();
+            ct
+        };
+        let cached = async || {
+            let ct = ContentType::get_by_natural_key(&pool, "shop", "order").await;
+            *ct.unwrap().expect("seeded").id.get().unwrap()
+        };
+        let parts = http::Request::builder().uri("/any").body(()).unwrap();
+        let parts = parts.into_parts().0;
+        PathPrefixResolver.resolve(&parts, &pool).await.unwrap();
+        let old = seed(3).await;
+        assert_eq!(cached().await, 3);
+
+        old.delete(&pool).await.unwrap();
+        seed(2).await;
+        let mut org = testkit::org_with(|o| o.slug = "again".into());
+        org.insert(&pool).await.unwrap();
+        state(&pool)
+            .org_gen
+            .expire(GEN_CHECK_EVERY_DEFAULT * 2, *PROCESS_START);
+        PathPrefixResolver.resolve(&parts, &pool).await.unwrap();
+        assert_eq!(cached().await, 2, "an id from before the purge");
     }
 
     /// An IPv6 `Host` keeps its address, not just `[`.

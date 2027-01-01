@@ -1,6 +1,7 @@
 //! Formulas with a name, stored once and used by tables, views and queries. On
 //! PostgreSQL each is a function too, for other tools; rustango never calls it.
 
+use serde_json::Value;
 use std::collections::BTreeSet;
 
 use rustango::__dynmodels::{
@@ -343,7 +344,7 @@ struct Done {
     /// The first is the changed one, then those that call it.
     save: Vec<DynSavedFormula>,
     gone: Option<DynSavedFormula>,
-    before: Option<serde_json::Value>,
+    before: Option<Value>,
 }
 
 struct Run<'a> {
@@ -475,7 +476,7 @@ impl Changer for Run<'_> {
                 format: FORMAT,
                 label,
                 version: 0,
-                spec: serde_json::Value::Null,
+                spec: Value::Null,
                 created_at: Auto::default(),
                 updated_at: Auto::default(),
             });

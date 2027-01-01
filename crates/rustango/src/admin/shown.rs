@@ -2,6 +2,8 @@
 //! only the fields the user changed. One place for the admin's own form, its
 //! inline rows and the operator console's forms.
 
+use super::render;
+use crate::forms;
 use std::collections::HashMap;
 
 use super::helpers::{admin_config_or_default, always_posts, is_secret_field};
@@ -17,7 +19,7 @@ fn key(field: &FieldSchema) -> String {
 /// leave out a field its sender may write.
 fn digest(model: &'static ModelSchema, field: &FieldSchema, raw: Option<&str>) -> String {
     use sha2::{Digest as _, Sha256};
-    let text = super::views::lf(raw.unwrap_or_default());
+    let text = crate::forms::input_value::lf(raw.unwrap_or_default());
     let text = if field.ty == FieldType::String {
         // A textarea drops its first line break.
         let text = text.strip_prefix('\n').unwrap_or(&text);
@@ -29,7 +31,7 @@ fn digest(model: &'static ModelSchema, field: &FieldSchema, raw: Option<&str>) -
         }
     } else {
         // A browser may spell the same value another way.
-        crate::forms::parse_form_value(field, raw).map_or(text, |v| format!("{v:?}"))
+        forms::parse_form_value(field, raw).map_or(text, |v| format!("{v:?}"))
     };
     crate::hex::hex_encode(&Sha256::digest(text.as_bytes())[..16])
 }
@@ -52,7 +54,7 @@ pub(crate) fn hidden_input(
         Some((form, was)) => form.get(&format!("{was}{key}")).cloned(),
         None => Some(digest(model, field, Some(value))),
     };
-    let escape = super::render::escape;
+    let escape = render::escape;
     mark.map_or_else(String::new, |mark| {
         format!(
             r#"<input type="hidden" name="{}{}" value="{}">"#,
@@ -95,7 +97,7 @@ pub(crate) fn unchanged(
         if is_secret_field(&cfg, f) {
             return false;
         }
-        let stored = super::render::render_value_for_input_json(before, f);
-        crate::forms::parse_form_value(f, Some(&stored)).is_ok_and(|v| v == *submitted)
+        let stored = render::render_value_for_input_json(before, f);
+        forms::parse_form_value(f, Some(&stored)).is_ok_and(|v| v == *submitted)
     })
 }

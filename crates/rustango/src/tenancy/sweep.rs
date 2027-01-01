@@ -41,6 +41,7 @@
 //!   evicts no request pool. Alert on a non-zero [`TenantSweep::failed`].
 
 use crate::core::Column as _;
+use std::future::Future;
 
 use super::error::TenancyError;
 use super::pools::TenantPools;
@@ -161,7 +162,7 @@ pub async fn with_tenant<DB, F, Fut, T>(
 where
     DB: TenantDb,
     F: FnOnce(crate::sql::Pool) -> Fut,
-    Fut: std::future::Future<Output = T>,
+    Fut: Future<Output = T>,
 {
     with_tenant_on(pools, org, f).await
 }
@@ -174,7 +175,7 @@ pub(crate) async fn with_tenant_on<F, Fut, T>(
 ) -> Result<T, TenancyError>
 where
     F: FnOnce(crate::sql::Pool) -> Fut,
-    Fut: std::future::Future<Output = T>,
+    Fut: Future<Output = T>,
 {
     let bg = pools.background(org).await?;
     let pool = bg.pool().clone();
@@ -185,7 +186,7 @@ where
 
 /// Run `fut` as `slug`'s work on `pool`: writes through `pool` record the
 /// tenant's audit source, and bare connections name its aliased schemas.
-pub(crate) async fn tenant_scope<F: std::future::Future>(
+pub(crate) async fn tenant_scope<F: Future>(
     slug: String,
     pool: &crate::sql::Pool,
     fut: F,
@@ -211,7 +212,7 @@ pub async fn for_each_tenant<DB, F, Fut, T, E>(
 where
     DB: TenantDb,
     F: Fn(Org, crate::sql::Pool) -> Fut,
-    Fut: std::future::Future<Output = Result<T, E>>,
+    Fut: Future<Output = Result<T, E>>,
 {
     for_each_on(pools, f).await
 }
@@ -223,7 +224,7 @@ pub(crate) async fn for_each_on<F, Fut, T, E>(
 ) -> Result<TenantSweep<T, E>, TenancyError>
 where
     F: Fn(Org, crate::sql::Pool) -> Fut,
-    Fut: std::future::Future<Output = Result<T, E>>,
+    Fut: Future<Output = Result<T, E>>,
 {
     let (orgs, unreadable) = pools.active().await?;
     let mut outcomes: Vec<_> = unreadable

@@ -5,6 +5,8 @@
 <div class="alert alert-info"><p>The code declares this schedule. Once you save it here it no longer follows the code; "Reset to code" brings that back.</p></div>
 {% endif %}
 <form method="post" action="{{ base }}/{% if id %}{{ id }}/edit{% else %}new{% endif %}" class="change-form" id="schedule-form">
+{# Enter presses the first button of a form: save, not preview. #}
+<button type="submit" name="_save" value="1" class="sr-only" tabindex="-1" aria-hidden="true"></button>
 {{ csrf | safe }}
 <div class="record-layout">
 <div class="record-main">

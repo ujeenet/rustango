@@ -24,8 +24,9 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::response::{IntoResponse as _, Redirect, Response};
 use rustango::__dynmodels::DdlTarget;
 use rustango::admin::{AdminCrumb, AdminHtml, AdminPage, AdminSession, AdminViewCtx};
-use rustango::core::Model as _;
+use rustango::core::{Column as _, Model as _};
 use rustango::orm::audit::AuditOp;
+use rustango::query::QuerySet;
 use rustango::sql::Pool;
 use serde_json::{json, Value};
 use tera::{Context, Tera};
@@ -317,6 +318,15 @@ impl Page {
         }))
     }
 
+    /// The uploads [`owns`](Self::owns) lets this user see, newest first.
+    fn own_uploads(&self) -> QuerySet<DynUpload> {
+        let all = DynUpload::objects().order_by(&[("id", true)]);
+        if self.is_trusted() {
+            return all;
+        }
+        all.where_(DynUpload::person.eq(json!(Person::of(&self.parts))))
+    }
+
     /// Who gave a file may see its import, and a superuser.
     fn owns(&self, upload: &DynUpload) -> bool {
         self.is_trusted() || upload.person == json!(Person::of(&self.parts))
@@ -551,7 +561,11 @@ fn fill(name: &str, values: &Value) -> Result<String, tera::Error> {
             "import_columns.html",
             "import_problems.html",
             "import_status.html",
+            "error.html",
+            "line_rules.html",
+            "list_actions.html",
             "sharing.html",
+            "sharing_box.html",
             "style.html"
         ])
         .map(|()| tera)

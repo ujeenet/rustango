@@ -11,12 +11,7 @@
 exactly against the <code>Host</code> header, so a hostname belongs to
 one tenant only.</p>
 
-{% if error %}
-<div class="alert alert-error">{{ error }}</div>
-{% endif %}
-{% if notice %}
-<div class="alert alert-notice">{{ notice }}</div>
-{% endif %}
+{% include "_op_messages.html" %}
 
 <table>
   <thead>

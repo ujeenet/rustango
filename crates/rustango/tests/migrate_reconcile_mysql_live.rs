@@ -5,14 +5,16 @@
 //! dialect here — a re-run `CREATE TABLE` fails with error 1050 — so this is
 //! where a broken reconcile actually bites.
 
+use rustango::testkit::sql;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::{env, fs, process, slice};
 
 use rustango::migrate::{
     self, file, Migration, Operation, SchemaChange, SchemaSnapshot, TableSnapshot,
 };
 use rustango::sql::sqlx::Row;
-use rustango::sql::Pool;
+use rustango::sql::{MySqlPool, Pool};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 const LEDGER: &str = "__rustango_migrations__";
@@ -47,10 +49,10 @@ fn mig(name: &str, tables: &[String], replaces: &[String]) -> Migration {
 
 fn write_dir(ms: &[&Migration]) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let mut dir = std::env::temp_dir();
-    dir.push(format!("rustango_reconcile_my_{}_{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let mut dir = env::temp_dir();
+    dir.push(format!("rustango_reconcile_my_{}_{n}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
     for m in ms {
         file::write(&dir.join(format!("{}.json", m.name)), m).unwrap();
     }
@@ -61,18 +63,16 @@ fn write_dir(ms: &[&Migration]) -> PathBuf {
 /// tables exist. The squash must be recorded and them tombstoned — no 1050.
 #[tokio::test]
 async fn squash_reconciles_on_mysql_without_colliding() {
-    let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
+    let Ok(url) = env::var("MYSQL_TEST_URL") else {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = rustango::sql::MySqlPool::connect(&url)
-        .await
-        .expect("connect mysql");
+    let my = MySqlPool::connect(&url).await.expect("connect mysql");
     let pool = Pool::Mysql(my.clone());
 
     // Unique names so parallel runs / reruns don't collide.
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     let t_a = format!("rec_a_{pid}_{n}");
     let t_b = format!("rec_b_{pid}_{n}");
     let m1 = format!("1{n:03}_a_{pid}");
@@ -80,25 +80,25 @@ async fn squash_reconciles_on_mysql_without_colliding() {
     let sq = format!("3{n:03}_squashed_{pid}");
 
     for t in [&t_a, &t_b] {
-        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{t}`"))
+        sql::query(&format!("DROP TABLE IF EXISTS `{t}`"))
             .execute(&my)
             .await
             .unwrap();
     }
     for name in [&m1, &m2, &sq] {
-        let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
+        let _ = sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
             .bind(name)
             .execute(&my)
             .await;
     }
 
     // History runs for real.
-    let a = mig(&m1, std::slice::from_ref(&t_a), &[]);
-    let b = mig(&m2, std::slice::from_ref(&t_b), &[]);
+    let a = mig(&m1, slice::from_ref(&t_a), &[]);
+    let b = mig(&m2, slice::from_ref(&t_b), &[]);
     let dir = write_dir(&[&a, &b]);
     let first = migrate::migrate(&pool, &dir).await.unwrap();
     assert_eq!(first.len(), 2);
-    rustango::testkit::sql::query(&format!("INSERT INTO `{t_a}` (id) VALUES (5)"))
+    sql::query(&format!("INSERT INTO `{t_a}` (id) VALUES (5)"))
         .execute(&my)
         .await
         .unwrap();
@@ -112,7 +112,7 @@ async fn squash_reconciles_on_mysql_without_colliding() {
     assert_eq!(applied.len(), 1);
 
     // Squash recorded, predecessors tombstoned.
-    let rows: Vec<String> = rustango::testkit::sql::query(&format!(
+    let rows: Vec<String> = sql::query(&format!(
         "SELECT name FROM {LEDGER} WHERE name IN (?, ?, ?) ORDER BY name"
     ))
     .bind(&m1)
@@ -127,7 +127,7 @@ async fn squash_reconciles_on_mysql_without_colliding() {
     assert_eq!(rows, vec![sq.clone()], "only the squash should remain");
 
     // Data intact — no DDL ran.
-    let v: i64 = rustango::testkit::sql::query(&format!("SELECT id FROM `{t_a}`"))
+    let v: i64 = sql::query(&format!("SELECT id FROM `{t_a}`"))
         .fetch_one(&my)
         .await
         .unwrap()
@@ -140,39 +140,37 @@ async fn squash_reconciles_on_mysql_without_colliding() {
 
     // Cleanup.
     for t in [&t_a, &t_b] {
-        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{t}`"))
+        let _ = sql::query(&format!("DROP TABLE IF EXISTS `{t}`"))
             .execute(&my)
             .await;
     }
-    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
+    let _ = sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
         .bind(&sq)
         .execute(&my)
         .await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     println!("MySQL squash reconcile OK");
 }
 
 /// `migrate <target>` must reconcile a squash too, not re-CREATE.
 #[tokio::test]
 async fn migrate_to_reconciles_a_squash_on_mysql() {
-    let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
+    let Ok(url) = env::var("MYSQL_TEST_URL") else {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = rustango::sql::MySqlPool::connect(&url)
-        .await
-        .expect("connect mysql");
+    let my = MySqlPool::connect(&url).await.expect("connect mysql");
     let pool = Pool::Mysql(my.clone());
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     let (t_a, t_b) = (format!("rect_a_{pid}_{n}"), format!("rect_b_{pid}_{n}"));
     let (m1, m2, sq) = (
         format!("1{n:03}_a_{pid}"),
         format!("2{n:03}_b_{pid}"),
         format!("3{n:03}_squashed_{pid}"),
     );
-    let a = mig(&m1, std::slice::from_ref(&t_a), &[]);
-    let b = mig(&m2, std::slice::from_ref(&t_b), &[]);
+    let a = mig(&m1, slice::from_ref(&t_a), &[]);
+    let b = mig(&m2, slice::from_ref(&t_b), &[]);
     migrate::migrate(&pool, &write_dir(&[&a, &b]))
         .await
         .unwrap();
@@ -184,7 +182,7 @@ async fn migrate_to_reconciles_a_squash_on_mysql() {
         .await
         .expect("migrate_to must reconcile the squash, not hit 1050");
     assert_eq!(touched.len(), 1);
-    let left: i64 = rustango::testkit::sql::query_scalar(&format!(
+    let left: i64 = sql::query_scalar(&format!(
         "SELECT COUNT(*) FROM {LEDGER} WHERE name IN (?, ?, ?)"
     ))
     .bind(&m1)
@@ -196,13 +194,13 @@ async fn migrate_to_reconciles_a_squash_on_mysql() {
     assert_eq!(left, 1, "only the squash should remain");
 
     for t in [&t_a, &t_b] {
-        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{t}`"))
+        let _ = sql::query(&format!("DROP TABLE IF EXISTS `{t}`"))
             .execute(&my)
             .await;
     }
-    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
+    let _ = sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
         .bind(&sq)
         .execute(&my)
         .await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }

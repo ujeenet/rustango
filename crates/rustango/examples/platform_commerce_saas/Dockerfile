@@ -4,10 +4,12 @@
 #   docker build -t platform_commerce_saas:latest .
 #   docker run --rm -p 8080:8080 -e DB_HOST=... -e DB_USER=... \
 #     -e DB_PASSWORD=... -e DB_NAME=... \
-#     -e RUSTANGO_SESSION_SECRET=... -e RUSTANGO_SECRET_KEY=... platform_commerce_saas:latest
+#     -e RUSTANGO_SESSION_SECRET=... -e RUSTANGO_SECRET_KEY=... \
+#     -e RUSTANGO_TENANT_ROLE_SECRET=... platform_commerce_saas:latest
 #
-# The image runs on the prod tier, which needs RUSTANGO_SESSION_SECRET
-# (`openssl rand -base64 32`) and RUSTANGO_SECRET_KEY (`openssl rand -base64 48`).
+# The image runs on the prod tier, which needs RUSTANGO_SESSION_SECRET and
+# RUSTANGO_TENANT_ROLE_SECRET (`openssl rand -base64 32` each) and
+# RUSTANGO_SECRET_KEY (`openssl rand -base64 48`).
 #
 # Pick a non-default backend at build time (NO_DEFAULT drops mimalloc unless listed):
 #   docker build --build-arg FEATURES=sqlite,mimalloc --build-arg NO_DEFAULT=1 .

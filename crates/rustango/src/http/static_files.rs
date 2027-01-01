@@ -53,10 +53,13 @@
 //! [`StaticFiles::cache_control`]: crate::http::static_files::StaticFiles::cache_control
 
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::pin::Pin;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use crate::text::http_date::{http_date, parse_http_date};
 use axum::body::Body;
 use axum::extract::{Path as PathExt, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -195,7 +198,7 @@ pub(crate) fn warn_if_uploads_prefix(prefix: &str) {
 #[must_use]
 pub fn static_router(files: StaticFiles) -> Router {
     let root = if files.canonicalize && files.embedded.is_none() {
-        std::fs::canonicalize(&files.root).ok()
+        fs::canonicalize(&files.root).ok()
     } else {
         None
     };
@@ -214,7 +217,7 @@ pub fn static_router(files: StaticFiles) -> Router {
         .route("/{*path}", get(serve))
         .with_state(Arc::new(Mount {
             files,
-            root: std::sync::RwLock::new(root.map(|r| (r, std::time::Instant::now()))),
+            root: RwLock::new(root.map(|r| (r, Instant::now()))),
             by_hashed,
             embedded,
         }))
@@ -223,7 +226,7 @@ pub fn static_router(files: StaticFiles) -> Router {
 /// A mount plus its canonical root, cached rather than resolved per request.
 struct Mount {
     files: StaticFiles,
-    root: std::sync::RwLock<Option<(PathBuf, std::time::Instant)>>,
+    root: RwLock<Option<(PathBuf, Instant)>>,
     /// Hashed name → plain name, from [`StaticFiles::manifest`].
     by_hashed: HashMap<String, String>,
     /// Embedded path → (bytes, ETag), from [`StaticFiles::embedded`].
@@ -322,7 +325,7 @@ async fn serve(
         }
     }
 
-    let last_modified = mtime.map(format_http_date);
+    let last_modified = mtime.map(http_date);
     let range = match requested_range(&headers, etag, last_modified.as_deref(), len) {
         Ok(r) => r,
         Err(()) => return range_not_satisfiable(len),
@@ -412,10 +415,10 @@ impl http_body::Body for KnownLen {
     type Error = axum::Error;
 
     fn poll_frame(
-        mut self: std::pin::Pin<&mut Self>,
+        mut self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-        std::pin::Pin::new(&mut self.inner).poll_frame(cx)
+        Pin::new(&mut self.inner).poll_frame(cx)
     }
 
     fn size_hint(&self) -> http_body::SizeHint {
@@ -482,12 +485,18 @@ fn requested_range(
     let Some((a, b)) = spec.trim().split_once('-') else {
         return Ok(None);
     };
+    // Digits only: `parse` alone also takes a `+`.
+    let number = |s: &str| {
+        s.parse::<u64>()
+            .ok()
+            .filter(|_| s.bytes().all(|b| b.is_ascii_digit()))
+    };
     let (start, end) = match (a.trim(), b.trim()) {
         ("", "") => return Ok(None),
         // `bytes=-N`: the last N bytes.
         ("", n) => {
             // Malformed specs are ignored, not refused (RFC 9110 §14.2).
-            let Ok(n) = n.parse::<u64>() else {
+            let Some(n) = number(n) else {
                 return Ok(None);
             };
             if n == 0 || len == 0 {
@@ -496,14 +505,12 @@ fn requested_range(
             (len.saturating_sub(n), len - 1)
         }
         (a, b) => {
-            let (Ok(start), Ok(last)) = (
-                a.parse::<u64>(),
-                if b.is_empty() {
-                    Ok(u64::MAX)
-                } else {
-                    b.parse::<u64>()
-                },
-            ) else {
+            let last = if b.is_empty() {
+                Some(u64::MAX)
+            } else {
+                number(b)
+            };
+            let (Some(start), Some(last)) = (number(a), last) else {
                 return Ok(None);
             };
             if last < start {
@@ -561,16 +568,16 @@ fn resolve_path(mount: &Mount, rel: &str) -> Option<PathBuf> {
 
     // 3. Resolve the real path, so a symlink cannot lead out of the root.
     if files.canonicalize {
-        let canon = std::fs::canonicalize(&joined).ok()?;
+        let canon = fs::canonicalize(&joined).ok()?;
         let cached = mount.root.read().ok().and_then(|r| r.clone());
         let root = match cached {
             Some((root, at)) if at.elapsed() < ROOT_TTL && canon.starts_with(&root) => root,
             // Stale, missing, or a re-pointed root symlink: resolve it again.
             // A root that no longer resolves serves nothing.
             _ => {
-                let root_canon = std::fs::canonicalize(&files.root).ok();
+                let root_canon = fs::canonicalize(&files.root).ok();
                 if let Ok(mut w) = mount.root.write() {
-                    *w = root_canon.clone().map(|r| (r, std::time::Instant::now()));
+                    *w = root_canon.clone().map(|r| (r, Instant::now()));
                 }
                 root_canon.filter(|r| canon.starts_with(r))?
             }
@@ -612,7 +619,7 @@ fn not_modified(mtime: Option<u64>, etag: Option<&str>, cache_control: &str) -> 
             h.insert(header::CACHE_CONTROL, v);
         }
     }
-    if let Some(v) = mtime.and_then(|s| HeaderValue::from_str(&format_http_date(s)).ok()) {
+    if let Some(v) = mtime.and_then(|s| HeaderValue::from_str(&http_date(s)).ok()) {
         h.insert(header::LAST_MODIFIED, v);
     }
     if let Some(v) = etag.and_then(|e| HeaderValue::from_str(e).ok()) {
@@ -675,47 +682,14 @@ fn loads_as_code(mime: &HeaderValue) -> bool {
         .any(|t| m.starts_with(t))
 }
 
-/// Format unix seconds as an IMF-fixdate (RFC 7231), the HTTP date
-/// format.
-fn format_http_date(secs: u64) -> String {
-    let dt = chrono::DateTime::<chrono::Utc>::from_timestamp(i64::try_from(secs).unwrap_or(0), 0)
-        .unwrap_or_else(chrono::Utc::now);
-    // chrono's RFC 2822 output ends in "+0000"; HTTP wants "GMT". Same
-    // shape otherwise, so write the format out by hand.
-    dt.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
-}
-
-/// Parse an IMF-fixdate back into unix seconds. Any other format
-/// gives `None`.
-fn parse_http_date(s: &str) -> Option<u64> {
-    let dt = chrono::DateTime::parse_from_rfc2822(s)
-        .or_else(|_| {
-            chrono::NaiveDateTime::parse_from_str(s, "%a, %d %b %Y %H:%M:%S GMT").map(|n| {
-                chrono::DateTime::from_naive_utc_and_offset(
-                    n,
-                    chrono::FixedOffset::east_opt(0).unwrap(),
-                )
-            })
-        })
-        .ok()?;
-    let ts = dt.timestamp();
-    if ts < 0 {
-        None
-    } else {
-        Some(u64::try_from(ts).ok()?)
-    }
-}
-
-// Keeps the `SystemTime` import used, so `-D warnings` stays happy.
-const _: fn() = || {
-    let _ = SystemTime::UNIX_EPOCH;
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body;
     use axum::http::Request;
     use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs;
     use tempfile::TempDir;
     use tower::ServiceExt;
 
@@ -755,9 +729,7 @@ mod tests {
             "text/css; charset=utf-8"
         );
         assert!(resp.headers().get(header::CACHE_CONTROL).is_some());
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         assert_eq!(&bytes[..], b"body{}");
     }
 
@@ -828,7 +800,7 @@ mod tests {
     async fn serve_hidden_serves_an_alias_of_a_hidden_file() {
         let dir = TempDir::new().unwrap();
         let secret = write_file(&dir, ".well", b"ok");
-        std::os::unix::fs::symlink(&secret, dir.path().join("WELL~1")).unwrap();
+        fs::symlink(&secret, dir.path().join("WELL~1")).unwrap();
         let app = static_router(StaticFiles::new(dir.path().to_path_buf()).serve_hidden(true));
         let resp = app
             .oneshot(
@@ -849,7 +821,7 @@ mod tests {
     async fn rejects_an_alias_of_a_hidden_file() {
         let dir = TempDir::new().unwrap();
         let secret = write_file(&dir, ".env", b"SECRET=hunter2");
-        std::os::unix::fs::symlink(&secret, dir.path().join("ENV~1")).unwrap();
+        fs::symlink(&secret, dir.path().join("ENV~1")).unwrap();
         let resp = server(&dir)
             .oneshot(
                 Request::builder()
@@ -927,7 +899,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r2.status(), StatusCode::NOT_MODIFIED);
-        let bytes = axum::body::to_bytes(r2.into_body(), 1 << 16).await.unwrap();
+        let bytes = body::to_bytes(r2.into_body(), 1 << 16).await.unwrap();
         assert!(bytes.is_empty());
     }
 
@@ -947,9 +919,7 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), 200);
         assert!(resp.headers().get(header::CONTENT_LENGTH).is_some());
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         assert!(bytes.is_empty(), "HEAD must not return a body");
     }
 
@@ -1099,17 +1069,14 @@ mod tests {
         write_file(&dir, "a/x.txt", b"a");
         write_file(&dir, "b/x.txt", b"b");
         let cur = dir.path().join("current");
-        std::os::unix::fs::symlink(dir.path().join("a"), &cur).unwrap();
+        fs::symlink(dir.path().join("a"), &cur).unwrap();
         let app = static_router(StaticFiles::new(&cur));
         assert_eq!(get(app.clone(), "/x.txt").await.status(), 200);
         std::fs::remove_file(&cur).unwrap();
-        std::os::unix::fs::symlink(dir.path().join("b"), &cur).unwrap();
+        fs::symlink(dir.path().join("b"), &cur).unwrap();
         let r = get(app, "/x.txt").await;
         assert_eq!(r.status(), 200);
-        assert_eq!(
-            &axum::body::to_bytes(r.into_body(), 8).await.unwrap()[..],
-            b"b"
-        );
+        assert_eq!(&body::to_bytes(r.into_body(), 8).await.unwrap()[..], b"b");
     }
 
     async fn ranged(app: Router, range: &str) -> Response {
@@ -1138,7 +1105,7 @@ mod tests {
             assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT, "{spec}");
             assert_eq!(r.headers()[header::CONTENT_RANGE], cr, "{spec}");
             assert_eq!(r.headers()[header::CONTENT_LENGTH], want.len().to_string());
-            let b = axum::body::to_bytes(r.into_body(), 64).await.unwrap();
+            let b = body::to_bytes(r.into_body(), 64).await.unwrap();
             assert_eq!(&b[..], want, "{spec}");
         }
         let r = ranged(server(&dir), "bytes=10-").await;
@@ -1147,7 +1114,13 @@ mod tests {
         // Several ranges: the whole file is a valid answer.
         assert_eq!(ranged(server(&dir), "bytes=0-1,4-5").await.status(), 200);
         // Malformed specs are ignored, not refused (RFC 9110 §14.2).
-        for spec in ["bytes=abc-", "bytes=5-3", "bytes=-x", "bytes=1-y"] {
+        for spec in [
+            "bytes=abc-",
+            "bytes=5-3",
+            "bytes=-x",
+            "bytes=1-y",
+            "bytes=+2-4",
+        ] {
             assert_eq!(ranged(server(&dir), spec).await.status(), 200, "{spec}");
         }
     }
@@ -1206,35 +1179,40 @@ mod tests {
         let dir = TempDir::new().unwrap();
         write_file(&dir, "a/secret.txt", b"s");
         write_file(&dir, "a/pub/x.txt", b"x");
-        std::os::unix::fs::symlink(
+        fs::symlink(
             dir.path().join("a/secret.txt"),
             dir.path().join("a/pub/leak"),
         )
         .unwrap();
         let cur = dir.path().join("current");
-        std::os::unix::fs::symlink(dir.path().join("a"), &cur).unwrap();
+        fs::symlink(dir.path().join("a"), &cur).unwrap();
         let app = static_router(StaticFiles::new(&cur));
         assert_eq!(get(app.clone(), "/secret.txt").await.status(), 200);
         std::fs::remove_file(&cur).unwrap();
-        std::os::unix::fs::symlink(dir.path().join("a/pub"), &cur).unwrap();
+        fs::symlink(dir.path().join("a/pub"), &cur).unwrap();
         tokio::time::sleep(ROOT_TTL * 2).await;
         assert_eq!(get(app.clone(), "/x.txt").await.status(), 200);
         assert_eq!(get(app, "/leak").await.status(), 404);
     }
 
-    #[test]
-    fn http_date_round_trips() {
-        let secs = 1_714_651_200u64; // 2024-05-02T12:00:00Z
-        let s = format_http_date(secs);
-        let parsed = parse_http_date(&s).unwrap();
-        assert_eq!(parsed, secs);
-    }
-
-    #[test]
-    fn http_date_parses_rfc2822_form() {
-        // chrono RFC 2822 → numeric offset, not "GMT".
-        let parsed = parse_http_date("Thu, 02 May 2024 12:00:00 +0000").unwrap();
-        assert_eq!(parsed, 1_714_651_200);
+    /// Every date form HTTP allows revalidates, the two old ones too.
+    #[tokio::test]
+    async fn an_old_date_form_revalidates() {
+        let dir = TempDir::new().unwrap();
+        write_file(&dir, "x.txt", b"x");
+        for since in [
+            "Tue, 01 Jan 2069 00:00:00 GMT",
+            "Tuesday, 01-Jan-36 00:00:00 GMT",
+            "Tue Jan  1 00:00:00 2036",
+        ] {
+            let req = Request::builder()
+                .uri("/x.txt")
+                .header(header::IF_MODIFIED_SINCE, since)
+                .body(Body::empty())
+                .unwrap();
+            let resp = server(&dir).oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), 304, "{since}");
+        }
     }
 
     async fn body_of(resp: Response) -> Vec<u8> {

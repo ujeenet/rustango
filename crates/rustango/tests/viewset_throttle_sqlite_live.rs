@@ -6,6 +6,7 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "serializer"))]
 
+use axum::Router;
 use std::net::SocketAddr;
 
 use axum::body::Body;
@@ -27,7 +28,7 @@ pub struct Post {
     pub title: String,
 }
 
-async fn router(throttle: ViewSetThrottle) -> axum::Router {
+async fn router(throttle: ViewSetThrottle) -> Router {
     let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
@@ -59,7 +60,7 @@ fn get(ip: Option<&str>) -> Request<Body> {
     req
 }
 
-async fn status(app: &axum::Router, req: Request<Body>) -> StatusCode {
+async fn status(app: &Router, req: Request<Body>) -> StatusCode {
     app.clone().oneshot(req).await.unwrap().status()
 }
 

@@ -1,5 +1,7 @@
 //! Rows from a CSV file: a look before, then insert or update in batches.
 
+use super::change;
+use chrono::Utc;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::Read;
@@ -8,7 +10,7 @@ use std::pin::Pin;
 use rustango::core::{Column as _, FieldSchema};
 use rustango::orm::audit::{self, PendingEntry};
 use rustango::sql::{atomic, atomic_retry, FetcherPool as _, Pool, UpdaterPool as _};
-use rustango::Auto;
+use rustango::{Auto, __dynmodels};
 use serde_json::{Map, Value};
 
 use super::models::DynImport;
@@ -444,7 +446,7 @@ fn read_row(
 
 /// What is wrong with the text of a cell, for people.
 fn unfit(field: &FieldSchema, text: &str) -> Option<String> {
-    let words = rustango::__dynmodels::unfit_value(field, text)?;
+    let words = __dynmodels::unfit_value(field, text)?;
     let words = words.trim_end_matches('.');
     Some(match words.strip_prefix(": ") {
         Some(says) => says.to_owned(),
@@ -585,7 +587,7 @@ impl Run {
             read_rows: 0,
             mark: mark.stored(),
             seen: Some(seen),
-            report: super::change::json(&at.report),
+            report: change::json(&at.report),
             finished: false,
             created_at: Auto::default(),
             updated_at: Auto::default(),
@@ -654,9 +656,7 @@ impl Run {
     /// What is wrong with a row, when another one may still go in.
     fn of_a_row(&self, e: &DynModelError) -> Option<String> {
         match e {
-            DynModelError::Exec(e) => {
-                rustango::__dynmodels::refused_values(e, &self.model.links.rules)
-            }
+            DynModelError::Exec(e) => __dynmodels::refused_values(e, &self.model.links.rules),
             DynModelError::BrokenRule { why, .. } => Some(why.clone()),
             DynModelError::Row { why, .. } if matches!(**why, DynModelError::Deleted { .. }) => {
                 Some(why.to_string())
@@ -743,9 +743,9 @@ impl Run {
                         .update()
                         .set("read_rows", stored(next.report.rows))
                         .set("mark", next.mark.stored())
-                        .set("report", super::change::json(&next.report))
+                        .set("report", change::json(&next.report))
                         .set("finished", next.finished)
-                        .set("updated_at", chrono::Utc::now());
+                        .set("updated_at", Utc::now());
                     if moved.execute(on).await? != 1 {
                         return Err(busy(model));
                     }
@@ -776,7 +776,7 @@ pub(super) async fn begin_again(
         .set("mark", mark)
         .set("seen", seen)
         .set("target", table.to_owned())
-        .set("updated_at", chrono::Utc::now());
+        .set("updated_at", Utc::now());
     Ok(moved.execute(pool).await? == 1)
 }
 

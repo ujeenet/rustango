@@ -35,8 +35,8 @@
 //!
 //! ```text
 //! cargo run -- prune                  # delete all registered models
-//! cargo run -- prune --model AuditEntry
-//! cargo run -- prune --except Sessions
+//! cargo run -- prune --model audit_entry      # the table name
+//! cargo run -- prune --except sessions
 //! cargo run -- prune --pretend        # count matches without deleting
 //! cargo run -- prune --batch 5000     # 5000 rows per DELETE
 //! ```
@@ -60,6 +60,8 @@
 //! [`prune_all`]: crate::orm::prunable::prune_all
 //! [`register_prunable!`]: crate::register_prunable
 
+#[cfg(feature = "tenancy")]
+use crate::core::ModelScope;
 use std::collections::HashSet;
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -341,12 +343,11 @@ pub async fn prune_pretend(
 /// The registered prunable tables whose model lives in `scope`; a table no
 /// model owns counts as tenant, as migrations count it.
 #[cfg(feature = "tenancy")]
-pub(crate) fn names_in_scope(scope: crate::core::ModelScope) -> Vec<&'static str> {
+pub(crate) fn names_in_scope(scope: ModelScope) -> Vec<&'static str> {
     registered_names()
         .into_iter()
         .filter(|n| {
-            crate::core::ModelEntry::for_table(n)
-                .map_or(crate::core::ModelScope::Tenant, |e| e.schema.scope)
+            crate::core::ModelEntry::for_table(n).map_or(ModelScope::Tenant, |e| e.schema.scope)
                 == scope
         })
         .collect()

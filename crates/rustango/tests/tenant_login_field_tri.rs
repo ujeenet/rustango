@@ -12,6 +12,7 @@
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::sync::Mutex;
 
 use axum::http::{header, request::Parts, Request};
 use rustango::auth::login_field::LoginField;
@@ -21,10 +22,10 @@ use rustango::core::Column as _;
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
 use rustango::tenancy::{find_login_user, login_key};
-use rustango::tri_dialect_test;
+use rustango::{tenancy, testkit, tri_dialect_test};
 
 /// The sign-in field, the throttle and the hash queue are process-global.
-static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SUITE: Mutex<()> = Mutex::const_new(());
 static UNIQ: AtomicU64 = AtomicU64::new(0);
 
 fn unique(pool: &Pool, prefix: &str) -> String {
@@ -38,15 +39,15 @@ fn unique(pool: &Pool, prefix: &str) -> String {
 
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
 }
 
 fn email_mode() {
     // Every test here wants email; an earlier one may have set it already.
-    rustango::tenancy::configure_login_field(LoginField::Email);
-    assert_eq!(rustango::tenancy::login_field(), LoginField::Email);
+    tenancy::configure_login_field(LoginField::Email);
+    assert_eq!(tenancy::login_field(), LoginField::Email);
 }
 
 fn parts(user: &str, pass: &str) -> Parts {
@@ -67,7 +68,7 @@ fn parts(user: &str, pass: &str) -> Parts {
 }
 
 async fn seed(pool: &Pool, name: &str, email: Option<&str>) -> User {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = name.to_owned();
     u.password_hash =
         rustango::auth::passwords::hash(&secrets::password("right-pass-123")).unwrap();
@@ -185,11 +186,11 @@ async fn the_lock_follows_the_email(pool: &Pool) {
 /// Users the email sign-in leaves out are counted for the boot warning.
 /// Other suites share the table, so counts are compared as growth.
 async fn gaps_count_missing_and_shared_emails(pool: &Pool) {
-    let before = rustango::tenancy::email_gaps(pool).await.unwrap();
+    let before = tenancy::email_gaps(pool).await.unwrap();
     let name = unique(pool, "gap");
     seed(pool, &name, None).await;
     // Email is unique, so a blank left by an earlier run blocks this one.
-    let mut spaces = rustango::testkit::user();
+    let mut spaces = testkit::user();
     spaces.username = format!("{name}s");
     spaces.email = Some("   ".to_owned());
     let blank_saved = usize::from(spaces.insert(pool).await.is_ok());
@@ -198,12 +199,12 @@ async fn gaps_count_missing_and_shared_emails(pool: &Pool) {
     // Spaces around it: the same address to sign-in, a new value to the index.
     seed(pool, &format!("{name}p"), Some(&format!("  {shared} "))).await;
     // MySQL's unique index ignores case, so the second one cannot exist there.
-    let mut twin = rustango::testkit::user();
+    let mut twin = testkit::user();
     twin.username = format!("{name}b");
     twin.email = Some(shared.to_uppercase());
     let twin_saved = twin.insert(pool).await.is_ok();
 
-    let gaps = rustango::tenancy::email_gaps(pool).await.unwrap();
+    let gaps = tenancy::email_gaps(pool).await.unwrap();
     assert!(
         gaps.without_email >= before.without_email + 1 + blank_saved,
         "{before:?} -> {gaps:?}"

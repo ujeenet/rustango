@@ -201,11 +201,21 @@ where
     let (pool, peak) = watched(like, o);
     drop(hold(pool.clone(), 9).await);
     let cores: Vec<_> = (0..2).map(|i| TestCore::start(i, 2)).collect();
+    // Until a core splits the pool, a discarded connection closes without a
+    // slot and may pass the max: count from when none of those is left.
+    drop(cores[0].run(hold(pool.clone(), 1)).await);
+    assert!(pool.shared.is_sliced());
+    let t = Instant::now();
+    while pool.size() as usize != pool.num_idle() {
+        assert!(t.elapsed() < SOON, "discarded connections never closed");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    peak.store(0, Ordering::Release);
     // Longer than two ticks of the reaper.
     traffic(&pool, &cores, Duration::from_millis(3500)).await;
     all_slots_free(&pool).await;
     let peak = peak.load(Ordering::Acquire);
-    assert!(peak <= 9, "{peak} connections open at once");
+    assert!((1..=9).contains(&peak), "{peak} connections open at once");
     pool.close().await;
 }
 
@@ -473,11 +483,13 @@ where
 #[cfg(feature = "sqlite")]
 mod sqlite {
     use super::*;
+    use crate::sql::SqlitePool;
+    use std::thread;
 
     /// An in-memory database is one database on every core, and outlives them.
     #[tokio::test]
     async fn an_in_memory_database_is_never_sliced() {
-        let pool: crate::sql::SqlitePool = options(20).connect("sqlite::memory:").await.unwrap();
+        let pool: SqlitePool = options(20).connect("sqlite::memory:").await.unwrap();
         let core = TestCore::start(0, 2);
         let on = pool.clone();
         core.run(async move {
@@ -502,7 +514,7 @@ mod sqlite {
     async fn the_checkpointer_outlives_the_core() {
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}", dir.path().join("w.db").display());
-        let pool: crate::sql::SqlitePool = options(9)
+        let pool: SqlitePool = options(9)
             .checkpoint_plan(CheckpointPlan {
                 period: Duration::from_millis(20),
                 skip_below: 0,
@@ -526,18 +538,18 @@ mod sqlite {
     async fn a_reset_that_did_not_run_closes_the_connection() {
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}?mode=rwc", dir.path().join("r.db").display());
-        let pool: crate::sql::SqlitePool = options(1).connect(&url).await.unwrap();
+        let pool: SqlitePool = options(1).connect(&url).await.unwrap();
         let mut conn = pool.acquire().await.unwrap();
         conn.run_execute("CREATE TEMP TABLE of_a_tenant (v INT)")
             .await
             .unwrap();
-        let gone = std::thread::spawn(|| {
+        let gone = thread::spawn(|| {
             let rt = tokio::runtime::Runtime::new().unwrap();
             rt.handle().clone()
         })
         .join()
         .unwrap();
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             serve_core::join(serve_core::Core {
                 index: 0,
                 count: 1,

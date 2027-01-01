@@ -1,20 +1,25 @@
 //! makemigrations v2 (4.7): the models as state, the ops from the replayed
 //! leaf to it, and a self-check that replaying the ops reaches it.
 
+use super::load::{Loaded, Project, Replayed};
+use crate::core::{ModelEntry, ModelScope};
+use crate::migrate::{ddl, diff, file, library, places};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::format::{Kind, Op};
+use super::format::Op;
 use super::render::dialect;
 use super::replay::Ctx;
 use super::state::{
     fk_sorted, pg_object_name, Backend, CheckBody, CheckDef, ColumnDef, ExternColumn, ExternOwner,
-    ExternTable, FkDef, IndexDef, OnDelete, State, StateDoc, TableState, Target,
+    ExternTable, FkDef, IndexDef, OnDelete, PortableDefault, State, StateDoc, TableState, Target,
 };
-use super::{Code, LoadError};
+use super::{adopt, commute, format, load, preflight, replay, Code, LoadError};
 use crate::migrate::library::TableOwner;
 use crate::migrate::snapshot::{FieldSnapshot, SchemaSnapshot, TableSnapshot};
 
@@ -75,8 +80,7 @@ pub(crate) fn is_contract_op(op: &Op) -> bool {
         | Op::MoveTable { .. }
         | Op::RenameColumn { .. } => true,
         Op::AlterColumn { changes, .. } => {
-            changes.nullable.as_ref().is_some_and(|n| n.from && !n.to)
-                || super::preflight::narrows(op)
+            changes.nullable.as_ref().is_some_and(|n| n.from && !n.to) || preflight::narrows(op)
         }
         _ => false,
     }
@@ -130,10 +134,8 @@ pub(crate) struct Made {
 /// A tenant model with an FK to a registry model: refused, as replay
 /// refuses it (decision 4, 3.2), in both tenancy modes.
 fn refuse_registry_fks(models: &SchemaSnapshot, at: &str) -> Result<(), LoadError> {
-    use crate::core::ModelScope;
-    let scope_of = |table: &str| {
-        crate::core::ModelEntry::for_table(table).map_or(ModelScope::Tenant, |e| e.schema.scope)
-    };
+    let scope_of =
+        |table: &str| ModelEntry::for_table(table).map_or(ModelScope::Tenant, |e| e.schema.scope);
     for t in models
         .tables
         .iter()
@@ -169,7 +171,7 @@ fn refuse_by_rule(
     at: &str,
 ) -> Result<(), LoadError> {
     let refuse = |msg: String| Err(err(Code::AliasRule, at, msg));
-    if let Some(msg) = crate::migrate::places::shared_refusal(rule, tenant) {
+    if let Some(msg) = places::shared_refusal(rule, tenant) {
         return refuse(msg);
     }
     for t in &tenant.tables {
@@ -204,43 +206,36 @@ pub(crate) fn make(
 ) -> Result<Option<Made>, LoadError> {
     // `check` compares a library's models with its files: a dry run writes nothing.
     if !opts.dry_run {
-        crate::migrate::library::refuse_marked(folder)?;
+        library::refuse_marked(folder)?;
     }
-    let project = super::load::load_project(dir)?;
+    let project = load::load_project(dir)?;
     let at = folder.display().to_string();
     let tenancy = opts.tenancy || project.order.contains_key(&Target::Registry);
     if tenancy {
         refuse_registry_fks(models, &at)?;
     }
     if tenancy {
-        let tenant = models.filtered_to_scope(crate::core::ModelScope::Tenant);
+        let tenant = models.filtered_to_scope(ModelScope::Tenant);
         let placed = tenant
             .tables
             .iter()
             .filter_map(|t| t.schema.as_deref().map(|s| (t.name.as_str(), s)));
-        if let Some(msg) = crate::migrate::places::needs_rule(placed) {
+        if let Some(msg) = places::needs_rule(placed) {
             return Err(err(Code::AliasRule, &at, msg));
         }
     }
     #[cfg(feature = "tenancy")]
     if let Some(rule) = crate::sql::schema_alias::schema_alias_rule() {
         let tenant = if tenancy {
-            models.filtered_to_scope(crate::core::ModelScope::Tenant)
+            models.filtered_to_scope(ModelScope::Tenant)
         } else {
             models.clone()
         };
         refuse_by_rule(&tenant, &rule, &at)?;
     }
-    let replayed = super::load::replay(&project)?;
-    let app = super::adopt::app_label(crate::migrate::file::project_root_of(dir), folder);
-    // Ids stay unique in the app across every target.
-    let mut next = project
-        .files
-        .iter()
-        .filter(|f| f.file.app == app)
-        .filter_map(|f| crate::migrate::file::extract_index(&f.file.id))
-        .max()
-        .map_or(1, |n| n + 1);
+    let replayed = load::replay(&project)?;
+    let app = adopt::app_label(file::project_root_of(dir), folder);
+    let mut next = load::next_index(project.files.iter().filter(|f| f.file.app == app));
     let parts: Vec<(Target, SchemaSnapshot)> = if tenancy {
         [Target::Registry, Target::Tenant]
             .into_iter()
@@ -289,8 +284,8 @@ pub(crate) fn make(
 /// runs first on every database, so a fresh install has it before any table.
 #[allow(clippy::too_many_arguments)]
 fn extension_file(
-    project: &super::load::Project,
-    replayed: &super::load::Replayed,
+    project: &Project,
+    replayed: &Replayed,
     app: &str,
     folder: &Path,
     models: &SchemaSnapshot,
@@ -307,7 +302,7 @@ fn extension_file(
         .tables
         .iter()
         .flat_map(|t| &t.fields)
-        .any(crate::migrate::diff::is_ci_text);
+        .any(diff::is_ci_text);
     // A registry or `database` chain does not run on a database-mode tenant.
     let everywhere: &[Target] = if tenancy {
         &[Target::EveryDatabase]
@@ -333,20 +328,12 @@ fn extension_file(
         "engine": 2, "id": id, "app": app, "target": Target::EveryDatabase.as_str(),
         "parents": parents,
         "operations": [op("create_extension", json!({"name": name,
-            "skipped_on": super::format::extension_skips()}))],
+            "skipped_on": format::extension_skips()}))],
     });
-    let text = super::format::text(&mut body, &at)?;
-    super::load::load_file(&path, &text)?;
+    let text = format::text(&mut body, &at)?;
+    load::load_file(&path, &text)?;
     if !opts.dry_run {
-        use std::io::Write as _;
-        std::fs::create_dir_all(folder).map_err(|e| err(Code::Io, &at, e.to_string()))?;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| err(Code::Io, path.display().to_string(), e.to_string()))?;
-        f.write_all(text.as_bytes())
-            .map_err(|e| err(Code::Io, path.display().to_string(), e.to_string()))?;
+        load::create_file(&path, &text)?;
     }
     Ok(Some(Made {
         lines: vec![format!("+ create_extension {name} (every_database)")],
@@ -356,10 +343,10 @@ fn extension_file(
 }
 
 /// The model scope whose tables a target's chain holds.
-fn scope_of_target(t: Target) -> crate::core::ModelScope {
+fn scope_of_target(t: Target) -> ModelScope {
     match t {
-        Target::Registry => crate::core::ModelScope::Registry,
-        _ => crate::core::ModelScope::Tenant,
+        Target::Registry => ModelScope::Registry,
+        _ => ModelScope::Tenant,
     }
 }
 
@@ -386,14 +373,14 @@ fn opts_for(opts: &MakeOptions, target: Target, parts: &[(Target, SchemaSnapshot
 /// target's chain owns whose model has the other scope is refused, never
 /// dropped from one side and created on the other.
 fn refuse_moved_tables(
-    project: &super::load::Project,
+    project: &Project,
     app: &str,
     parts: &[(Target, SchemaSnapshot)],
     at: &str,
 ) -> Result<(), LoadError> {
     for (target, _) in parts {
-        let files: Vec<&super::load::Loaded> = app_chain(project, *target, app);
-        let owned = owned_tables(&files);
+        let files: Vec<&Loaded> = app_chain(project, *target, app);
+        let owned = load::owned_tables(files.iter().copied())?;
         for (other, part) in parts.iter().filter(|(t, _)| t != target) {
             let names = part
                 .tables
@@ -403,7 +390,7 @@ fn refuse_moved_tables(
             if let Some(name) = names.into_iter().find(|n| owned.contains(*n)) {
                 let file = files
                     .iter()
-                    .find(|f| owned_tables(&[*f]).contains(name))
+                    .find(|f| load::owned_tables([**f]).is_ok_and(|t| t.contains(name)))
                     .map_or_else(|| at.to_owned(), |f| f.at.clone());
                 return Err(err(
                     Code::CrossTarget,
@@ -425,11 +412,7 @@ fn refuse_moved_tables(
 }
 
 /// The files of `app` in `target`'s chain, in canonical order.
-fn app_chain<'p>(
-    project: &'p super::load::Project,
-    target: Target,
-    app: &str,
-) -> Vec<&'p super::load::Loaded> {
+fn app_chain<'p>(project: &'p Project, target: Target, app: &str) -> Vec<&'p Loaded> {
     project.order.get(&target).map_or_else(Vec::new, |idx| {
         idx.iter()
             .map(|&i| &project.files[i])
@@ -442,8 +425,8 @@ fn app_chain<'p>(
 /// wrote and how many numbers it used.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn make_target(
-    project: &super::load::Project,
-    replayed: &super::load::Replayed,
+    project: &Project,
+    replayed: &Replayed,
     app: &str,
     folder: &Path,
     models: &SchemaSnapshot,
@@ -459,13 +442,13 @@ fn make_target(
         .map(|f| f.file.id.as_str())
         .into_iter()
         .collect();
-    let owned = owned_tables(&mine);
+    let owned = load::owned_tables(mine.iter().copied())?;
     let at = folder.display().to_string();
     let backends = opts.configured_backends();
     // Tables outside these models a junction may point at: every chain's
     // and the framework's.
     let mut known = State::default();
-    let system = super::load::replay(&super::load::system_project()?)?;
+    let system = load::replay(&load::system_project()?)?;
     for st in replayed.states.values().chain(system.states.values()) {
         for (k, t) in &st.tables {
             known.tables.entry(k.clone()).or_insert_with(|| t.clone());
@@ -476,12 +459,12 @@ fn make_target(
     for t in new.tables.values_mut() {
         t.scope = target;
     }
-    let others = other_apps(project, app, target);
+    let others = other_apps(project, app, target)?;
     // Another app's models are diffed into its own folder (`make --app`); a
     // library's tables, by its own chain.
     let apps: BTreeSet<&str> = project.files.iter().map(|f| f.file.app.as_str()).collect();
     new.tables.retain(|t, _| {
-        let label = crate::core::ModelEntry::for_table(t).and_then(|e| e.resolved_app_label());
+        let label = ModelEntry::for_table(t).and_then(|e| e.resolved_app_label());
         let library = matches!(
             TableOwner::of(t, &project.libraries),
             TableOwner::Library(m) if m.app != app
@@ -489,7 +472,7 @@ fn make_target(
         !others.contains_key(t) && !library && !label.is_some_and(|l| l != app && apps.contains(l))
     });
     // Only tables this make would create: one a chain already holds stays there.
-    crate::migrate::library::refuse_unsynced(
+    library::refuse_unsynced(
         new.tables
             .keys()
             .map(String::as_str)
@@ -529,7 +512,7 @@ fn make_target(
         if deps && !plan.depends_on.is_empty() {
             body["depends_on"] = json!(plan.depends_on);
         }
-        super::format::text(&mut body, &at)
+        format::text(&mut body, &at)
     };
     let leaves: Vec<String> = leaves.iter().map(|s| (*s).to_owned()).collect();
     let decoded: Vec<Option<Op>> = plan
@@ -551,23 +534,19 @@ fn make_target(
         if contract[j] {
             return true;
         }
-        let Some(ek) = e.as_ref().and_then(|e| super::commute::keys(e, &at).ok()) else {
+        let Some(ek) = e.as_ref().and_then(|e| commute::keys(e, &at).ok()) else {
             return false;
         };
         decoded[..j].iter().zip(&contract).all(|(c, is_c)| {
             !is_c
                 || c.as_ref()
-                    .and_then(|c| super::commute::keys(c, &at).ok())
+                    .and_then(|c| commute::keys(c, &at).ok())
                     .is_some_and(|ck| ck.conflict(&ek).is_none())
         })
     });
     let any_contract = contract.iter().any(|c| *c);
     let mut lines = plan.lines.clone();
-    for op in decoded
-        .iter()
-        .flatten()
-        .filter(|o| super::preflight::narrows(o))
-    {
+    for op in decoded.iter().flatten().filter(|o| preflight::narrows(o)) {
         if let Op::AlterColumn { table, column, .. } = op {
             lines.push(format!(
                 "warning: alter_column {table}.{column} narrows the column; values that do not \
@@ -594,13 +573,13 @@ fn make_target(
         let t2 = file(&id2, vec![id.clone()], &con, true, false);
         let split = t1.ok().zip(t2.ok());
         let split_ok = split.as_ref().and_then(|(t1, t2)| {
-            let l = super::load::load_file(&path, t1).ok()?;
+            let l = load::load_file(&path, t1).ok()?;
             let mut mid = old.clone();
             let ctx = Ctx {
                 target,
                 registry: None,
             };
-            super::replay::apply_file(&mut mid, &l.file, &l.at, &ctx).ok()?;
+            replay::apply_file(&mut mid, &l.file, &l.at, &ctx).ok()?;
             verify(&mid, &owned, &plan.new, target, &path2, t2).ok()
         });
         if let (Some(()), Some((t1, t2))) = (split_ok, split) {
@@ -627,16 +606,8 @@ fn make_target(
         files.push((path.clone(), text));
     }
     if !opts.dry_run {
-        use std::io::Write as _;
-        std::fs::create_dir_all(folder).map_err(|e| err(Code::Io, &at, e.to_string()))?;
         for (p, text) in &files {
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(p)
-                .map_err(|e| err(Code::Io, p.display().to_string(), e.to_string()))?;
-            f.write_all(text.as_bytes())
-                .map_err(|e| err(Code::Io, p.display().to_string(), e.to_string()))?;
+            load::create_file(p, text)?;
         }
     }
     let used = u32::try_from(files.len()).unwrap_or(1);
@@ -655,7 +626,7 @@ fn make_target(
 pub(crate) fn decode_one(v: &Value, at: &str) -> Result<Op, LoadError> {
     let mut f = json!({"engine": 2, "id": "0001_x", "app": "x", "target": "tenant",
                        "operations": [v]});
-    let f = super::format::stamp(&mut f, at)?;
+    let f = format::stamp(&mut f, at)?;
     Ok(f.operations.into_iter().next().expect("one op").op)
 }
 
@@ -671,25 +642,12 @@ pub(crate) fn make_data_rust(
     read: &[String],
     write: &[String],
 ) -> Result<Made, LoadError> {
-    crate::migrate::library::refuse_marked(folder)?;
-    let project = super::load::load_project(dir)?;
-    let root = crate::migrate::file::project_root_of(dir);
-    let app = super::adopt::app_label(root, folder);
-    let mine: Vec<&super::load::Loaded> = project
-        .order
-        .get(&Target::Tenant)
-        .map(|idx| {
-            idx.iter()
-                .map(|&i| &project.files[i])
-                .filter(|f| f.file.app == app)
-                .collect()
-        })
-        .unwrap_or_default();
-    let next = mine
-        .iter()
-        .filter_map(|f| crate::migrate::file::extract_index(&f.file.id))
-        .max()
-        .map_or(1, |n| n + 1);
+    library::refuse_marked(folder)?;
+    let project = load::load_project(dir)?;
+    let root = file::project_root_of(dir);
+    let app = adopt::app_label(root, folder);
+    let mine = app_chain(&project, Target::Tenant, &app);
+    let next = load::next_index(project.files.iter().filter(|f| f.file.app == app));
     let id = format!("{next:04}_{name}");
     let step = format!("{name}_v1");
     let path = folder.join(format!("{id}.json"));
@@ -699,14 +657,14 @@ pub(crate) fn make_data_rust(
         "operations": [{"op": "data_rust", "id": step,
             "tables": {"read": read, "write": write}, "down": "rust"}],
     });
-    let text = super::format::text(&mut body, &path.display().to_string())?;
+    let text = format::text(&mut body, &path.display().to_string())?;
     // The op must replay: its footprint names tables in state.
-    let loaded = super::load::load_file(&path, &text)?;
-    let mut after = super::load::replay(&project)?
+    let loaded = load::load_file(&path, &text)?;
+    let mut after = load::replay(&project)?
         .states
         .remove(&Target::Tenant)
         .unwrap_or_default();
-    super::replay::apply_file(
+    replay::apply_file(
         &mut after,
         &loaded.file,
         &loaded.at,
@@ -764,24 +722,16 @@ mod tests {{
             .unwrap_or(dir)
             .display(),
     );
-    let at = path.display().to_string();
-    let io = |e: std::io::Error| err(Code::Io, &at, e.to_string());
-    std::fs::create_dir_all(&steps).map_err(io)?;
-    for (p, t) in [(&path, text.as_str()), (&rs, stub.as_str())] {
-        use std::io::Write as _;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(p)
-            .and_then(|mut f| f.write_all(t.as_bytes()))
-            .map_err(io)?;
-    }
+    // The stub first: a step file already there leaves no migration behind.
+    load::create_file(&rs, &stub)?;
+    load::create_file(&path, &text)?;
     let mod_rs = steps.join("mod.rs");
     let line = format!("pub mod {name};\n");
-    let mut mods = std::fs::read_to_string(&mod_rs).unwrap_or_default();
+    let mut mods = fs::read_to_string(&mod_rs).unwrap_or_default();
     if !mods.contains(&line) {
         mods.push_str(&line);
-        std::fs::write(&mod_rs, mods).map_err(io)?;
+        fs::write(&mod_rs, mods)
+            .map_err(|e| err(Code::Io, mod_rs.display().to_string(), e.to_string()))?;
     }
     Ok(Made {
         written: vec![path.clone()],
@@ -808,14 +758,14 @@ fn mod_line(root: &Path) -> String {
 /// Tables other apps own in `target`'s chain, each mapped to
 /// `<app>:<leaf>` for `depends_on`.
 fn other_apps(
-    project: &super::load::Project,
+    project: &Project,
     app: &str,
     target: Target,
-) -> BTreeMap<String, String> {
+) -> Result<BTreeMap<String, String>, LoadError> {
     let Some(idx) = project.order.get(&target) else {
-        return BTreeMap::new();
+        return Ok(BTreeMap::new());
     };
-    let mut by_app: BTreeMap<&str, Vec<&super::load::Loaded>> = BTreeMap::new();
+    let mut by_app: BTreeMap<&str, Vec<&Loaded>> = BTreeMap::new();
     for &i in idx {
         let f = &project.files[i];
         if f.file.app != app {
@@ -826,40 +776,11 @@ fn other_apps(
     for (other, files) in by_app {
         // Canonical order: the last file is a leaf (one per app, checked at load).
         let leaf = files.last().map(|f| f.file.id.clone()).unwrap_or_default();
-        for t in owned_tables(&files) {
+        for t in load::owned_tables(files)? {
             out.insert(t, format!("{other}:{leaf}"));
         }
     }
-    out
-}
-
-/// Tables the app's files own at its leaf, in canonical order.
-fn owned_tables(mine: &[&super::load::Loaded]) -> BTreeSet<String> {
-    use super::format::Op;
-    let mut out = BTreeSet::new();
-    for f in mine {
-        if f.file.kind == Kind::Checkpoint {
-            if let Some(doc) = &f.file.state {
-                out.extend(doc.tables.keys().cloned());
-            }
-        }
-        for env in &f.file.operations {
-            match &env.op {
-                Op::CreateTable { table, .. } | Op::AdoptTable { table, .. } => {
-                    out.insert(table.name.clone());
-                }
-                Op::DropTable { table, .. } => {
-                    out.remove(table);
-                }
-                Op::RenameTable { from, to } => {
-                    out.remove(from);
-                    out.insert(to.clone());
-                }
-                _ => {}
-            }
-        }
-    }
-    out
+    Ok(out)
 }
 
 /// Replay `text` on `old` and compare every table the app owns, before or
@@ -872,13 +793,13 @@ fn verify(
     path: &Path,
     text: &str,
 ) -> Result<(), LoadError> {
-    let loaded = super::load::load_file(path, text)?;
+    let loaded = load::load_file(path, text)?;
     let mut after = old.clone();
     let ctx = Ctx {
         target,
         registry: None,
     };
-    super::replay::apply_file(&mut after, &loaded.file, &loaded.at, &ctx)?;
+    replay::apply_file(&mut after, &loaded.file, &loaded.at, &ctx)?;
     let names: BTreeSet<&String> = owned.iter().chain(new.tables.keys()).collect();
     for name in names {
         let got = after.tables.get(name.as_str()).map(|t| t.normalised());
@@ -974,7 +895,13 @@ fn table_renames(
             from: from.clone(),
             to: to.clone(),
         };
-        super::replay::apply(&mut state, &o, at, &ctx, &[])?;
+        replay::apply(
+            &mut state,
+            &o,
+            at,
+            &ctx,
+            &mut super::replay::Created::default(),
+        )?;
         owned.remove(from);
         owned.insert(to.clone());
         ops.push((
@@ -1165,11 +1092,11 @@ pub(crate) fn state_of(
 /// junction on one table would otherwise keep whichever came last.
 fn one_owner(doc: &mut StateDoc, state: TableState, at: &str) -> Result<(), LoadError> {
     match doc.tables.entry(state.name.clone()) {
-        std::collections::btree_map::Entry::Vacant(slot) => {
+        Entry::Vacant(slot) => {
             slot.insert(state);
             Ok(())
         }
-        std::collections::btree_map::Entry::Occupied(_) => Err(err(
+        Entry::Occupied(_) => Err(err(
             Code::State,
             at,
             format!(
@@ -1285,7 +1212,7 @@ fn junction_of(
         extern_end(externs, table, &pk.column, &pk.ty);
         columns.push(key_column(col, &pk.ty, pk.max_length));
         fks.push(FkDef {
-            name: crate::migrate::ddl::fk_constraint_name(&m.through, col),
+            name: ddl::fk_constraint_name(&m.through, col),
             columns: vec![col.clone()],
             to: table.clone(),
             on: vec![pk.column.clone()],
@@ -1351,7 +1278,7 @@ fn generic_pivots(
     let mut by_through: BTreeMap<&str, Vec<&GenericM2MEntry>> = BTreeMap::new();
     for e in inventory::iter::<GenericM2MEntry> {
         // A pivot the project models itself is that model's table.
-        let modelled = crate::core::ModelEntry::for_table(e.through).is_some()
+        let modelled = ModelEntry::for_table(e.through).is_some()
             || snap.tables.iter().any(|t| t.name == e.through);
         if e.auto_create && !modelled && snap.tables.iter().any(|t| t.name == e.owner.table) {
             by_through.entry(e.through).or_default().push(e);
@@ -1397,7 +1324,7 @@ fn generic_pivots(
                 })?;
                 extern_end(externs, to, &on, &ty);
                 fks.push(FkDef {
-                    name: crate::migrate::ddl::fk_constraint_name(through, first.related_col),
+                    name: ddl::fk_constraint_name(through, first.related_col),
                     columns: vec![first.related_col.to_owned()],
                     to: to.to_owned(),
                     on: vec![on],
@@ -1454,7 +1381,7 @@ pub(crate) fn table_of(
         if f.unique && !f.primary_key {
             // The name engine v1 gives an inline UNIQUE, on every backend.
             indexes.push(IndexDef {
-                name: crate::migrate::ddl::unique_constraint_name(&t.name, &f.column),
+                name: ddl::unique_constraint_name(&t.name, &f.column),
                 columns: vec![f.column.clone()],
                 unique: true,
                 method: "btree".into(),
@@ -1477,7 +1404,7 @@ pub(crate) fn table_of(
         }
         if let Some(rel) = &f.fk {
             fks.push(FkDef {
-                name: crate::migrate::ddl::fk_constraint_name(&t.name, &f.column),
+                name: ddl::fk_constraint_name(&t.name, &f.column),
                 columns: vec![f.column.clone()],
                 to: rel.to.clone(),
                 on: vec![rel.on.clone()],
@@ -1489,7 +1416,7 @@ pub(crate) fn table_of(
     for cf in &t.composite_fks {
         // Named as engine v1 names it.
         fks.push(FkDef {
-            name: crate::migrate::ddl::fk_constraint_name(&t.name, &cf.name),
+            name: ddl::fk_constraint_name(&t.name, &cf.name),
             columns: cf.from.clone(),
             to: cf.to.clone(),
             on: cf.on.clone(),
@@ -1550,7 +1477,7 @@ fn column_of(
     let mut portable_default = f
         .default
         .as_deref()
-        .and_then(|e| super::state::PortableDefault::of(e, &f.ty));
+        .and_then(|e| PortableDefault::of(e, &f.ty));
     let default = match f.default.as_deref() {
         None => None,
         Some(_) if portable_default.is_some() => None,
@@ -1600,9 +1527,9 @@ fn column_of(
 type Spelling = (Backend, String);
 
 /// `'{}'::jsonb` or `'[]'::jsonb` on a JSON column, as the typed default.
-fn jsonb_literal(expr: &str, ty: &str) -> Option<super::state::PortableDefault> {
+fn jsonb_literal(expr: &str, ty: &str) -> Option<PortableDefault> {
     let bare = expr.trim().strip_suffix("::jsonb")?;
-    super::state::PortableDefault::of(bare, ty)
+    PortableDefault::of(bare, ty)
 }
 
 /// The model default as SQL text for every backend, folded into one string
@@ -1617,8 +1544,7 @@ fn one_default(
     let all: Vec<Spelling> = backends
         .iter()
         .map(|&b| {
-            let text =
-                crate::migrate::diff::render_column_default(expr, ty, max_length, dialect(b));
+            let text = diff::render_column_default(expr, ty, max_length, dialect(b));
             (b, text)
         })
         .collect();
@@ -1736,16 +1662,7 @@ fn diff(
         let mut fks = t.fks.clone();
         fks.sort_by_key(|f| std::cmp::Reverse(f.columns.len()));
         for fk in fks {
-            // Covered when the FK columns lead an index or the primary key.
-            let leads = |cols: &[&str]| {
-                cols.len() >= fk.columns.len() && cols.iter().zip(&fk.columns).all(|(a, b)| a == b)
-            };
-            let pk: Vec<&str> = t.primary_key().collect();
-            if leads(&pk)
-                || t.indexes
-                    .iter()
-                    .any(|i| leads(&i.columns.iter().map(String::as_str).collect::<Vec<_>>()))
-            {
+            if replay::covered(t, &fk.columns, None) {
                 continue;
             }
             let unchanged = before.and_then(|b| {
@@ -1756,14 +1673,12 @@ fn diff(
             let ix = match (unchanged, before) {
                 // An FK the chain has keeps what covers it there, if anything
                 // does (an adopted PG FK may have no index).
-                (Some(_), Some(b)) => match b
-                    .indexes
-                    .iter()
-                    .find(|i| leads(&i.columns.iter().map(String::as_str).collect::<Vec<_>>()))
-                {
-                    Some(ix) => ix.clone(),
-                    None => continue,
-                },
+                (Some(_), Some(b)) => {
+                    match b.indexes.iter().find(|i| replay::covers(i, &fk.columns)) {
+                        Some(ix) => ix.clone(),
+                        None => continue,
+                    }
+                }
                 _ => IndexDef {
                     name: pg_object_name(&t.name, Some(&fk.columns.join("_")), "idx", |_| false),
                     columns: fk.columns.clone(),
@@ -2048,6 +1963,16 @@ fn diff(
                     let key = format!("{name}.{}", c.column);
                     let mut payload = json!({"table": name, "column": field_json(c, None)});
                     let fill = fills.get(&key);
+                    if fill.is_some() && c.generated_as.is_some() {
+                        return Err(err(
+                            Code::Fill,
+                            at,
+                            format!(
+                                "`--fill {key}`: the database computes a generated column; leave \
+                                 the flag out"
+                            ),
+                        ));
+                    }
                     // `fill` is only for a required column; any other takes the
                     // fill as a temporary default, its own restored in this file.
                     if let Some(fill) = fill.filter(|_| !c.required() || split_fills) {
@@ -2086,7 +2011,7 @@ fn diff(
                         }
                     } else if let Some(fill) = fill {
                         payload["fill"] = json!(fill);
-                    } else if c.required() && c.generated_as.is_none() {
+                    } else if c.required() {
                         return Err(err(
                             Code::Fill,
                             at,
@@ -2297,7 +2222,6 @@ fn slug_of(plan: &Plan, first: bool) -> String {
 /// The project models `make` reads (`Some(app)`: that app's), by app label,
 /// picked as `SchemaSnapshot::from_registry{,_for_app}` picks them.
 pub(crate) fn models_seen(app: Option<&str>) -> BTreeMap<Option<&'static str>, Vec<&'static str>> {
-    use crate::core::ModelEntry;
     let entries = inventory::iter::<ModelEntry>
         .into_iter()
         .filter(|e| app.is_none_or(|a| e.resolved_app_label() == Some(a)))

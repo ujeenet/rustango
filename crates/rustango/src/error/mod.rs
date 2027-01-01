@@ -32,7 +32,40 @@
 //! - **For a third-party error:** `RustangoError::other(msg)` or
 //!   `RustangoError::other_from(e)`.
 
-use std::fmt;
+#[cfg(feature = "api_keys")]
+use crate::auth::api_keys::ApiKeyError;
+#[cfg(feature = "auth_flows")]
+use crate::auth::flows::AuthFlowError;
+#[cfg(feature = "passwords")]
+use crate::auth::passwords::PasswordError;
+#[cfg(feature = "cache")]
+use crate::cache::CacheError;
+#[cfg(feature = "secrets")]
+use crate::crypto::secrets::SecretsError;
+#[cfg(feature = "signed_url")]
+use crate::crypto::signed_url::SignedUrlError;
+#[cfg(feature = "email")]
+use crate::email::MailError;
+use crate::env::EnvError;
+#[cfg(feature = "forms")]
+use crate::forms::FormErrors;
+use crate::i18n::I18nError;
+#[cfg(feature = "jobs")]
+use crate::jobs::JobError;
+#[cfg(feature = "admin")]
+use crate::middleware::ip_filter::IpFilterError;
+use crate::migrate::MigrateError;
+use crate::orm::fixtures::FixtureError;
+use crate::sql::{ExecError, RetryError};
+#[cfg(feature = "storage")]
+use crate::storage::StorageError;
+#[cfg(feature = "tenancy")]
+use crate::tenancy::auth_backends::AuthError;
+#[cfg(feature = "tenancy")]
+use crate::tenancy::jwt_lifecycle::JwtIssueError;
+#[cfg(feature = "_axum")]
+use axum::http::StatusCode;
+use std::{error, fmt, io};
 
 /// Response-body helpers that withhold a 5xx cause; no framework deps.
 pub(crate) mod body;
@@ -42,10 +75,8 @@ use body::server_error_body;
 /// `e` and each error in its `source()` chain, joined by `: `, as
 /// anyhow's `{:#}` prints it. A wrapper names its cause only through `source()`.
 #[cfg_attr(not(all(feature = "manage", feature = "config")), allow(dead_code))]
-pub(crate) fn display_chain<'a>(
-    e: &'a (dyn std::error::Error + 'static),
-) -> impl fmt::Display + 'a {
-    struct Chain<'a>(&'a (dyn std::error::Error + 'static));
+pub(crate) fn display_chain<'a>(e: &'a (dyn error::Error + 'static)) -> impl fmt::Display + 'a {
+    struct Chain<'a>(&'a (dyn error::Error + 'static));
     impl fmt::Display for Chain<'_> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(f, "{}", self.0)?;
@@ -66,6 +97,7 @@ pub(crate) fn display_chain<'a>(
 /// nothing.
 #[cfg(test)]
 pub(crate) mod test_env {
+    use std::env;
     use std::ffi::OsString;
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -96,7 +128,7 @@ pub(crate) mod test_env {
     impl EnvGuard {
         fn remember(&mut self, key: &str) {
             if !self.saved.iter().any(|(k, _)| k == key) {
-                self.saved.push((key.to_owned(), std::env::var_os(key)));
+                self.saved.push((key.to_owned(), env::var_os(key)));
             }
         }
 
@@ -105,13 +137,13 @@ pub(crate) mod test_env {
         /// edition-2024 form needs: this is the one place to change.
         pub(crate) fn set(&mut self, key: &str, val: impl AsRef<std::ffi::OsStr>) {
             self.remember(key);
-            std::env::set_var(key, val);
+            env::set_var(key, val);
         }
 
         /// Unset `key` until the guard drops.
         pub(crate) fn remove(&mut self, key: &str) {
             self.remember(key);
-            std::env::remove_var(key);
+            env::remove_var(key);
         }
     }
 
@@ -119,8 +151,8 @@ pub(crate) mod test_env {
         fn drop(&mut self) {
             for (k, v) in self.saved.drain(..).rev() {
                 match v {
-                    Some(v) => std::env::set_var(&k, v),
-                    None => std::env::remove_var(&k),
+                    Some(v) => env::set_var(&k, v),
+                    None => env::remove_var(&k),
                 }
             }
         }
@@ -134,15 +166,15 @@ pub(crate) mod test_env {
         impl Drop for Restore {
             fn drop(&mut self) {
                 match self.1.take() {
-                    Some(v) => std::env::set_var(&self.0, v),
-                    None => std::env::remove_var(&self.0),
+                    Some(v) => env::set_var(&self.0, v),
+                    None => env::remove_var(&self.0),
                 }
             }
         }
-        let _r = Restore(key.to_owned(), std::env::var_os(key));
+        let _r = Restore(key.to_owned(), env::var_os(key));
         match val {
-            Some(v) => std::env::set_var(key, v),
-            None => std::env::remove_var(key),
+            Some(v) => env::set_var(key, v),
+            None => env::remove_var(key),
         }
         f();
     }
@@ -151,9 +183,9 @@ pub(crate) mod test_env {
 /// A logged `500` that withholds the cause, for handlers that return
 /// `(StatusCode, String)`: `.map_err(rustango::server_error)?`.
 #[cfg(feature = "_axum")]
-pub fn server_error(e: impl fmt::Display) -> (axum::http::StatusCode, String) {
+pub fn server_error(e: impl fmt::Display) -> (StatusCode, String) {
     let body = server_error_body("handler", &e);
-    (axum::http::StatusCode::INTERNAL_SERVER_ERROR, body)
+    (StatusCode::INTERNAL_SERVER_ERROR, body)
 }
 
 // ------------------------------------------------------------------ enum
@@ -164,92 +196,92 @@ pub fn server_error(e: impl fmt::Display) -> (axum::http::StatusCode, String) {
 #[non_exhaustive]
 pub enum RustangoError {
     /// SQL execution or driver error.
-    Sql(crate::sql::ExecError),
+    Sql(ExecError),
 
     /// Migration runner, file or diff error.
-    Migrate(crate::migrate::MigrateError),
+    Migrate(MigrateError),
 
     /// Form parsing or validation error.
     #[cfg(feature = "forms")]
-    Forms(crate::forms::FormErrors),
+    Forms(FormErrors),
 
     /// Cache backend error.
     #[cfg(feature = "cache")]
-    Cache(crate::cache::CacheError),
+    Cache(CacheError),
 
     /// Email send failure.
     #[cfg(feature = "email")]
-    Mail(crate::email::MailError),
+    Mail(MailError),
 
     /// File storage error.
     #[cfg(feature = "storage")]
-    Storage(crate::storage::StorageError),
+    Storage(StorageError),
 
     /// Auth backend or login failure.
     #[cfg(feature = "tenancy")]
-    Auth(crate::tenancy::auth_backends::AuthError),
+    Auth(AuthError),
 
     /// JWT issuance failed, such as a reserved claim.
     #[cfg(feature = "tenancy")]
-    JwtIssue(crate::tenancy::jwt_lifecycle::JwtIssueError),
+    JwtIssue(JwtIssueError),
 
     /// Generic password helper error.
     #[cfg(feature = "passwords")]
-    Password(crate::auth::passwords::PasswordError),
+    Password(PasswordError),
 
     /// API key could not be made or verified.
     #[cfg(feature = "api_keys")]
-    ApiKey(crate::auth::api_keys::ApiKeyError),
+    ApiKey(ApiKeyError),
 
     /// Signed URL could not be parsed or verified.
     #[cfg(feature = "signed_url")]
-    SignedUrl(crate::crypto::signed_url::SignedUrlError),
+    SignedUrl(SignedUrlError),
 
     /// Auth flow error: password reset, email verify, magic link.
     #[cfg(feature = "auth_flows")]
-    AuthFlow(crate::auth::flows::AuthFlowError),
+    AuthFlow(AuthFlowError),
 
     /// IP filter could not be parsed, such as a bad CIDR.
     #[cfg(feature = "admin")]
-    IpFilter(crate::middleware::ip_filter::IpFilterError),
+    IpFilter(IpFilterError),
 
     /// Job queue error.
     #[cfg(feature = "jobs")]
-    Job(crate::jobs::JobError),
+    Job(JobError),
 
     /// Fixture loader error.
-    Fixture(crate::orm::fixtures::FixtureError),
+    Fixture(FixtureError),
 
     /// Translation loader error.
-    I18n(crate::i18n::I18nError),
+    I18n(I18nError),
 
     /// Env variable missing or unparseable.
-    Env(crate::env::EnvError),
+    Env(EnvError),
 
     /// Secrets backend error.
     #[cfg(feature = "secrets")]
-    Secrets(crate::crypto::secrets::SecretsError),
+    Secrets(SecretsError),
 
     /// File, network or other I/O.
-    Io(std::io::Error),
+    Io(io::Error),
 
     /// JSON encode or decode.
     Serde(serde_json::Error),
 
     /// Anything else: a third-party error or an ad-hoc bail-out.
-    Other(Box<dyn std::error::Error + Send + Sync + 'static>),
+    Other(Box<dyn error::Error + Send + Sync + 'static>),
 }
 
 impl RustangoError {
     /// Wrap any `std::error::Error + Send + Sync + 'static`.
-    pub fn other_from<E: std::error::Error + Send + Sync + 'static>(e: E) -> Self {
+    pub fn other_from<E: error::Error + Send + Sync + 'static>(e: E) -> Self {
         Self::Other(Box::new(e))
     }
 
     /// Build one from a message, for an ad-hoc bail-out.
     pub fn other(msg: impl Into<String>) -> Self {
-        let s: Box<dyn std::error::Error + Send + Sync + 'static> =
-            Box::<dyn std::error::Error + Send + Sync + 'static>::from(msg.into());
+        let s: Box<dyn error::Error + Send + Sync + 'static> =
+            Box::<dyn error::Error + Send + Sync + 'static>::from(msg.into());
         Self::Other(s)
     }
 }
@@ -298,8 +330,8 @@ impl fmt::Display for RustangoError {
     }
 }
 
-impl std::error::Error for RustangoError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl error::Error for RustangoError {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
             Self::Sql(e) => e.source(),
             Self::Migrate(e) => e.source(),
@@ -344,8 +376,8 @@ pub type RustangoResult<T> = Result<T, RustangoError>;
 
 // ------------------------------------------------------------------ From impls
 
-impl From<crate::sql::ExecError> for RustangoError {
-    fn from(e: crate::sql::ExecError) -> Self {
+impl From<ExecError> for RustangoError {
+    fn from(e: ExecError) -> Self {
         Self::Sql(e)
     }
 }
@@ -353,147 +385,146 @@ impl From<crate::sql::ExecError> for RustangoError {
 /// [`Self::Other`] and the kinds that hold no [`ExecError`] are never retried.
 ///
 /// [`ExecError`]: crate::sql::ExecError
-impl crate::sql::RetryError for RustangoError {
-    fn exec_error(&self) -> Option<&crate::sql::ExecError> {
+impl RetryError for RustangoError {
+    fn exec_error(&self) -> Option<&ExecError> {
         match self {
             Self::Sql(e) => Some(e),
-            Self::Migrate(e) => crate::sql::RetryError::exec_error(e),
+            Self::Migrate(e) => RetryError::exec_error(e),
             #[cfg(feature = "tenancy")]
-            Self::Auth(e) => crate::sql::RetryError::exec_error(e),
+            Self::Auth(e) => RetryError::exec_error(e),
             #[cfg(feature = "jobs")]
-            Self::Job(crate::jobs::JobError::Store(e)) => Some(e),
+            Self::Job(JobError::Store(e)) => Some(e),
             _ => None,
         }
     }
 
     fn is_transient(&self) -> bool {
         match self {
-            Self::Migrate(e) => crate::sql::RetryError::is_transient(e),
+            Self::Migrate(e) => RetryError::is_transient(e),
             #[cfg(feature = "tenancy")]
-            Self::Auth(e) => crate::sql::RetryError::is_transient(e),
-            _ => crate::sql::RetryError::exec_error(self)
-                .is_some_and(crate::sql::ExecError::is_transient),
+            Self::Auth(e) => RetryError::is_transient(e),
+            _ => RetryError::exec_error(self).is_some_and(ExecError::is_transient),
         }
     }
 }
 
-impl From<crate::migrate::MigrateError> for RustangoError {
-    fn from(e: crate::migrate::MigrateError) -> Self {
+impl From<MigrateError> for RustangoError {
+    fn from(e: MigrateError) -> Self {
         Self::Migrate(e)
     }
 }
 
 #[cfg(feature = "forms")]
-impl From<crate::forms::FormErrors> for RustangoError {
-    fn from(e: crate::forms::FormErrors) -> Self {
+impl From<FormErrors> for RustangoError {
+    fn from(e: FormErrors) -> Self {
         Self::Forms(e)
     }
 }
 
 #[cfg(feature = "cache")]
-impl From<crate::cache::CacheError> for RustangoError {
-    fn from(e: crate::cache::CacheError) -> Self {
+impl From<CacheError> for RustangoError {
+    fn from(e: CacheError) -> Self {
         Self::Cache(e)
     }
 }
 
 #[cfg(feature = "email")]
-impl From<crate::email::MailError> for RustangoError {
-    fn from(e: crate::email::MailError) -> Self {
+impl From<MailError> for RustangoError {
+    fn from(e: MailError) -> Self {
         Self::Mail(e)
     }
 }
 
 #[cfg(feature = "storage")]
-impl From<crate::storage::StorageError> for RustangoError {
-    fn from(e: crate::storage::StorageError) -> Self {
+impl From<StorageError> for RustangoError {
+    fn from(e: StorageError) -> Self {
         Self::Storage(e)
     }
 }
 
 #[cfg(feature = "tenancy")]
-impl From<crate::tenancy::auth_backends::AuthError> for RustangoError {
-    fn from(e: crate::tenancy::auth_backends::AuthError) -> Self {
+impl From<AuthError> for RustangoError {
+    fn from(e: AuthError) -> Self {
         Self::Auth(e)
     }
 }
 
 #[cfg(feature = "tenancy")]
-impl From<crate::tenancy::jwt_lifecycle::JwtIssueError> for RustangoError {
-    fn from(e: crate::tenancy::jwt_lifecycle::JwtIssueError) -> Self {
+impl From<JwtIssueError> for RustangoError {
+    fn from(e: JwtIssueError) -> Self {
         Self::JwtIssue(e)
     }
 }
 
 #[cfg(feature = "passwords")]
-impl From<crate::auth::passwords::PasswordError> for RustangoError {
-    fn from(e: crate::auth::passwords::PasswordError) -> Self {
+impl From<PasswordError> for RustangoError {
+    fn from(e: PasswordError) -> Self {
         Self::Password(e)
     }
 }
 
 #[cfg(feature = "api_keys")]
-impl From<crate::auth::api_keys::ApiKeyError> for RustangoError {
-    fn from(e: crate::auth::api_keys::ApiKeyError) -> Self {
+impl From<ApiKeyError> for RustangoError {
+    fn from(e: ApiKeyError) -> Self {
         Self::ApiKey(e)
     }
 }
 
 #[cfg(feature = "signed_url")]
-impl From<crate::crypto::signed_url::SignedUrlError> for RustangoError {
-    fn from(e: crate::crypto::signed_url::SignedUrlError) -> Self {
+impl From<SignedUrlError> for RustangoError {
+    fn from(e: SignedUrlError) -> Self {
         Self::SignedUrl(e)
     }
 }
 
 #[cfg(feature = "auth_flows")]
-impl From<crate::auth::flows::AuthFlowError> for RustangoError {
-    fn from(e: crate::auth::flows::AuthFlowError) -> Self {
+impl From<AuthFlowError> for RustangoError {
+    fn from(e: AuthFlowError) -> Self {
         Self::AuthFlow(e)
     }
 }
 
 #[cfg(feature = "admin")]
-impl From<crate::middleware::ip_filter::IpFilterError> for RustangoError {
-    fn from(e: crate::middleware::ip_filter::IpFilterError) -> Self {
+impl From<IpFilterError> for RustangoError {
+    fn from(e: IpFilterError) -> Self {
         Self::IpFilter(e)
     }
 }
 
 #[cfg(feature = "jobs")]
-impl From<crate::jobs::JobError> for RustangoError {
-    fn from(e: crate::jobs::JobError) -> Self {
+impl From<JobError> for RustangoError {
+    fn from(e: JobError) -> Self {
         Self::Job(e)
     }
 }
 
-impl From<crate::orm::fixtures::FixtureError> for RustangoError {
-    fn from(e: crate::orm::fixtures::FixtureError) -> Self {
+impl From<FixtureError> for RustangoError {
+    fn from(e: FixtureError) -> Self {
         Self::Fixture(e)
     }
 }
 
-impl From<crate::i18n::I18nError> for RustangoError {
-    fn from(e: crate::i18n::I18nError) -> Self {
+impl From<I18nError> for RustangoError {
+    fn from(e: I18nError) -> Self {
         Self::I18n(e)
     }
 }
 
-impl From<crate::env::EnvError> for RustangoError {
-    fn from(e: crate::env::EnvError) -> Self {
+impl From<EnvError> for RustangoError {
+    fn from(e: EnvError) -> Self {
         Self::Env(e)
     }
 }
 
 #[cfg(feature = "secrets")]
-impl From<crate::crypto::secrets::SecretsError> for RustangoError {
-    fn from(e: crate::crypto::secrets::SecretsError) -> Self {
+impl From<SecretsError> for RustangoError {
+    fn from(e: SecretsError) -> Self {
         Self::Secrets(e)
     }
 }
 
-impl From<std::io::Error> for RustangoError {
-    fn from(e: std::io::Error) -> Self {
+impl From<io::Error> for RustangoError {
+    fn from(e: io::Error) -> Self {
         Self::Io(e)
     }
 }
@@ -510,6 +541,9 @@ impl From<serde_json::Error> for RustangoError {
 mod into_response {
     use super::RustangoError;
     use crate::http::api_errors::ApiError;
+    use crate::sql::ExecError;
+    #[cfg(feature = "tenancy")]
+    use crate::tenancy::auth_backends::AuthError;
     use axum::http::StatusCode;
     use axum::response::{IntoResponse, Response};
 
@@ -517,8 +551,7 @@ mod into_response {
         fn into_response(self) -> Response {
             // Lockout and busy keep their own `429` / `503` + `Retry-After`.
             #[cfg(feature = "tenancy")]
-            if let RustangoError::Auth(crate::tenancy::auth_backends::AuthError::Refused(r)) = self
-            {
+            if let RustangoError::Auth(AuthError::Refused(r)) = self {
                 return r.into_response();
             }
             map_to_api_error(self).into_response()
@@ -526,7 +559,7 @@ mod into_response {
     }
 
     /// A failed database call: 503 when it can work later, else 409 or 500.
-    fn database_fault(e: &crate::sql::ExecError) -> ApiError {
+    fn database_fault(e: &ExecError) -> ApiError {
         ApiError::database("RustangoError", e, StatusCode::INTERNAL_SERVER_ERROR)
     }
 
@@ -542,17 +575,11 @@ mod into_response {
 
             // Server faults first, so a client arm below never shows their text.
             #[cfg(feature = "tenancy")]
-            RustangoError::Auth(crate::tenancy::auth_backends::AuthError::Database(e)) => {
-                database_fault(&crate::sql::ExecError::Driver(e))
-            }
+            RustangoError::Auth(AuthError::Database(e)) => database_fault(&ExecError::Driver(e)),
             #[cfg(feature = "tenancy")]
-            RustangoError::Auth(crate::tenancy::auth_backends::AuthError::Exec(e)) => {
-                database_fault(&e)
-            }
+            RustangoError::Auth(AuthError::Exec(e)) => database_fault(&e),
             #[cfg(feature = "tenancy")]
-            RustangoError::Auth(crate::tenancy::auth_backends::AuthError::Revocations(e)) => {
-                ApiError::outage("RustangoError", e)
-            }
+            RustangoError::Auth(AuthError::Revocations(e)) => ApiError::outage("RustangoError", e),
             #[cfg(feature = "jobs")]
             RustangoError::Job(crate::jobs::JobError::Store(e)) => database_fault(&e),
             #[cfg(feature = "auth_flows")]
@@ -592,6 +619,17 @@ mod into_response {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[cfg(feature = "api_keys")]
+        use crate::auth::api_keys::ApiKeyError;
+        #[cfg(feature = "auth_flows")]
+        use crate::auth::flows::AuthFlowError;
+        #[cfg(feature = "passwords")]
+        use crate::auth::passwords::PasswordError;
+        use crate::error::test_env;
+        #[cfg(feature = "tenancy")]
+        use crate::tenancy::auth_backends::AuthError;
+        use axum::body;
+        use axum::http::header;
 
         /// A refused login keeps its own status and `Retry-After`, not a 401.
         #[cfg(feature = "tenancy")]
@@ -608,11 +646,10 @@ mod into_response {
                 ),
                 (LoginRefused::Busy, StatusCode::SERVICE_UNAVAILABLE, "1"),
             ] {
-                let err: RustangoError =
-                    crate::tenancy::auth_backends::AuthError::Refused(refused).into();
+                let err: RustangoError = AuthError::Refused(refused).into();
                 let resp = err.into_response();
                 assert_eq!(resp.status(), status, "{refused:?}");
-                let got = resp.headers().get(axum::http::header::RETRY_AFTER);
+                let got = resp.headers().get(header::RETRY_AFTER);
                 assert_eq!(
                     got.and_then(|v| v.to_str().ok()),
                     Some(retry),
@@ -630,7 +667,7 @@ mod into_response {
             errs.add_non_field("too late");
             let r = RustangoError::from(errs).into_response();
             assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
-            let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+            let b = body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
             let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
             assert_eq!(
                 v["details"],
@@ -641,10 +678,10 @@ mod into_response {
         /// No free connection: a 503 with `Retry-After`.
         #[test]
         fn a_full_pool_is_a_503() {
-            let e = crate::sql::ExecError::Driver(sqlx::Error::PoolTimedOut);
+            let e = ExecError::Driver(sqlx::Error::PoolTimedOut);
             let r = RustangoError::from(e).into_response();
             assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
-            assert_eq!(r.headers()[axum::http::header::RETRY_AFTER], "1");
+            assert_eq!(r.headers()[header::RETRY_AFTER], "1");
         }
 
         /// A database that is away: a 503 with `Retry-After`, also from the
@@ -652,27 +689,27 @@ mod into_response {
         #[tokio::test]
         async fn a_database_that_is_away_is_a_503() {
             let away = || {
-                crate::sql::ExecError::Driver(sqlx::Error::Io(std::io::Error::other(
+                ExecError::Driver(sqlx::Error::Io(std::io::Error::other(
                     "pg-prod-01:5432 refused",
                 )))
             };
             #[allow(unused_mut)]
             let mut cases: Vec<RustangoError> = vec![
                 away().into(),
-                crate::sql::ExecError::Driver(sqlx::Error::PoolClosed).into(),
+                ExecError::Driver(sqlx::Error::PoolClosed).into(),
             ];
             #[cfg(feature = "jobs")]
             cases.push(crate::jobs::JobError::Store(away()).into());
             #[cfg(feature = "tenancy")]
-            cases.push(crate::tenancy::auth_backends::AuthError::Exec(away()).into());
+            cases.push(AuthError::Exec(away()).into());
             #[cfg(feature = "auth_flows")]
-            cases.push(crate::auth::flows::AuthFlowError::from(away()).into());
+            cases.push(AuthFlowError::from(away()).into());
             for err in cases {
                 assert!(!crate::sql::RetryError::is_transient(&err), "{err}");
                 let r = err.into_response();
                 assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
-                assert_eq!(r.headers()[axum::http::header::RETRY_AFTER], "1");
-                let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+                assert_eq!(r.headers()[header::RETRY_AFTER], "1");
+                let b = body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
                 assert!(!String::from_utf8_lossy(&b).contains("pg-prod-01"));
             }
         }
@@ -688,17 +725,11 @@ mod into_response {
             #[cfg(feature = "tenancy")]
             cases.extend([
                 (
-                    crate::tenancy::auth_backends::AuthError::Database(sqlx::Error::Protocol(
-                        LEAK.into(),
-                    ))
-                    .into(),
+                    AuthError::Database(sqlx::Error::Protocol(LEAK.into())).into(),
                     StatusCode::INTERNAL_SERVER_ERROR,
                 ),
                 (
-                    crate::tenancy::auth_backends::AuthError::Exec(crate::sql::ExecError::Driver(
-                        sqlx::Error::Protocol(LEAK.into()),
-                    ))
-                    .into(),
+                    AuthError::Exec(ExecError::Driver(sqlx::Error::Protocol(LEAK.into()))).into(),
                     StatusCode::INTERNAL_SERVER_ERROR,
                 ),
                 (
@@ -708,33 +739,27 @@ mod into_response {
             ]);
             #[cfg(feature = "auth_flows")]
             cases.push((
-                crate::auth::flows::AuthFlowError::Database(LEAK.to_owned().into()).into(),
+                AuthFlowError::Database(LEAK.to_owned().into()).into(),
                 StatusCode::INTERNAL_SERVER_ERROR,
             ));
             #[cfg(feature = "passwords")]
             cases.extend([
                 (
-                    crate::auth::passwords::PasswordError::Hash(LEAK.into()).into(),
+                    PasswordError::Hash(LEAK.into()).into(),
                     StatusCode::INTERNAL_SERVER_ERROR,
                 ),
-                (
-                    crate::auth::passwords::PasswordError::Busy.into(),
-                    StatusCode::SERVICE_UNAVAILABLE,
-                ),
+                (PasswordError::Busy.into(), StatusCode::SERVICE_UNAVAILABLE),
             ]);
             #[cfg(feature = "api_keys")]
             cases.extend([
                 (
-                    crate::auth::api_keys::ApiKeyError::Hash(LEAK.into()).into(),
+                    ApiKeyError::Hash(LEAK.into()).into(),
                     StatusCode::INTERNAL_SERVER_ERROR,
                 ),
-                (
-                    crate::auth::api_keys::ApiKeyError::Busy.into(),
-                    StatusCode::SERVICE_UNAVAILABLE,
-                ),
+                (ApiKeyError::Busy.into(), StatusCode::SERVICE_UNAVAILABLE),
             ]);
-            let _g = crate::error::test_env::lock();
-            crate::error::test_env::with(crate::error::body::DISCLOSE_ENV, None, || {
+            let _g = test_env::lock();
+            test_env::with(crate::error::body::DISCLOSE_ENV, None, || {
                 for (err, want) in cases {
                     let what = format!("{err:?}");
                     let api = map_to_api_error(err);
@@ -752,11 +777,13 @@ mod into_response {
 mod tests {
     use super::body::*;
     use super::*;
+    #[cfg(feature = "admin")]
+    use axum::response::IntoResponse;
     use std::error::Error as _;
 
     /// No error repeats its `source()`'s text, so a chain prints each cause once.
-    fn assert_each_cause_once(e: &(dyn std::error::Error + 'static)) {
-        let mut level: &dyn std::error::Error = e;
+    fn assert_each_cause_once(e: &(dyn error::Error + 'static)) {
+        let mut level: &dyn error::Error = e;
         while let Some(src) = level.source() {
             let (outer, inner) = (level.to_string(), src.to_string());
             assert!(
@@ -769,14 +796,14 @@ mod tests {
 
     #[test]
     fn a_chain_prints_each_cause_once() {
-        let io = || std::io::Error::new(std::io::ErrorKind::NotFound, "gone away");
+        let io = || io::Error::new(io::ErrorKind::NotFound, "gone away");
         let json = || serde_json::from_str::<i64>("x").unwrap_err();
-        let exec = || crate::sql::ExecError::Driver(sqlx::Error::RowNotFound);
-        let migrate = crate::migrate::MigrateError::Io(io());
+        let exec = || ExecError::Driver(sqlx::Error::RowNotFound);
+        let migrate = MigrateError::Io(io());
         assert_eq!(display_chain(&migrate).to_string(), "gone away");
         assert_each_cause_once(&migrate);
-        assert_each_cause_once(&crate::migrate::MigrateError::Json(json()));
-        let audit = crate::sql::ExecError::AuditWrite {
+        assert_each_cause_once(&MigrateError::Json(json()));
+        let audit = ExecError::AuditWrite {
             table: "t",
             source: Box::new(exec()),
         };
@@ -787,9 +814,7 @@ mod tests {
         );
         assert_each_cause_once(&RustangoError::other_from(io()));
         assert_each_cause_once(&RustangoError::Sql(audit));
-        assert_each_cause_once(&RustangoError::Migrate(crate::migrate::MigrateError::Io(
-            io(),
-        )));
+        assert_each_cause_once(&RustangoError::Migrate(MigrateError::Io(io())));
         assert_each_cause_once(&RustangoError::Io(io()));
         #[cfg(feature = "config")]
         {
@@ -831,7 +856,7 @@ mod tests {
 
     #[test]
     fn from_io_error_works() {
-        let io = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
+        let io = io::Error::new(io::ErrorKind::NotFound, "missing");
         let e: RustangoError = io.into();
         assert!(matches!(e, RustangoError::Io(_)));
         assert_eq!(e.to_string(), "missing");
@@ -856,12 +881,12 @@ mod tests {
     fn other_from_wraps_external() {
         #[derive(Debug)]
         struct Custom;
-        impl std::fmt::Display for Custom {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        impl fmt::Display for Custom {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 write!(f, "custom")
             }
         }
-        impl std::error::Error for Custom {}
+        impl error::Error for Custom {}
 
         let e = RustangoError::other_from(Custom);
         assert!(matches!(e, RustangoError::Other(_)));
@@ -882,9 +907,9 @@ mod tests {
         let e: RustangoError = serde_err.into();
         assert!(e.source().is_none(), "serde_json::Error has no cause");
         // A labelled variant hands out the wrapped error's cause, not the wrapped error.
-        let inner = crate::sql::ExecError::AuditWrite {
+        let inner = ExecError::AuditWrite {
             table: "t",
-            source: Box::new(crate::sql::ExecError::Driver(sqlx::Error::RowNotFound)),
+            source: Box::new(ExecError::Driver(sqlx::Error::RowNotFound)),
         };
         let wrapped_text = inner.to_string();
         let e = RustangoError::Sql(inner);
@@ -916,8 +941,7 @@ mod tests {
     #[cfg(feature = "admin")]
     #[test]
     fn into_response_maps_io_to_500() {
-        use axum::response::IntoResponse;
-        let io = std::io::Error::new(std::io::ErrorKind::Other, "boom");
+        let io = io::Error::new(io::ErrorKind::Other, "boom");
         let e: RustangoError = io.into();
         let r = e.into_response();
         assert_eq!(r.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
@@ -926,7 +950,6 @@ mod tests {
     #[cfg(all(feature = "admin", feature = "forms"))]
     #[test]
     fn into_response_maps_form_errors_to_422() {
-        use axum::response::IntoResponse;
         let mut errs = crate::forms::FormErrors::default();
         errs.add("title", "required");
         let e: RustangoError = errs.into();
@@ -937,7 +960,6 @@ mod tests {
     #[cfg(all(feature = "admin", feature = "tenancy"))]
     #[test]
     fn into_response_maps_jwt_to_500() {
-        use axum::response::IntoResponse;
         let jwt_err = crate::tenancy::jwt_lifecycle::JwtIssueError::ReservedClaim("sub".into());
         let e: RustangoError = jwt_err.into();
         let r = e.into_response();

@@ -5,8 +5,11 @@
 
 use rustango::core::{BulkInsertQuery, SqlValue};
 use rustango::orm::audit::{self, AuditLog};
+use rustango::orm::prunable;
+use rustango::orm::prunable::PruneOptions;
 use rustango::prelude::*;
-use rustango::sql::{Auto, ExecError, Pool};
+use rustango::sql::{Auto, DialectKind, ExecError, Pool};
+use rustango::testkit::matrix;
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -66,9 +69,9 @@ const TAG: &str = "audit1747_tag";
 const SKU: &str = "audit1795_sku";
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Item>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Tag>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Sku>(pool).await;
+    matrix::fresh_table::<Item>(pool).await;
+    matrix::fresh_table::<Tag>(pool).await;
+    matrix::fresh_table::<Sku>(pool).await;
     audit::ensure_table(pool).await.expect("audit table");
     for table in [ITEM, TAG, SKU] {
         AuditLog::delete_where("entity_table", table, pool)
@@ -112,9 +115,9 @@ async fn audited_bulk_insert_names_every_pk(pool: &Pool) {
         },
     ];
     let res = Item::bulk_insert(&mut rows, pool).await;
-    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+    if pool.dialect().kind() == DialectKind::Mysql {
         assert!(
-            matches!(res, Err(rustango::sql::ExecError::AuditUnsupported { .. })),
+            matches!(res, Err(ExecError::AuditUnsupported { .. })),
             "{res:?}"
         );
         assert_eq!(Item::objects().count(pool).await.unwrap(), 0);
@@ -170,10 +173,8 @@ async fn delete_where_audits_each_deleted_row(pool: &Pool) {
 
 async fn prune_audits_each_deleted_row(pool: &Pool) {
     let pks = seed(pool).await;
-    let opts = rustango::orm::prunable::PruneOptions::default().with_only(vec![ITEM.to_owned()]);
-    let report = rustango::orm::prunable::prune_all(pool, &opts)
-        .await
-        .unwrap();
+    let opts = PruneOptions::default().with_only(vec![ITEM.to_owned()]);
+    let report = prunable::prune_all(pool, &opts).await.unwrap();
     assert_eq!(report[0].rows, 2);
     assert_eq!(ops(pool, ITEM, "delete").await, 2);
     assert_eq!(
@@ -185,11 +186,11 @@ async fn prune_audits_each_deleted_row(pool: &Pool) {
 /// Each batch audits its own rows.
 async fn a_batched_prune_audits_each_deleted_row(pool: &Pool) {
     seed(pool).await;
-    let opts = rustango::orm::prunable::PruneOptions::default()
+    let opts = PruneOptions::default()
         .with_only(vec![ITEM.to_owned()])
         .with_batch(std::num::NonZeroU32::new(1));
     let mut seen = Vec::new();
-    let report = rustango::orm::prunable::prune_each_batch(pool, &opts, |r| {
+    let report = prunable::prune_each_batch(pool, &opts, |r| {
         seen.push(r.rows);
         std::ops::ControlFlow::Continue(())
     })
@@ -309,7 +310,7 @@ async fn unauditable_bulk_writes_are_refused(pool: &Pool) {
             "{r:?}"
         );
     };
-    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+    if pool.dialect().kind() == DialectKind::Mysql {
         refused(Tag::bulk_insert_or_ignore(&tags, pool).await);
         refused(Tag::bulk_upsert(&tags, &["slug"], &["label"], pool).await);
     }
@@ -329,7 +330,7 @@ fn tag(slug: &str, label: &str) -> Tag {
 /// `bulk_upsert` / `bulk_insert_or_ignore` audit each row they
 /// wrote, as `create` or `update`.
 async fn conflict_bulk_inserts_audit_each_written_row(pool: &Pool) {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+    if pool.dialect().kind() == DialectKind::Mysql {
         return;
     }
     tag("a", "one").insert(pool).await.expect("seed");
@@ -359,7 +360,7 @@ async fn conflict_bulk_inserts_audit_each_written_row(pool: &Pool) {
 
 /// A target that never matches (an unset `Auto` PK) inserts each row once.
 async fn bulk_upsert_on_unmatched_target_inserts_once(pool: &Pool) {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+    if pool.dialect().kind() == DialectKind::Mysql {
         return;
     }
     let item = |name: &str| Item {
@@ -538,11 +539,11 @@ async fn bounded_update_writes_only_its_rows(pool: &Pool) {
 /// A failed audit insert rolls the data write back. SQLite only:
 /// dropping the shared audit table would break other live suites.
 async fn failed_audit_insert_rolls_back_the_write(pool: &Pool) {
-    if pool.dialect().kind() != rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() != DialectKind::Sqlite {
         return;
     }
     seed_many(pool, 3).await;
-    rustango::testkit::matrix::drop_table(pool, "rustango_audit_log").await;
+    matrix::drop_table(pool, "rustango_audit_log").await;
     let err = Item::update_where("name", "b", "score", 9_i64, pool)
         .await
         .unwrap_err();
@@ -603,6 +604,7 @@ tri_dialect_test! {
 /// through non-audited tables and self-references, each row once.
 mod cascade {
     use super::*;
+    use rustango::sql;
 
     #[derive(Model, Debug, Clone)]
     #[rustango(table = "audit_casc_shelf", app = "audit1747")]
@@ -851,7 +853,7 @@ mod cascade {
     /// neither the delete nor its audit rows, a commit keeps both.
     async fn cascade_audit_follows_the_atomic_block(pool: &Pool) {
         let p = pool.clone();
-        let rolled: Result<(), ExecError> = rustango::sql::atomic(pool, move |_tx| {
+        let rolled: Result<(), ExecError> = sql::atomic(pool, move |_tx| {
             Box::pin(async move {
                 Shelf::delete_where("id", 1_i64, &p).await?;
                 Err(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound))
@@ -862,7 +864,7 @@ mod cascade {
         assert_eq!(Crate::objects().count(pool).await.unwrap(), 4);
         assert_eq!(deletes(pool, 1).await, 0);
         let p = pool.clone();
-        rustango::sql::atomic(pool, move |_tx| {
+        sql::atomic(pool, move |_tx| {
             Box::pin(async move { Shelf::delete_where("id", 1_i64, &p).await.map(drop) })
         })
         .await
@@ -884,7 +886,7 @@ mod cascade {
             // A raw executor cannot audit the cascade, so it refuses.
             let res = Shelf::objects().filter("id", 2_i64).delete_on(pg).await;
             assert!(
-                matches!(res, Err(rustango::sql::ExecError::AuditUnsupported { .. })),
+                matches!(res, Err(ExecError::AuditUnsupported { .. })),
                 "{res:?}"
             );
             assert_eq!(Shelf::objects().count(pool).await.unwrap(), 2);

@@ -14,34 +14,47 @@
 //! backend) and work on that tenant's pool, so a token minted for
 //! one tenant is refused on another.
 
-use std::sync::Arc;
+use super::types::{codes, JsonRpcError, JsonRpcResponse};
+use crate::auth::signed_cookie::SessionSecret;
+use crate::auth::{bearer, signed_cookie};
+use crate::tenancy;
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+#[cfg(test)]
+use tokio::sync::Mutex;
 
 use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::{OriginalUri, State};
+use axum::http::{header, Extensions, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::auth::login_throttle::{ClientIp, LoginRefused, LoginScope};
 use crate::core::tenant::TenantSlug;
+use crate::core::{AgentId, UserId};
 use crate::http::api_errors::ApiError;
+use crate::sql::{Pool, UnsavedRow};
+use crate::tenancy::agents::LiveAgent;
 use crate::tenancy::extractors::TenantScope;
 use crate::tenancy::jwt_lifecycle::{CustomClaims, JwtIssueError, JwtLifecycle};
-use crate::tenancy::{AgentError, TenancyError};
+use crate::tenancy::{jwt_lifecycle, AgentError, TenancyError};
 
 use super::router::AuthedMcpState;
 use super::transport::handle_message;
 
 /// Claim naming what kind of principal this is; see [`KIND_AGENT`].
-pub const CLAIM_KIND: &str = crate::tenancy::jwt_lifecycle::CLAIM_KIND;
+pub const CLAIM_KIND: &str = jwt_lifecycle::CLAIM_KIND;
 /// The [`CLAIM_KIND`] value an agent token carries.
-pub const KIND_AGENT: &str = crate::tenancy::jwt_lifecycle::KIND_AGENT;
+pub const KIND_AGENT: &str = jwt_lifecycle::KIND_AGENT;
 /// Claim pinning the token to one tenant slug.
-pub const CLAIM_TENANT: &str = crate::tenancy::jwt_lifecycle::CLAIM_TENANT;
+pub const CLAIM_TENANT: &str = jwt_lifecycle::CLAIM_TENANT;
 /// Claim pinning the token to that tenant's org id.
-pub const CLAIM_ORG_ID: &str = crate::tenancy::jwt_lifecycle::CLAIM_ORG_ID;
+pub const CLAIM_ORG_ID: &str = jwt_lifecycle::CLAIM_ORG_ID;
 /// Claim listing the agent's granted skill codenames.
 pub const CLAIM_SKILLS: &str = "skills";
 /// Claim listing the tools those skills add up to.
@@ -55,7 +68,7 @@ pub const CLAIM_KEY_PREFIX: &str = "key_prefix";
 #[derive(Debug, Clone)]
 pub struct McpAgent {
     /// The agent row's id, which is the token's `sub`.
-    pub agent_id: crate::core::AgentId,
+    pub agent_id: AgentId,
     /// The tenant slug this token is pinned to.
     pub tenant: String,
     /// That tenant's org id: a later tenant reusing the slug has another.
@@ -66,7 +79,7 @@ pub struct McpAgent {
     pub tools: Vec<String>,
     /// The user who owns the key, or `None` for a machine agent. A
     /// tool handler scopes its work to this user.
-    pub user_id: Option<crate::core::UserId>,
+    pub user_id: Option<UserId>,
     /// The token id, which is what revocation acts on.
     pub jti: String,
     /// The public prefix of the credential this agent signed in with.
@@ -88,17 +101,17 @@ impl McpAgent {
 /// Never: every claim here is the framework's own.
 pub fn issue_agent_token(
     jwt: &JwtLifecycle,
-    agent_id: crate::core::AgentId,
+    agent_id: AgentId,
     tenant: &TenantSlug,
     skills: &[String],
     tools: &[String],
-    user_id: Option<crate::core::UserId>,
+    user_id: Option<UserId>,
     secret_prefix: &str,
 ) -> Result<String, JwtIssueError> {
     let mut custom = serde_json::Map::new();
     custom.insert(CLAIM_KIND.into(), json!(KIND_AGENT));
     custom.insert(CLAIM_KEY_PREFIX.into(), json!(secret_prefix));
-    crate::tenancy::jwt_lifecycle::write_tenant_claims(&mut custom, tenant);
+    jwt_lifecycle::write_tenant_claims(&mut custom, tenant);
     custom.insert(CLAIM_SKILLS.into(), json!(skills));
     custom.insert(CLAIM_TOOLS.into(), json!(tools));
     if let Some(uid) = user_id {
@@ -162,9 +175,7 @@ fn agent_of(
         tools: claims
             .get_custom::<Vec<String>>(CLAIM_TOOLS)
             .unwrap_or_default(),
-        user_id: claims
-            .get_custom::<i64>(CLAIM_UID)
-            .map(crate::core::UserId::new),
+        user_id: claims.get_custom::<i64>(CLAIM_UID).map(UserId::new),
         jti: claims.jti,
         secret_prefix,
     };
@@ -222,7 +233,7 @@ impl MintError {
 async fn gated<T>(
     tenant: &TenantSlug,
     ip: &ClientIp,
-    check: impl std::future::Future<Output = Result<Option<T>, AgentError>>,
+    check: impl Future<Output = Result<Option<T>, AgentError>>,
 ) -> Result<Result<Option<T>, AgentError>, LoginRefused> {
     let scope = LoginScope::TenantAgent(tenant.clone());
     let attempt = crate::auth::login_throttle::shared()
@@ -243,14 +254,21 @@ async fn gated<T>(
 /// `/oauth/token` go through here.
 pub(crate) async fn mint_agent_jwt(
     jwt: &JwtLifecycle,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     tenant: &TenantSlug,
     name: &str,
     secret: &str,
     ip: &ClientIp,
 ) -> Result<MintedToken, MintError> {
-    let check = crate::tenancy::authenticate_agent(pool, name, secret);
-    let agent = match gated(tenant, ip, check).await.map_err(MintError::Refused)? {
+    // A key whose owner is gone or switched off is refused here too, as on
+    // every later request.
+    let check = async {
+        match tenancy::authenticate_agent(pool, name, secret).await? {
+            Some(agent) => LiveAgent::of(pool, agent).await,
+            None => Ok(None),
+        }
+    };
+    let live = match gated(tenant, ip, check).await.map_err(MintError::Refused)? {
         Ok(Some(a)) => a,
         Ok(None) => return Err(MintError::Unauthorized),
         Err(AgentError::Tenancy(TenancyError::Busy)) => {
@@ -260,25 +278,20 @@ pub(crate) async fn mint_agent_jwt(
             return Err(MintError::of("mcp agent authentication", &e));
         }
     };
-    let agent_id = agent.id.require().map_err(|e| {
+    let agent_id = live.id().map_err(|e| {
         tracing::error!(target: "rustango::mcp::auth", error = %e, "mcp agent row has no id");
         MintError::Internal
     })?;
-    // A user-owned key takes its capabilities from the owner's
-    // permissions. A machine agent has only its own grants.
-    let grants = match agent.user_id {
-        Some(uid) => crate::tenancy::resolve_user_agent_grants(pool, agent_id, uid).await,
-        None => crate::tenancy::resolve_agent_grants(pool, agent_id).await,
-    };
+    let grants = live.grants(pool).await;
     let (skills, tools) = grants.map_err(|e| MintError::of("mcp grant resolution", &e))?;
     let token = issue_agent_token(
         jwt,
-        crate::core::AgentId::new(agent_id),
+        AgentId::new(agent_id),
         tenant,
         &skills,
         &tools,
-        agent.user_id.map(crate::core::UserId::new),
-        &agent.secret_prefix,
+        live.agent.user_id.map(UserId::new),
+        &live.agent.secret_prefix,
     )
     .map_err(|e| {
         tracing::error!(target: "rustango::mcp::auth", error = %e, "mcp token issuance failed");
@@ -298,7 +311,7 @@ pub(crate) fn agent_token<T: Into<TenantScope>>(
     State(state): State<AuthedMcpState>,
     ip: ClientIp,
     Json(input): Json<AgentTokenInput>,
-) -> impl std::future::Future<Output = Response> + Send {
+) -> impl Future<Output = Response> + Send {
     agent_token_in(t.into(), state, ip, input)
 }
 
@@ -330,7 +343,8 @@ async fn agent_token_in(
         })
         .into_response(),
         Err(MintError::Unauthorized) => {
-            ApiError::unauthorized("invalid agent credentials").into_response()
+            let err = ApiError::unauthorized("invalid agent credentials").into_response();
+            bearer::challenge(err, bearer::Sent::Nothing)
         }
         Err(MintError::Internal) => fault("token issuance failed"),
         Err(MintError::Unavailable) => {
@@ -372,8 +386,8 @@ impl From<AgentError> for BearerRejection {
     }
 }
 
-impl From<crate::sql::UnsavedRow> for BearerRejection {
-    fn from(e: crate::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for BearerRejection {
+    fn from(e: UnsavedRow) -> Self {
         tracing::error!(target: "rustango::mcp::auth", error = %e, "mcp agent row has no id");
         Self::CheckFailed
     }
@@ -383,14 +397,15 @@ impl BearerRejection {
     pub(crate) fn into_response(
         self,
         headers: &HeaderMap,
-        extensions: &axum::http::Extensions,
-        uri: &axum::http::Uri,
+        extensions: &Extensions,
+        uri: &Uri,
     ) -> Response {
         match self {
             Self::Unauthorized => unauthorized(headers, extensions, uri),
             Self::CheckFailed => rpc_fault("auth check failed"),
             Self::Unavailable => {
-                let mut r = rpc_fault("auth check not available, try again");
+                // `try_later` logged it: a busy database is no error of ours.
+                let mut r = rpc_failure("auth check not available, try again");
                 *r.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
                 r.headers_mut().insert(
                     header::RETRY_AFTER,
@@ -423,7 +438,7 @@ impl BearerRejection {
 /// log points at the wrong thing.
 pub(crate) async fn authenticate_bearer(
     jwt: &JwtLifecycle,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     tenant: &TenantSlug,
     token: &str,
     ip: &ClientIp,
@@ -436,7 +451,7 @@ pub(crate) async fn authenticate_bearer(
 /// [`authenticate_bearer`] plus the JWT's `exp` (unix seconds); a raw key has none.
 pub(crate) async fn authenticate_bearer_until(
     jwt: &JwtLifecycle,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     tenant: &TenantSlug,
     token: &str,
     ip: &ClientIp,
@@ -455,19 +470,18 @@ pub(crate) async fn authenticate_bearer_until(
             // active, and that its secret was not rotated. A revoked
             // key is then refused at once instead of working until it
             // expires.
-            let live =
-                match crate::tenancy::agents::LiveAgent::load(pool, agent.agent_id.get()).await {
-                    Ok(Some(live))
-                        if live.agent.user_id == agent.user_id.map(crate::core::UserId::get)
-                            && live.agent.secret_prefix == agent.secret_prefix =>
-                    {
-                        live
-                    }
-                    Ok(_) => return Err(BearerRejection::Unauthorized),
-                    Err(e) => {
-                        return Err(e.into());
-                    }
-                };
+            let live = match LiveAgent::load(pool, agent.agent_id.get()).await {
+                Ok(Some(live))
+                    if live.agent.user_id == agent.user_id.map(UserId::get)
+                        && live.agent.secret_prefix == agent.secret_prefix =>
+                {
+                    live
+                }
+                Ok(_) => return Err(BearerRejection::Unauthorized),
+                Err(e) => {
+                    return Err(e.into());
+                }
+            };
             // Grants come from the rows, not the claims, as on the raw-key path.
             (agent.skills, agent.tools) = live.grants(pool).await?;
             Ok((agent, Some(exp)))
@@ -478,7 +492,7 @@ pub(crate) async fn authenticate_bearer_until(
             };
             // Only a cache miss runs this, so only Argon2 checks count.
             let hash_check = async {
-                let check = crate::tenancy::authenticate_agent_by_prefix(pool, prefix, secret);
+                let check = tenancy::authenticate_agent_by_prefix(pool, prefix, secret);
                 match gated(tenant, ip, check).await {
                     Ok(checked) => checked.map_err(BearerRejection::from),
                     Err(refused) => Err(BearerRejection::Refused(refused)),
@@ -498,20 +512,20 @@ pub(crate) async fn authenticate_bearer_until(
 pub(crate) fn post_authed<T: Into<TenantScope>>(
     t: T,
     State(state): State<AuthedMcpState>,
-    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
-    extensions: axum::http::Extensions,
+    extensions: Extensions,
     body: Bytes,
-) -> impl std::future::Future<Output = Response> + Send {
+) -> impl Future<Output = Response> + Send {
     post_authed_in(t.into(), state, uri, headers, extensions, body)
 }
 
 async fn post_authed_in(
     t: TenantScope,
     state: AuthedMcpState,
-    uri: axum::http::Uri,
+    uri: Uri,
     headers: HeaderMap,
-    extensions: axum::http::Extensions,
+    extensions: Extensions,
     body: Bytes,
 ) -> Response {
     let Some(token) = bearer(&headers) else {
@@ -568,14 +582,14 @@ async fn post_authed_in(
 /// # Errors
 /// [`crate::tenancy::AgentError`] when a lookup or the hash check fails.
 pub async fn verify_raw_agent_credential(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     tenant: &TenantSlug,
     token: &str,
 ) -> Result<Option<McpAgent>, AgentError> {
     let Some((prefix, secret)) = split_raw_credential(token) else {
         return Ok(None);
     };
-    let hash_check = crate::tenancy::authenticate_agent_by_prefix(pool, prefix, secret);
+    let hash_check = tenancy::authenticate_agent_by_prefix(pool, prefix, secret);
     verify_raw_with(pool, tenant, token, prefix, hash_check).await
 }
 
@@ -590,12 +604,12 @@ fn split_raw_credential(token: &str) -> Option<(&str, &str)> {
 
 /// [`verify_raw_agent_credential`] with the Argon2 check passed in; it
 /// is awaited only on a cache miss.
-async fn verify_raw_with<E: From<AgentError> + From<crate::sql::UnsavedRow>>(
-    pool: &crate::sql::Pool,
+async fn verify_raw_with<E: From<AgentError> + From<UnsavedRow>>(
+    pool: &Pool,
     tenant: &TenantSlug,
     token: &str,
     prefix: &str,
-    hash_check: impl std::future::Future<Output = Result<Option<crate::tenancy::Agent>, E>>,
+    hash_check: impl Future<Output = Result<Option<crate::tenancy::Agent>, E>>,
 ) -> Result<Option<McpAgent>, E> {
     let cache_key = raw_key_cache_key(&tenant.namespace(), token);
     let agent_id = match raw_key_cache_get(&cache_key) {
@@ -618,7 +632,7 @@ async fn verify_raw_with<E: From<AgentError> + From<crate::sql::UnsavedRow>>(
     // the row; caching it would keep using the wrong resolver for
     // the rest of the TTL after an owner change.
     // `LiveAgent::load` refuses an inactive key or owner.
-    let Some(live) = crate::tenancy::agents::LiveAgent::load(pool, agent_id).await? else {
+    let Some(live) = LiveAgent::load(pool, agent_id).await? else {
         raw_key_cache_forget(&cache_key);
         return Ok(None);
     };
@@ -647,19 +661,19 @@ async fn verify_raw_with<E: From<AgentError> + From<crate::sql::UnsavedRow>>(
     // Grants resolve on every request, and are never cached.
     let (skills, tools) = live.grants(pool).await?;
     Ok(Some(McpAgent {
-        agent_id: crate::core::AgentId::new(agent_id),
+        agent_id: AgentId::new(agent_id),
         tenant: tenant.slug.clone(),
         org_id: tenant.org_id,
         skills,
         tools,
-        user_id: live.agent.user_id.map(crate::core::UserId::new),
+        user_id: live.agent.user_id.map(UserId::new),
         jti: format!("raw:{agent_id}"),
         secret_prefix: live.agent.secret_prefix,
     }))
 }
 
 /// How long a successful raw-key verification lets us skip Argon2.
-const RAW_KEY_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+const RAW_KEY_CACHE_TTL: Duration = Duration::from_secs(60);
 /// How many verifications the cache may hold before it evicts.
 const RAW_KEY_CACHE_CAP: usize = 256;
 
@@ -673,11 +687,11 @@ const RAW_KEY_CACHE_CAP: usize = 256;
 ///
 /// The time is an `Instant`, not a wall clock, so the TTL does not
 /// move when the system clock does.
-type RawKeyCache = std::collections::HashMap<[u8; 32], (i64, std::time::Instant)>;
+type RawKeyCache = HashMap<[u8; 32], (i64, Instant)>;
 
 fn raw_key_cache() -> &'static std::sync::Mutex<RawKeyCache> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<RawKeyCache>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+    static CACHE: OnceLock<std::sync::Mutex<RawKeyCache>> = OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
 }
 
 /// The cache key: SHA-256 over the tenant and the token together.
@@ -722,13 +736,13 @@ fn raw_key_cache_put(key: [u8; 32], agent_id: i64) {
             }
         }
     }
-    cache.insert(key, (agent_id, std::time::Instant::now()));
+    cache.insert(key, (agent_id, Instant::now()));
 }
 
 /// One lock for every crate test that reads or writes the shared raw-key cache.
 #[cfg(test)]
-pub(crate) fn raw_key_cache_test_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) fn raw_key_cache_test_lock() -> &'static Mutex<()> {
+    static LOCK: Mutex<()> = Mutex::const_new(());
     &LOCK
 }
 
@@ -739,30 +753,16 @@ pub(crate) fn raw_key_cache_test_lock() -> &'static tokio::sync::Mutex<()> {
 // across processes.
 
 pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
-    crate::auth::bearer::token(headers)
+    bearer::token(headers)
 }
 
-/// The request's origin, `scheme://host`, read from the headers. It
-/// honours `X-Forwarded-Proto` from a trusted proxy, and otherwise
-/// assumes `http` on a loopback host and `https` anywhere else.
-pub(crate) fn origin(headers: &HeaderMap, extensions: &axum::http::Extensions) -> String {
-    // Only a plain `host[:port]` goes into the discovery URLs.
-    let host = headers
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .and_then(crate::http::urls::HostAuthority::parse)
-        .map_or_else(|| "localhost".to_owned(), |h| h.to_string());
-    let scheme =
-        crate::middleware::real_ip::trusted_forwarded(headers, extensions, "x-forwarded-proto")
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                if crate::http::urls::is_loopback_host(&host) {
-                    "http".into()
-                } else {
-                    "https".into()
-                }
-            });
-    format!("{scheme}://{host}")
+/// The request's [`external_origin`](crate::middleware::real_ip::external_origin),
+/// `scheme://host`; `http://localhost` without a plain host.
+pub(crate) fn origin(headers: &HeaderMap, extensions: &Extensions, uri: &Uri) -> String {
+    crate::middleware::real_ip::external_origin(headers, extensions, uri).map_or_else(
+        || "http://localhost".to_owned(),
+        |origin| origin.to_string(),
+    )
 }
 
 /// The public base URL the MCP routes are mounted at. It is the
@@ -778,8 +778,8 @@ pub(crate) fn origin(headers: &HeaderMap, extensions: &axum::http::Extensions) -
 /// an empty `strip_suffix`.
 pub(crate) fn mount_base(
     headers: &HeaderMap,
-    extensions: &axum::http::Extensions,
-    original: &axum::http::Uri,
+    extensions: &Extensions,
+    original: &Uri,
     strip_suffix: &str,
 ) -> String {
     let path = original.path();
@@ -787,7 +787,7 @@ pub(crate) fn mount_base(
         .strip_suffix(strip_suffix)
         .unwrap_or(path)
         .trim_end_matches('/');
-    format!("{}{}", origin(headers, extensions), prefix)
+    format!("{}{}", origin(headers, extensions, original), prefix)
 }
 
 /// A `401` whose `WWW-Authenticate` header carries a
@@ -797,18 +797,15 @@ pub(crate) fn mount_base(
 /// clients parse and show.
 pub(crate) fn unauthorized(
     headers: &HeaderMap,
-    extensions: &axum::http::Extensions,
-    original: &axum::http::Uri,
+    extensions: &Extensions,
+    original: &Uri,
 ) -> Response {
     let base = mount_base(headers, extensions, original, "");
     let challenge =
         format!(r#"Bearer resource_metadata="{base}/.well-known/oauth-protected-resource""#);
-    let body = super::types::JsonRpcResponse::failure(
-        serde_json::Value::Null,
-        super::types::JsonRpcError::new(
-            super::types::codes::UNAUTHORIZED,
-            "missing or invalid agent token",
-        ),
+    let body = JsonRpcResponse::failure(
+        Value::Null,
+        JsonRpcError::new(codes::UNAUTHORIZED, "missing or invalid agent token"),
     );
     (
         StatusCode::UNAUTHORIZED,
@@ -821,10 +818,11 @@ pub(crate) fn unauthorized(
 /// A `500` as JSON-RPC, as [`unauthorized`] is: the endpoint speaks nothing else.
 pub(crate) fn rpc_fault(why: &'static str) -> Response {
     tracing::error!(target: "rustango::mcp::auth", "{why}");
-    let body = super::types::JsonRpcResponse::failure(
-        serde_json::Value::Null,
-        super::types::JsonRpcError::new(super::types::codes::INTERNAL_ERROR, why),
-    );
+    rpc_failure(why)
+}
+
+fn rpc_failure(why: &'static str) -> Response {
+    let body = JsonRpcResponse::failure(Value::Null, JsonRpcError::new(codes::INTERNAL_ERROR, why));
     (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
 }
 
@@ -844,24 +842,22 @@ pub(crate) fn default_jwt() -> Arc<JwtLifecycle> {
 pub(crate) fn jwt_secret() -> Vec<u8> {
     agent_secret(
         std::env::var("RUSTANGO_SESSION_SECRET").ok().as_deref(),
-        &crate::auth::signed_cookie::tier_from_env(),
-        std::path::Path::new(crate::auth::signed_cookie::TENANT_SESSION_KEY_PATH),
+        &signed_cookie::tier_from_env(),
+        Path::new(signed_cookie::TENANT_SESSION_KEY_PATH),
     )
 }
 
 /// A secret that is not a valid key (a passphrase) never signs: its text
 /// is guessable. It falls back as an unset one does.
-fn agent_secret(raw: Option<&str>, tier: &str, disk: &std::path::Path) -> Vec<u8> {
+fn agent_secret(raw: Option<&str>, tier: &str, disk: &Path) -> Vec<u8> {
     let unusable = match agent_key(raw) {
         AgentKey::Valid(key) => return key,
         AgentKey::Unusable(e) => Some(e),
         AgentKey::Missing => None,
     };
-    if !crate::auth::signed_cookie::is_prod_tier(tier) {
+    if !signed_cookie::is_prod_tier(tier) {
         // Warns itself when `raw` is set but unusable.
-        return crate::auth::signed_cookie::SessionSecret::from_raw_or_disk(raw, disk)
-            .key()
-            .to_vec();
+        return SessionSecret::from_raw_or_disk(raw, disk).key().to_vec();
     }
     use rand::RngCore;
     match unusable {
@@ -897,7 +893,7 @@ fn agent_key(raw: Option<&str>) -> AgentKey {
     let Some(raw) = raw.filter(|r| r.len() >= 32) else {
         return AgentKey::Missing;
     };
-    match crate::auth::signed_cookie::SessionSecret::from_b64(raw) {
+    match SessionSecret::from_b64(raw) {
         Ok(_) => AgentKey::Valid(raw.as_bytes().to_vec()),
         Err(e) => AgentKey::Unusable(e),
     }
@@ -906,7 +902,44 @@ fn agent_key(raw: Option<&str>) -> AgentKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::middleware::real_ip::TrustedRealIp;
+    #[cfg(all(feature = "sqlite", feature = "testkit"))]
+    use crate::tenancy::create_skill;
+    #[cfg(all(feature = "sqlite", feature = "testkit"))]
+    use crate::testkit;
+    use std::{env, fs, process};
+
+    fn origin(headers: &HeaderMap, extensions: &Extensions) -> String {
+        super::origin(headers, extensions, &Uri::from_static("/mcp"))
+    }
+
     use axum::http::Uri;
+
+    /// `try_later` logged a busy database already; it is no error of ours.
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn a_busy_check_logs_no_second_line() {
+        let buf = crate::testkit::CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .finish();
+        let answer = |r: BearerRejection| {
+            r.into_response(
+                &HeaderMap::new(),
+                &Extensions::new(),
+                &Uri::from_static("/mcp"),
+            )
+        };
+        tracing::subscriber::with_default(subscriber, || {
+            let r = answer(BearerRejection::Unavailable);
+            assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(r.headers()[header::RETRY_AFTER], "1");
+            assert_eq!(buf.contents(), "");
+            answer(BearerRejection::CheckFailed);
+        });
+        assert!(buf.contents().contains("auth check failed"));
+    }
 
     /// The MCP router's lifecycle keeps revocations in the registry.
     #[test]
@@ -918,10 +951,10 @@ mod tests {
     /// tokens survive a restart; prod gets a per-process key and no file.
     #[test]
     fn dev_agent_tokens_sign_with_the_saved_session_key() {
-        let dir = std::env::temp_dir().join(format!("rustango_mcp_key_{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("rustango_mcp_key_{}", process::id()));
         let path = dir.join("var/.rustango_tenant_session.key");
         let first = agent_secret(None, "dev", &path);
-        assert_eq!(std::fs::read(&path).unwrap(), first, "not the saved key");
+        assert_eq!(fs::read(&path).unwrap(), first, "not the saved key");
         assert_eq!(
             agent_secret(None, "dev", &path),
             first,
@@ -930,7 +963,7 @@ mod tests {
         let prod = dir.join("prod.key");
         assert_eq!(agent_secret(None, "prod", &prod).len(), 32);
         assert!(!prod.exists(), "prod wrote a key file");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A passphrase never becomes the signing key, on any tier: off prod it
@@ -938,15 +971,15 @@ mod tests {
     #[test]
     fn a_passphrase_secret_never_signs_agent_tokens() {
         let pass = "correct horse battery staple and two more";
-        let dir = std::env::temp_dir().join(format!("rustango_mcp_pass_{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("rustango_mcp_pass_{}", process::id()));
         let path = dir.join("var/.rustango_tenant_session.key");
         let dev = agent_secret(Some(pass), "dev", &path);
         assert_ne!(dev, pass.as_bytes(), "dev signs with the passphrase");
-        assert_eq!(std::fs::read(&path).unwrap(), dev, "not the saved key");
+        assert_eq!(fs::read(&path).unwrap(), dev, "not the saved key");
         let prod = agent_secret(Some(pass), "prod", &dir.join("prod.key"));
         assert_ne!(prod, pass.as_bytes(), "prod signs with the passphrase");
         assert_eq!(prod.len(), 32);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Building the router (every CLI verb does) reads no key and logs nothing.
@@ -968,28 +1001,24 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn a_jwt_ends_at_rotation_and_reads_live_grants() {
-        use crate::tenancy::{
-            create_agent, create_skill, grant_skill, revoke_skill, rotate_agent_secret,
-        };
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        crate::testkit::migrate_framework(&pool).await.unwrap();
+        use crate::tenancy::create_agent;
+        use crate::tenancy::grant_skill;
+        use crate::tenancy::revoke_skill;
+        use crate::tenancy::rotate_agent_secret;
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        testkit::migrate_framework(&pool).await.unwrap();
         create_skill(&pool, "editor", "Editor", "", "", &["edit".into()])
             .await
             .unwrap();
         let bot = create_agent(&pool, "bot").await.unwrap();
-        grant_skill(
-            &pool,
-            &crate::core::tenant::TenantSlug::new(1, "acme"),
-            "bot",
-            "editor",
-        )
-        .await
-        .unwrap();
+        grant_skill(&pool, &TenantSlug::new(1, "acme"), "bot", "editor")
+            .await
+            .unwrap();
         let jwt = JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec());
         let Ok(minted) = mint_agent_jwt(
             &jwt,
             &pool,
-            &crate::core::tenant::TenantSlug::new(1, "acme"),
+            &TenantSlug::new(1, "acme"),
             "bot",
             &bot.token,
             &ClientIp::default(),
@@ -1002,7 +1031,7 @@ mod tests {
             authenticate_bearer(
                 &jwt,
                 &pool,
-                &crate::core::tenant::TenantSlug::new(1, "acme"),
+                &TenantSlug::new(1, "acme"),
                 &minted.token,
                 &ClientIp::default(),
             )
@@ -1011,14 +1040,9 @@ mod tests {
             .map(|a| a.tools)
         };
         assert_eq!(tools().await, Some(vec!["edit".to_owned()]));
-        revoke_skill(
-            &pool,
-            &crate::core::tenant::TenantSlug::new(1, "acme"),
-            "bot",
-            "editor",
-        )
-        .await
-        .unwrap();
+        revoke_skill(&pool, &TenantSlug::new(1, "acme"), "bot", "editor")
+            .await
+            .unwrap();
         assert_eq!(tools().await, Some(vec![]), "a revoked skill ends at once");
         rotate_agent_secret(&pool, "bot").await.unwrap();
         assert_eq!(tools().await, None, "a rotation ends the JWT");
@@ -1028,12 +1052,13 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn a_user_key_jwt_reads_each_row_once() {
-        use crate::tenancy::{create_skill, create_user_key, map_skill_to_permission};
+        use crate::tenancy::create_user_key;
+        use crate::tenancy::map_skill_to_permission;
         // A file, not `:memory:`: every pooled connection must see one database.
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}", dir.path().join("t.db").display());
-        let pool = crate::sql::Pool::connect(&url).await.unwrap();
-        crate::testkit::migrate_framework(&pool).await.unwrap();
+        let pool = Pool::connect(&url).await.unwrap();
+        testkit::migrate_framework(&pool).await.unwrap();
         crate::sql::raw_execute_pool("INSERT INTO rustango_users (username, password_hash, is_superuser, active, created_at) \
              VALUES ('carol', '', 0, 1, datetime('now'))", Vec::new(), &pool)
         .await
@@ -1061,7 +1086,7 @@ mod tests {
         let minted = match mint_agent_jwt(
             &jwt,
             &pool,
-            &crate::core::tenant::TenantSlug::new(1, "acme"),
+            &TenantSlug::new(1, "acme"),
             &key.agent.name,
             &key.token,
             &ip,
@@ -1077,13 +1102,7 @@ mod tests {
         // Agent, owner, permissions, skill mappings, pinned grants, skills with tools.
         let agent = crate::testkit::assertions::assert_num_queries(
             6,
-            authenticate_bearer(
-                &jwt,
-                &pool,
-                &crate::core::tenant::TenantSlug::new(1, "acme"),
-                &minted.token,
-                &ip,
-            ),
+            authenticate_bearer(&jwt, &pool, &TenantSlug::new(1, "acme"), &minted.token, &ip),
         )
         .await
         .ok()
@@ -1110,14 +1129,14 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     fn client(ip: [u8; 4]) -> ClientIp {
         let mut ext = no_ext();
-        ext.insert(crate::middleware::real_ip::TrustedRealIp(ip.into()));
+        ext.insert(TrustedRealIp(ip.into()));
         ClientIp::from_parts(&ext, &HeaderMap::new())
     }
 
     /// Re-run `f` while the process-wide hashing queue is busy: that checked
     /// nothing and spent no attempt.
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
-    async fn past_busy<T, F: std::future::Future<Output = T>>(
+    async fn past_busy<T, F: Future<Output = T>>(
         mut f: impl FnMut() -> F,
         busy: impl Fn(&T) -> bool,
     ) -> T {
@@ -1126,7 +1145,7 @@ mod tests {
             if !busy(&r) {
                 return r;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("the hashing queue stayed busy");
     }
@@ -1142,13 +1161,13 @@ mod tests {
         // decade window cannot refill or roll over however slow Argon2 is.
         let limits = LoginLimits {
             ip_limit: 3,
-            ip_window: std::time::Duration::from_secs(10 * 365 * 24 * 3600),
+            ip_window: Duration::from_secs(10 * 365 * 24 * 3600),
             ..LoginLimits::default()
         };
         with_test_gate(LoginThrottle::new(limits), async {
-            let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-            crate::testkit::migrate_framework(&pool).await.unwrap();
-            let bot = crate::tenancy::create_agent(&pool, "bot").await.unwrap();
+            let pool = Pool::connect("sqlite::memory:").await.unwrap();
+            testkit::migrate_framework(&pool).await.unwrap();
+            let bot = tenancy::create_agent(&pool, "bot").await.unwrap();
             let jwt = JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec());
             let mint_busy = |r: &Result<MintedToken, MintError>| {
                 matches!(r, Err(MintError::Refused(LoginRefused::Busy)))
@@ -1213,36 +1232,31 @@ mod tests {
 
     #[tokio::test]
     async fn token_round_trips_the_owning_user_id() {
-        use crate::tenancy::jwt_lifecycle::JwtLifecycle;
         let jwt = JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec());
 
         // A user-owned key carries `uid`.
         let token = issue_agent_token(
             &jwt,
-            crate::core::AgentId::new(5),
-            &crate::core::tenant::TenantSlug::new(1, "acme"),
+            AgentId::new(5),
+            &TenantSlug::new(1, "acme"),
             &["coach".into()],
             &["log".into()],
-            Some(crate::core::UserId::new(99)),
+            Some(UserId::new(99)),
             "abcd1234",
         )
         .expect("issue");
-        let agent = verify_agent_token(
-            &jwt,
-            &token,
-            &crate::core::tenant::TenantSlug::new(1, "acme"),
-        )
-        .await
-        .expect("verify");
-        assert_eq!(agent.agent_id, crate::core::AgentId::new(5));
-        assert_eq!(agent.user_id, Some(crate::core::UserId::new(99)));
+        let agent = verify_agent_token(&jwt, &token, &TenantSlug::new(1, "acme"))
+            .await
+            .expect("verify");
+        assert_eq!(agent.agent_id, AgentId::new(5));
+        assert_eq!(agent.user_id, Some(UserId::new(99)));
         assert_eq!(agent.tools, vec!["log"]);
 
         // A machine agent has no `uid`.
         let token = issue_agent_token(
             &jwt,
-            crate::core::AgentId::new(5),
-            &crate::core::tenant::TenantSlug::new(1, "acme"),
+            AgentId::new(5),
+            &TenantSlug::new(1, "acme"),
             &[],
             &[],
             None,
@@ -1250,14 +1264,10 @@ mod tests {
         )
         .expect("issue");
         assert_eq!(
-            verify_agent_token(
-                &jwt,
-                &token,
-                &crate::core::tenant::TenantSlug::new(1, "acme")
-            )
-            .await
-            .expect("verify")
-            .user_id,
+            verify_agent_token(&jwt, &token, &TenantSlug::new(1, "acme"))
+                .await
+                .expect("verify")
+                .user_id,
             None
         );
     }
@@ -1266,19 +1276,10 @@ mod tests {
     /// and a token with no `org_id` is refused anywhere.
     #[tokio::test]
     async fn an_agent_token_is_bound_to_the_org_id() {
-        use crate::tenancy::jwt_lifecycle::JwtLifecycle;
         let jwt = JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec());
         let (old, heir) = (TenantSlug::new(1, "acme"), TenantSlug::new(2, "acme"));
-        let token = issue_agent_token(
-            &jwt,
-            crate::core::AgentId::new(5),
-            &old,
-            &[],
-            &[],
-            None,
-            "abcd1234",
-        )
-        .unwrap();
+        let token =
+            issue_agent_token(&jwt, AgentId::new(5), &old, &[], &[], None, "abcd1234").unwrap();
         assert!(verify_agent_token(&jwt, &token, &old).await.is_some());
         assert!(verify_agent_token(&jwt, &token, &heir).await.is_none());
 
@@ -1296,8 +1297,8 @@ mod tests {
         h
     }
 
-    fn no_ext() -> axum::http::Extensions {
-        axum::http::Extensions::new()
+    fn no_ext() -> Extensions {
+        Extensions::new()
     }
 
     /// `X-Forwarded-Proto` counts only from a trusted proxy.
@@ -1307,9 +1308,7 @@ mod tests {
         h.insert("x-forwarded-proto", "http".parse().unwrap());
         assert_eq!(origin(&h, &no_ext()), "https://app.example");
         let mut ext = no_ext();
-        ext.insert(crate::middleware::real_ip::TrustedRealIp(
-            [10, 0, 0, 1].into(),
-        ));
+        ext.insert(TrustedRealIp([10, 0, 0, 1].into()));
         assert_eq!(origin(&h, &ext), "http://app.example");
     }
 
@@ -1335,9 +1334,7 @@ mod tests {
         let mut h = headers("acme.localhost:8080");
         h.insert("x-forwarded-proto", "https".parse().unwrap());
         let mut ext = no_ext();
-        ext.insert(crate::middleware::real_ip::TrustedRealIp(
-            [10, 0, 0, 1].into(),
-        ));
+        ext.insert(TrustedRealIp([10, 0, 0, 1].into()));
         assert_eq!(origin(&h, &ext), "https://acme.localhost:8080");
     }
 
@@ -1357,7 +1354,6 @@ mod tests {
     /// conversion `authenticate_bearer` uses.
     #[test]
     fn a_busy_raw_key_check_is_503_not_401() {
-        use crate::tenancy::{AgentError, TenancyError};
         let uri: Uri = "/mcp".parse().unwrap();
         let r = BearerRejection::from(AgentError::Tenancy(TenancyError::Busy)).into_response(
             &headers("app.example"),
@@ -1373,15 +1369,12 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_failed_raw_key_check_is_500_not_401() {
-        use crate::tenancy::jwt_lifecycle::JwtLifecycle;
         let jwt = JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec());
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
         let Err(e) = authenticate_bearer(
             &jwt,
             &pool,
-            &crate::core::tenant::TenantSlug::new(1, "acme"),
+            &TenantSlug::new(1, "acme"),
             "abcdef12.0123456789abcdef",
             &ClientIp::default(),
         )

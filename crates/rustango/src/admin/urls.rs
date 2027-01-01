@@ -4,10 +4,43 @@
 //! HTTP path to a handler in [`super::views`]. Mounted via
 //! `Router::new().nest("/admin", admin::router(pool))`.
 
+use super::custom_views::{AdminCustomView, Clash};
+#[cfg(feature = "jobs-postgres")]
+use super::jobs_page;
+use super::login_view::SessionGate;
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+use super::render::CodenameInput;
+#[cfg(feature = "_dynmodels")]
+use super::runtime;
+#[cfg(feature = "_dynmodels")]
+use super::runtime::RuntimeTables;
+use crate::auth::grants;
+use crate::auth::object_permissions::LockedFields;
+use crate::auth::signed_cookie::{IdleLimit, SessionSecret};
+#[cfg(feature = "config")]
+use crate::config::Settings;
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::Org;
+use crate::core::{table_policy, ModelSchema, TableAccess};
+use crate::http::error_pages;
+use crate::middleware::host_validation::AllowedHostsLayer;
+use crate::server::DocsLink;
+use crate::sql::row_total::CountCap;
+use crate::{env, styles};
+use axum::extract::{Request, State};
+use axum::http::Method;
+use axum::middleware::Next;
+use axum::response::Response;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+#[cfg(all(feature = "sqlite", test))]
+use std::sync::OnceLock;
+#[cfg(all(feature = "sqlite", test))]
+use tokio::sync::Mutex;
 
 use crate::sql::Pool;
 use axum::routing::{get, post};
@@ -16,11 +49,11 @@ use axum::routing::{get, post};
 /// post-save redirect in [`super::views`] both read it, so they cannot
 /// name different paths.
 pub(crate) const CREATE_SEGMENT: &str = "new";
-use axum::Router;
+use axum::{middleware, Router};
 
-use super::access::AdminGrant;
+use super::access::{AdminAccess, AdminGrant, AdminRequest, ConsoleAccess};
 use super::errors::AdminError;
-use super::views;
+use super::{access, audit, custom_views, helpers, login_view, session, views, ActionFn};
 
 /// Future returned by a custom bulk action handler.
 pub type AdminActionFuture<'a> = Pin<Box<dyn Future<Output = Result<(), AdminError>> + Send + 'a>>;
@@ -42,7 +75,7 @@ pub enum ActionPerm {
 /// A registered custom action: its handler and the permission it needs.
 #[derive(Clone)]
 pub(crate) struct RegisteredAction {
-    pub(crate) handler: super::ActionFn,
+    pub(crate) handler: ActionFn,
     pub(crate) perm: ActionPerm,
 }
 
@@ -55,25 +88,24 @@ pub(crate) type AdminActionRegistry =
 
 /// Set once this process builds an admin without
 /// [`Builder::with_session_auth`]; read by `check --deploy`.
-static UNGATED_ADMIN_BUILT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static UNGATED_ADMIN_BUILT: AtomicBool = AtomicBool::new(false);
 
 /// `true` when this process built an admin anyone can read and write.
 pub(crate) fn ungated_admin_built() -> bool {
-    UNGATED_ADMIN_BUILT.load(std::sync::atomic::Ordering::Relaxed)
+    UNGATED_ADMIN_BUILT.load(Ordering::Relaxed)
 }
 
 /// Clear the flag. Callers hold [`ungated_flag_lock`].
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) fn reset_ungated_admin_built() {
-    UNGATED_ADMIN_BUILT.store(false, std::sync::atomic::Ordering::Relaxed);
+    UNGATED_ADMIN_BUILT.store(false, Ordering::Relaxed);
 }
 
 /// Serialises the tests that read or write the process-wide flag.
 #[cfg(all(test, feature = "sqlite"))]
-pub(crate) fn ungated_flag_lock() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    M.get_or_init(|| tokio::sync::Mutex::new(()))
+pub(crate) fn ungated_flag_lock() -> &'static Mutex<()> {
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(()))
 }
 
 /// Mount the admin under any prefix using axum's nesting:
@@ -130,7 +162,7 @@ pub(crate) enum AdminDatabase {
 
 impl AdminDatabase {
     /// Whether this database holds `schema`'s table.
-    pub(crate) fn holds(self, schema: &crate::core::ModelSchema) -> bool {
+    pub(crate) fn holds(self, schema: &ModelSchema) -> bool {
         use crate::core::ModelScope;
         use crate::migrate::snapshot::in_system_chain;
         match self {
@@ -184,7 +216,7 @@ pub(crate) struct Config {
     /// no built-in is rejected at request time.
     pub(crate) actions: AdminActionRegistry,
     /// Who may enter and what they may do; see [`super::access::AdminAccess`].
-    pub(crate) access: super::access::AdminAccess,
+    pub(crate) access: AdminAccess,
     /// Admin-only tables staff reach by codename; see [`Builder::staff_tables`].
     #[cfg(feature = "admin-staff")]
     pub(crate) staff_tables: HashSet<String>,
@@ -201,7 +233,7 @@ pub(crate) struct Config {
     pub(crate) tenant: Option<String>,
     /// The tenant, for custom actions; `None` outside a tenant.
     #[cfg(feature = "tenancy")]
-    pub(crate) org: Option<crate::core::tenant::Org>,
+    pub(crate) org: Option<Org>,
     /// URL prefix the admin Router is mounted under, passed to every
     /// template as `{{ admin_prefix }}` so links and form actions
     /// resolve. Default `/__admin`; set another with
@@ -214,9 +246,9 @@ pub(crate) struct Config {
     /// The tenant console's pending sign-ups page, set only for users who may decide them.
     pub(crate) pending_signups_url: Option<String>,
     /// How long a signed-in session may go without a request; `None` is no limit.
-    pub(crate) idle: Option<crate::auth::signed_cookie::IdleLimit>,
+    pub(crate) idle: Option<IdleLimit>,
     /// The sidebar's "Docs" link, for signed-in users only.
-    pub(crate) docs_link: crate::server::DocsLink,
+    pub(crate) docs_link: DocsLink,
     /// POST target for the sidebar Logout button. `None` makes the
     /// chrome fall back to `{admin_prefix}/logout`, the bare admin's
     /// own route. The tenant admin sets its
@@ -243,33 +275,29 @@ pub(crate) struct Config {
     /// with indexes. `?count=skip` does the same per request.
     pub(crate) skip_count_tables: HashSet<String>,
     /// Most rows a list counts before it shows "N+". See [`Builder::count_cap`].
-    pub(crate) count_cap: crate::sql::row_total::CountCap,
+    pub(crate) count_cap: CountCap,
     /// Most rows a list scans to run a `"view"` hook. `None`: 10 000.
     pub(crate) view_hook_scan_cap: Option<usize>,
     /// Opt-in session auth. When `Some`, the Builder mounts
     /// `/login` and `/logout` and puts every other admin route
     /// behind a valid signed-cookie session. Set it with
     /// [`Builder::with_session_auth`]. `None` means no session auth.
-    pub(crate) session_secret: Option<crate::auth::signed_cookie::SessionSecret>,
+    pub(crate) session_secret: Option<SessionSecret>,
     /// The app's own choice, set with [`Builder::secure_cookies`]. `None`
     /// follows the process policy; read it through [`Config::secure_cookies`].
     secure_cookies: Option<bool>,
     /// Hosts the admin builds absolute URLs for (the SSO `redirect_uri`).
     /// `None`: the request's Host. Set it with [`Builder::allowed_hosts`].
     #[cfg_attr(not(feature = "admin-sso"), allow(dead_code))]
-    pub(crate) allowed_hosts: Option<crate::middleware::host_validation::AllowedHostsLayer>,
+    pub(crate) allowed_hosts: Option<AllowedHostsLayer>,
 }
 
 impl Config {
     /// The login gate of this admin, for its own routes and
     /// [`Builder::protect`]. `pool` re-reads the user on each request, so a
     /// password change ends the session.
-    fn session_gate(
-        &self,
-        secret: crate::auth::signed_cookie::SessionSecret,
-        pool: Pool,
-    ) -> super::login_view::SessionGate {
-        super::login_view::SessionGate {
+    fn session_gate(&self, secret: SessionSecret, pool: Pool) -> SessionGate {
+        SessionGate {
             secret: Arc::new(secret),
             login_path: format!("{}/login", self.admin_prefix),
             logout_path: format!("{}/logout", self.admin_prefix),
@@ -299,8 +327,7 @@ impl Builder {
         config.admin_prefix = "/__admin".to_owned();
         config.audit_url = "/__audit".to_owned();
         config.static_url = "/__static__".to_owned();
-        config.access =
-            super::access::AdminAccess::Rule(super::access::ConsoleAccess::SuperusersOnly);
+        config.access = AdminAccess::Rule(ConsoleAccess::SuperusersOnly);
         let b = Self { pool, config };
         #[cfg(feature = "sso")]
         let b = crate::auth::sso::policy::admin::register_link_actions(b);
@@ -312,7 +339,7 @@ impl Builder {
     /// `"/"` gives `""`, the root, which `Cli::nest_with` refuses at boot.
     #[cfg(feature = "config")]
     #[must_use]
-    pub fn settings_prefix(settings: &crate::config::Settings) -> Option<&str> {
+    pub fn settings_prefix(settings: &Settings) -> Option<&str> {
         settings.admin_prefix()
     }
 
@@ -327,39 +354,28 @@ impl Builder {
     /// Builder methods called after this still win. Settings are a
     /// starting point, not a lock.
     #[cfg(feature = "config")]
-    pub fn from_settings(pool: impl Into<Pool>, settings: &crate::config::Settings) -> Self {
+    pub fn from_settings(pool: impl Into<Pool>, settings: &Settings) -> Self {
         let mut builder = Self::new(pool);
 
-        // 1. Admin section: the most specific source.
-        let admin = &settings.admin;
-        if let Some(t) = admin.title.as_deref() {
+        // 1. Admin section: the most specific source. Brand is the fallback,
+        // so the operator console and the admin chrome need one value.
+        if let Some(t) = settings.admin_title() {
             builder = builder.title(t);
-        } else if let Some(brand_name) = settings.brand.name.as_deref() {
-            // Brand fallback keeps the operator console and the admin
-            // chrome in sync without repeating the value.
-            builder = builder.title(brand_name);
         }
-        if let Some(s) = admin.subtitle.as_deref() {
+        if let Some(s) = settings.admin_subtitle() {
             builder = builder.subtitle(s);
-        } else if let Some(t) = settings.brand.tagline.as_deref() {
-            builder = builder.subtitle(t);
         }
-        if let Some(url) = admin.logo_url.as_deref() {
-            builder = builder.brand_logo_url(url);
-        } else if let Some(url) = settings.brand.logo_url.as_deref() {
+        if let Some(url) = settings.admin_logo_url() {
             builder = builder.brand_logo_url(url);
         }
-        if let Some(mode) = admin
-            .theme_mode
-            .as_deref()
-            .or(settings.brand.theme_mode.as_deref())
-        {
+        if let Some(mode) = settings.admin_theme_mode() {
             builder = builder.theme_mode(mode);
         }
         if let Some(color) = settings.brand.primary_color.as_deref() {
             builder = builder.primary_color(color);
         }
 
+        let admin = &settings.admin;
         if let Some(timeout) = admin.session_timeout() {
             builder = builder.idle_timeout(timeout);
         }
@@ -428,8 +444,7 @@ impl Builder {
             .map(|h| h.as_ref().trim().to_owned())
             .filter(|h| !h.is_empty())
             .collect();
-        self.config.allowed_hosts = (!hosts.is_empty())
-            .then(|| crate::middleware::host_validation::AllowedHostsLayer::new(hosts));
+        self.config.allowed_hosts = (!hosts.is_empty()).then(|| AllowedHostsLayer::new(hosts));
         self
     }
 
@@ -474,7 +489,7 @@ impl Builder {
     ///     .build();
     /// ```
     #[must_use]
-    pub fn with_session_auth(mut self, secret: crate::auth::signed_cookie::SessionSecret) -> Self {
+    pub fn with_session_auth(mut self, secret: SessionSecret) -> Self {
         self.config.session_secret = Some(secret);
         self
     }
@@ -485,7 +500,7 @@ impl Builder {
     /// [`Self::with_session_auth`].
     #[must_use]
     pub fn idle_timeout(mut self, timeout: std::time::Duration) -> Self {
-        self.config.idle = crate::auth::signed_cookie::IdleLimit::new(Some(timeout));
+        self.config.idle = IdleLimit::new(Some(timeout));
         self
     }
 
@@ -500,7 +515,7 @@ impl Builder {
     /// default is the rustango docs of this version;
     /// [`DocsLink::hidden`](crate::server::DocsLink::hidden) removes it.
     #[must_use]
-    pub fn docs_link(mut self, link: crate::server::DocsLink) -> Self {
+    pub fn docs_link(mut self, link: DocsLink) -> Self {
         self.config.docs_link = link;
         self
     }
@@ -621,7 +636,7 @@ impl Builder {
     /// "10,000+ rows", the pager has no last page and facets have no counts.
     #[must_use]
     pub fn count_cap(mut self, rows: u64) -> Self {
-        self.config.count_cap = crate::sql::row_total::CountCap::new(rows);
+        self.config.count_cap = CountCap::new(rows);
         self
     }
 
@@ -647,7 +662,7 @@ impl Builder {
     /// The tenant this admin serves, named in its signals and handed to actions.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub(crate) fn tenant(mut self, org: &crate::core::tenant::Org) -> Self {
+    pub(crate) fn tenant(mut self, org: &Org) -> Self {
         self.config.tenant = Some(org.slug.clone());
         self.config.org = Some(org.clone());
         self
@@ -749,7 +764,7 @@ impl Builder {
     /// When `css` contains `</style`: standalone pages inline it.
     #[must_use]
     pub fn theme_css(self, css: &str) -> Self {
-        if let Err(e) = crate::styles::set_override_css(css) {
+        if let Err(e) = styles::set_override_css(css) {
             panic!("admin::Builder::theme_css: {e}");
         }
         self
@@ -760,7 +775,7 @@ impl Builder {
     /// unreadable. Anything else is ignored with a warning.
     #[must_use]
     pub fn primary_color(mut self, hex: &str) -> Self {
-        match crate::styles::brand_css(Some(hex)) {
+        match styles::brand_css(Some(hex)) {
             Some(css) => self.config.tenant_brand_css = Some(css),
             None => tracing::warn!(
                 target: "rustango::admin",
@@ -795,9 +810,8 @@ impl Builder {
     /// these codenames: superuser-only fields lock. A later
     /// `console_access` call replaces this one.
     pub fn with_user_perms<I: IntoIterator<Item = String>>(mut self, perms: I) -> Self {
-        self.config.access = super::access::AdminAccess::Fixed(Arc::new(
-            crate::auth::grants::Effective::fixed(perms),
-        ));
+        self.config.access =
+            AdminAccess::Fixed(Arc::new(crate::auth::grants::Effective::fixed(perms)));
         self
     }
 
@@ -819,8 +833,8 @@ impl Builder {
     /// }
     /// ```
     #[cfg(feature = "admin-staff")]
-    pub fn console_access(mut self, rule: super::access::ConsoleAccess) -> Self {
-        self.config.access = super::access::AdminAccess::Rule(rule);
+    pub fn console_access(mut self, rule: ConsoleAccess) -> Self {
+        self.config.access = AdminAccess::Rule(rule);
         self
     }
 
@@ -869,7 +883,7 @@ impl Builder {
         model_table: &'static str,
         action_name: &'static str,
         perm: ActionPerm,
-        handler: super::ActionFn,
+        handler: ActionFn,
     ) -> Self {
         self.config
             .actions
@@ -912,9 +926,9 @@ impl Builder {
             return router;
         }
         let gate = self.config.session_gate(secret, self.pool.clone());
-        router.route_layer(axum::middleware::from_fn_with_state(
+        router.route_layer(middleware::from_fn_with_state(
             gate,
-            super::login_view::require_superuser,
+            login_view::require_superuser,
         ))
     }
 
@@ -925,10 +939,9 @@ impl Builder {
     /// column with no default: its create form could never save. On the
     /// prod tier, for session auth with `ConsoleAccess::AnyActiveUser`.
     pub fn build(mut self) -> Router {
-        self.config
-            .refuse_open_staff_access(&crate::env::tier_from_env());
+        self.config.refuse_open_staff_access(&env::tier_from_env());
         if self.config.ungated() {
-            UNGATED_ADMIN_BUILT.store(true, std::sync::atomic::Ordering::Relaxed);
+            UNGATED_ADMIN_BUILT.store(true, Ordering::Relaxed);
         }
         // A path `static_url` is served by this router, so its links carry the mount.
         let mut assets = Router::new();
@@ -971,7 +984,7 @@ impl Builder {
             // Account routes sit inside the auth middleware, so they
             // need a valid session like the rest of the admin.
             let protected = protected
-                .merge(super::login_view::protected_router(state.clone()))
+                .merge(login_view::protected_router(state.clone()))
                 // **CSRF protection for every admin mutation.**
                 // Without it, create, update, delete, bulk actions
                 // and audit cleanup all accept a cross-site POST
@@ -985,17 +998,17 @@ impl Builder {
                 // `require_session` authenticates. The layer sits
                 // outside so it sees `csrf_context`'s cookie and adds
                 // no second one.
-                .route_layer(axum::middleware::from_fn_with_state(
+                .route_layer(middleware::from_fn_with_state(
                     gate,
-                    super::login_view::require_session,
+                    login_view::require_session,
                 ))
-                .route_layer(axum::middleware::from_fn(super::csrf_context::csrf_context))
+                .route_layer(middleware::from_fn(super::csrf_context::csrf_context))
                 .route_layer(crate::forms::csrf::layer());
             // Public login and logout routes, plus the per-provider
             // SSO routes. Providers live in the DB (`SsoProvider`),
             // and the routes mount whenever session auth is on,
             // because SSO mints the same signed-cookie session.
-            let public = super::login_view::public_router(state.clone());
+            let public = login_view::public_router(state.clone());
             #[cfg(feature = "admin-sso")]
             let public = if state.config.session_secret.is_some() {
                 if state.config.allowed_hosts.is_none() {
@@ -1008,10 +1021,10 @@ impl Builder {
             } else {
                 public
             };
-            return crate::http::error_pages::own_pages(assets.merge(public).merge(protected));
+            return error_pages::own_pages(assets.merge(public).merge(protected));
         }
 
-        crate::http::error_pages::own_pages(assets.merge(protected))
+        error_pages::own_pages(assets.merge(protected))
     }
 }
 
@@ -1068,18 +1081,18 @@ impl axum::extract::FromRequestParts<StateSource> for AppState {
             .ok_or_else(|| AdminError::Internal("admin request carries no access grant".into()))?;
         let state = Self { grant, ..base };
         #[cfg(feature = "_dynmodels")]
-        let state = super::runtime::find(state, parts).await?;
+        let state = runtime::find(state, parts).await?;
         Ok(state)
     }
 }
 
 /// Route tables built so far, for the build-once guard.
-static ROUTER_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static ROUTER_BUILDS: AtomicUsize = AtomicUsize::new(0);
 
 #[doc(hidden)]
 #[must_use]
 pub fn __router_builds() -> usize {
-    ROUTER_BUILDS.load(std::sync::atomic::Ordering::Relaxed)
+    ROUTER_BUILDS.load(Ordering::Relaxed)
 }
 
 /// The admin routes for a caller that builds them once and puts a
@@ -1098,8 +1111,8 @@ fn protected_routes(
     source: StateSource,
     mount_view: &dyn Fn(&str) -> bool,
 ) -> Router {
-    ROUTER_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    super::helpers::refuse_omitted_required_columns(&|t| {
+    ROUTER_BUILDS.fetch_add(1, Ordering::Relaxed);
+    helpers::refuse_omitted_required_columns(&|t| {
         mount_view(t)
             && match &source {
                 StateSource::Fixed(state) => {
@@ -1112,11 +1125,8 @@ fn protected_routes(
     let audit_cleanup_path = format!("{audit_path}/cleanup");
     let routes = Router::new()
         .route("/", get(views::index))
-        .route(audit_path, get(super::audit::audit_log_view))
-        .route(
-            &audit_cleanup_path,
-            post(super::audit::audit_cleanup_submit),
-        )
+        .route(audit_path, get(audit::audit_log_view))
+        .route(&audit_cleanup_path, post(audit::audit_cleanup_submit))
         // In-admin model reference: every registered model.
         .route("/__docs", get(super::docs::docs_view))
         .route(
@@ -1138,7 +1148,7 @@ fn protected_routes(
     #[cfg(feature = "_dynmodels")]
     let routes = routes.route(
         "/{table}/__data/{*page}",
-        axum::routing::any(super::runtime::data_page),
+        axum::routing::any(runtime::data_page),
     );
     // Extra routes a model registers for itself. Each inventory
     // entry is checked against the built-in routes, then mounted
@@ -1147,23 +1157,19 @@ fn protected_routes(
     #[cfg(feature = "jobs-postgres")]
     let routes = {
         refuse_jobs_path_clash(mount_view);
-        super::jobs_page::routes(routes)
+        jobs_page::routes(routes)
     };
     let routes = mount_custom_views(routes, mount_view);
     // A fixed pool is shared by every tenant: the host's tenant marks nothing here.
     #[cfg(feature = "tenancy")]
     let routes = match &source {
-        StateSource::Fixed(_) => routes.layer(axum::middleware::from_fn(mark_global)),
+        StateSource::Fixed(_) => routes.layer(middleware::from_fn(mark_global)),
         StateSource::PerRequest => routes,
     };
     routes
-        .layer(axum::middleware::from_fn(
-            super::notice::scope_request_notice,
-        ))
-        .layer(axum::middleware::from_fn(
-            super::session::scope_request_session,
-        ))
-        .layer(axum::middleware::from_fn_with_state(
+        .layer(middleware::from_fn(super::notice::scope_request_notice))
+        .layer(middleware::from_fn(session::scope_request_session))
+        .layer(middleware::from_fn_with_state(
             source.clone(),
             mark_admin_request,
         ))
@@ -1174,8 +1180,8 @@ fn protected_routes(
 /// would hide its list.
 #[cfg(feature = "jobs-postgres")]
 fn refuse_jobs_path_clash(mount_view: &dyn Fn(&str) -> bool) {
-    let page = super::jobs_page::PATH.trim_start_matches('/');
-    let clash = super::helpers::inventory_entries_dedup_by_table()
+    let page = jobs_page::PATH.trim_start_matches('/');
+    let clash = helpers::inventory_entries_dedup_by_table()
         .into_iter()
         .find(|e| e.schema.table.eq_ignore_ascii_case(page) && mount_view(e.schema.table));
     assert!(
@@ -1187,10 +1193,7 @@ fn refuse_jobs_path_clash(mount_view: &dyn Fn(&str) -> bool) {
 
 /// Mark a request to the fixed-pool admin as no tenant's.
 #[cfg(feature = "tenancy")]
-async fn mark_global(
-    mut req: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
+async fn mark_global(mut req: Request, next: Next) -> Response {
     req.extensions_mut()
         .insert(crate::core::tenant::RequestTenant::Global);
     next.run(req).await
@@ -1200,23 +1203,21 @@ async fn mark_global(
 /// when the router owns it: fixed perms, or no login gate at all. A gated
 /// request keeps the grant its gate resolved.
 pub(crate) async fn mark_admin_request(
-    axum::extract::State(source): axum::extract::State<StateSource>,
-    mut req: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
+    State(source): State<StateSource>,
+    mut req: Request,
+    next: Next,
+) -> Response {
     let users = match &source {
         StateSource::Fixed(state) if state.config.session_secret.is_some() => {
-            super::access::AdminRequest::AdminUsers
+            AdminRequest::AdminUsers
         }
-        _ => super::access::AdminRequest::TenantUsers,
+        _ => AdminRequest::TenantUsers,
     };
     let owned = match &source {
         StateSource::Fixed(state) => match &state.config.access {
-            super::access::AdminAccess::Fixed(held) => Some(AdminGrant::Scoped(Arc::clone(held))),
-            super::access::AdminAccess::Rule(_) if state.config.ungated() => {
-                Some(AdminGrant::Ungated)
-            }
-            super::access::AdminAccess::Rule(_) => None,
+            AdminAccess::Fixed(held) => Some(AdminGrant::Scoped(Arc::clone(held))),
+            AdminAccess::Rule(_) if state.config.ungated() => Some(AdminGrant::Ungated),
+            AdminAccess::Rule(_) => None,
         },
         // The tenancy layer resolved it.
         #[cfg(feature = "tenancy")]
@@ -1227,12 +1228,12 @@ pub(crate) async fn mark_admin_request(
     }
     req.extensions_mut().insert(users);
     #[cfg(feature = "_dynmodels")]
-    let tenant_schema = super::runtime::tenant_schema(&source, &req);
+    let tenant_schema = runtime::tenant_schema(&source, &req);
     #[cfg(feature = "_dynmodels")]
     let served = super::runtime::Served::default();
     #[cfg(feature = "_dynmodels")]
     req.extensions_mut().insert(served.clone());
-    let run = super::access::REQUEST_USERS.scope(users, next.run(req));
+    let run = access::REQUEST_USERS.scope(users, next.run(req));
     #[cfg(feature = "_dynmodels")]
     return served
         .check(crate::sql::schema_alias::in_tenant_schema(tenant_schema, run).await)
@@ -1252,16 +1253,14 @@ pub(crate) struct AppState {
     pub(crate) grant: AdminGrant,
     /// The tables an add-on found for this request.
     #[cfg(feature = "_dynmodels")]
-    pub(crate) runtime: super::runtime::RuntimeTables,
+    pub(crate) runtime: RuntimeTables,
 }
 
 /// The bare admin's login tables: its users and, with `admin-staff`, their grants.
 fn admin_login_table(table: &str) -> bool {
     use crate::core::Model as _;
     #[cfg(feature = "admin-staff")]
-    if crate::auth::grants::is_grant_table(table)
-        == Some(crate::auth::grants::HolderKind::AdminUser)
-    {
+    if grants::is_grant_table(table) == Some(crate::auth::grants::HolderKind::AdminUser) {
         return true;
     }
     table == super::user::AdminUser::SCHEMA.table
@@ -1269,26 +1268,22 @@ fn admin_login_table(table: &str) -> bool {
 
 /// Whether codenames decide who sees `schema`: it has permissions, and is
 /// not admin-only unless it is a grant table.
-fn follows_codenames(schema: &crate::core::ModelSchema) -> bool {
-    let admin_only = crate::core::table_policy::table_access(schema.table)
-        == Some(crate::core::TableAccess::AdminOnly);
+fn follows_codenames(schema: &ModelSchema) -> bool {
+    let admin_only = table_policy::table_access(schema.table) == Some(TableAccess::AdminOnly);
     #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-    let admin_only = admin_only && crate::auth::grants::is_grant_table(schema.table).is_none();
+    let admin_only = admin_only && grants::is_grant_table(schema.table).is_none();
     schema.permissions && !admin_only
 }
 
 impl Config {
     /// Every active admin user on prod is too wide a door: refuse to build it.
     fn refuse_open_staff_access(&self, tier: &str) {
-        let open = matches!(
-            self.access,
-            super::access::AdminAccess::Rule(super::access::ConsoleAccess::AnyActiveUser)
-        );
+        let open = matches!(self.access, AdminAccess::Rule(ConsoleAccess::AnyActiveUser));
         if !open || self.session_secret.is_none() {
             return;
         }
         assert!(
-            !crate::env::is_prod_tier(tier),
+            !env::is_prod_tier(tier),
             "admin::Builder: ConsoleAccess::AnyActiveUser lets every active admin user in; \
              use ConsoleAccess::AccessAdmin on prod"
         );
@@ -1303,7 +1298,7 @@ impl Config {
     #[cfg(feature = "admin-staff")]
     fn staff_reach(&self, table: &str) -> bool {
         use crate::auth::grants::{is_grant_table, HolderKind};
-        crate::core::table_policy::table_access(table) != Some(crate::core::TableAccess::AdminOnly)
+        table_policy::table_access(table) != Some(TableAccess::AdminOnly)
             || is_grant_table(table) == Some(HolderKind::AdminUser)
             || self.staff_tables.contains(table)
     }
@@ -1316,7 +1311,7 @@ impl Config {
     /// Read-only for everyone, whatever they hold; grant tables too while an
     /// app source replaces them.
     pub(crate) fn read_only(&self, table: &str) -> bool {
-        crate::auth::grants::managed_elsewhere(table)
+        grants::managed_elsewhere(table)
             || self.read_only_all
             || self.read_only_tables.contains(table)
     }
@@ -1329,12 +1324,12 @@ impl AppState {
             config,
             grant,
             #[cfg(feature = "_dynmodels")]
-            runtime: super::runtime::RuntimeTables::default(),
+            runtime: RuntimeTables::default(),
         }
     }
 
     /// What people call `model`: one row, and all of them.
-    pub(crate) fn labels(&self, model: &'static crate::core::ModelSchema) -> (String, String) {
+    pub(crate) fn labels(&self, model: &'static ModelSchema) -> (String, String) {
         #[cfg(feature = "_dynmodels")]
         if let Some(label) = self.runtime.label(model.table) {
             return (label.to_owned(), label.to_owned());
@@ -1344,7 +1339,7 @@ impl AppState {
     }
 
     /// The name of `model` in an error.
-    pub(crate) fn name<'a>(&'a self, model: &'static crate::core::ModelSchema) -> &'a str {
+    pub(crate) fn name<'a>(&'a self, model: &'static ModelSchema) -> &'a str {
         #[cfg(feature = "_dynmodels")]
         if let Some(label) = self.runtime.label(model.table) {
             return label;
@@ -1354,9 +1349,9 @@ impl AppState {
 
     /// `model` for a template: `label` and `label_plural` are for headings and
     /// breadcrumbs, `table` for routing.
-    pub(crate) fn named(&self, model: &'static crate::core::ModelSchema) -> serde_json::Value {
+    pub(crate) fn named(&self, model: &'static ModelSchema) -> Value {
         let (label, label_plural) = self.labels(model);
-        serde_json::json!({
+        json!({
             "name": self.name(model), "table": model.table, "label": label,
             "label_plural": label_plural,
         })
@@ -1365,16 +1360,16 @@ impl AppState {
     /// Fields this user may not write on `action`.
     pub(crate) fn locked_fields(
         &self,
-        model: &'static crate::core::ModelSchema,
+        model: &'static ModelSchema,
         action: crate::auth::object_permissions::AdminWrite,
-    ) -> crate::auth::object_permissions::LockedFields {
-        let superuser_only = if super::session::acting_superuser(&self.grant) {
+    ) -> LockedFields {
+        let superuser_only = if session::acting_superuser(&self.grant) {
             Vec::new()
         } else {
             crate::auth::object_permissions::superuser_fields(model.table, action)
         };
-        crate::auth::object_permissions::LockedFields {
-            readonly: super::helpers::admin_config_or_default(model).readonly_fields,
+        LockedFields {
+            readonly: helpers::admin_config_or_default(model).readonly_fields,
             superuser_only,
             #[cfg(feature = "_dynmodels")]
             hidden_links: self.runtime.hidden_links(model, self),
@@ -1402,7 +1397,7 @@ impl AppState {
 
     /// Whether codenames decide if this request sees `schema`: for staff,
     /// a table it may reach; else [`follows_codenames`].
-    fn codename_gated(&self, schema: &crate::core::ModelSchema) -> bool {
+    fn codename_gated(&self, schema: &ModelSchema) -> bool {
         #[cfg(feature = "admin-staff")]
         if self.grant.is_staff() {
             return schema.permissions && self.config.staff_reach(schema.table);
@@ -1430,7 +1425,7 @@ impl AppState {
     #[cfg(feature = "tenancy")]
     fn codename_suggestions(&self) -> std::collections::BTreeSet<String> {
         let sees = |t: &str| self.is_visible(t) && !admin_login_table(t);
-        let mut all = super::access::table_codenames(sees);
+        let mut all = access::table_codenames(sees);
         #[cfg(feature = "_dynmodels")]
         all.extend(self.runtime.codenames(sees));
         all.extend(
@@ -1444,8 +1439,7 @@ impl AppState {
 
     /// The codename field on the form of `table`; `None` off the grant tables.
     #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-    pub(crate) fn codename_input(&self, table: &str) -> Option<super::render::CodenameInput> {
-        use super::render::CodenameInput;
+    pub(crate) fn codename_input(&self, table: &str) -> Option<CodenameInput> {
         use crate::auth::grants::{is_grant_table, HolderKind};
         Some(match is_grant_table(table)? {
             #[cfg(feature = "tenancy")]
@@ -1459,10 +1453,10 @@ impl AppState {
     /// own, or a custom view on a table with pages of its own.
     pub(crate) fn has_page(&self, table: &str, suffix: &str) -> bool {
         self.is_visible(table)
-            && (crate::core::table_policy::admin_generic(table)
-                || super::custom_views::for_table(table).iter().any(|v| {
+            && (table_policy::admin_generic(table)
+                || custom_views::for_table(table).iter().any(|v| {
                     v.suffix.trim_matches('/') == suffix
-                        && v.mount_method() == axum::http::Method::GET
+                        && v.mount_method() == Method::GET
                         && self.allows(table, v.required_perm())
                 }))
     }
@@ -1470,8 +1464,8 @@ impl AppState {
     /// Why `table` is not visible: 403 naming `{table}.view` when the admin
     /// serves it, by codename, to a signed-in user who lacks only that; else 404.
     pub(crate) fn hidden(&self, table: &str) -> AdminError {
-        let admitted = self.grant.is_scoped() && super::session::current().is_some();
-        match super::helpers::served_entry(table) {
+        let admitted = self.grant.is_scoped() && session::current().is_some();
+        match helpers::served_entry(table) {
             Some(e) if admitted && self.codename_gated(e.schema) && self.serves(table) => {
                 AdminError::MissingPermission {
                     table: e.schema.table.to_owned(),
@@ -1487,12 +1481,10 @@ impl AppState {
     /// Whether this admin serves `table` at all, whoever asks.
     pub(crate) fn serves(&self, table: &str) -> bool {
         // Only tables this database holds.
-        if super::helpers::served_entry(table)
-            .is_some_and(|e| !self.config.database.holds(e.schema))
-        {
+        if helpers::served_entry(table).is_some_and(|e| !self.config.database.holds(e.schema)) {
             return false;
         }
-        if crate::core::table_policy::table_access(table) == Some(crate::core::TableAccess::Never) {
+        if table_policy::table_access(table) == Some(TableAccess::Never) {
             return false;
         }
         // `rustango_admin_users` (and its staff grants) is the bare admin's
@@ -1542,7 +1534,7 @@ impl AppState {
     }
 
     /// See [`Builder::count_cap`].
-    pub(crate) fn count_cap(&self) -> crate::sql::row_total::CountCap {
+    pub(crate) fn count_cap(&self) -> CountCap {
         self.config.count_cap
     }
 
@@ -1598,14 +1590,14 @@ impl AppState {
 
     /// The custom views of `table` this user may open, as `{label, url}`
     /// links: the list's with `pk` `None`, a row's with its key.
-    pub(crate) fn view_links(&self, table: &str, pk: Option<&str>) -> Vec<serde_json::Value> {
-        let allowed = |v: &super::custom_views::AdminCustomView| {
+    pub(crate) fn view_links(&self, table: &str, pk: Option<&str>) -> Vec<Value> {
+        let allowed = |v: &AdminCustomView| {
             (v.perm.is_none() && !self.grant.is_scoped()) || self.allows(table, v.required_perm())
         };
-        super::custom_views::view_links(table, pk, &allowed)
+        custom_views::view_links(table, pk, &allowed)
             .into_iter()
             .map(|(label, path)| {
-                serde_json::json!({
+                json!({
                     "label": label,
                     "url": format!("{}/{table}/{path}", self.config.admin_prefix),
                 })
@@ -1634,18 +1626,16 @@ fn mount_custom_views(
     mut router: Router<StateSource>,
     mount_view: &dyn Fn(&str) -> bool,
 ) -> Router<StateSource> {
-    use axum::extract::Request;
-    use axum::http::Method;
     use axum::response::IntoResponse as _;
     use axum::routing::on;
     use axum::routing::MethodFilter;
 
-    for view in inventory::iter::<super::custom_views::AdminCustomView> {
+    for view in inventory::iter::<AdminCustomView> {
         // Where the generic pages are closed, a view may take their paths.
-        let clash = super::custom_views::clash(view.suffix)
-            .filter(|_| crate::core::table_policy::admin_generic(view.table));
+        let clash =
+            custom_views::clash(view.suffix).filter(|_| table_policy::admin_generic(view.table));
         match clash {
-            Some(super::custom_views::Clash::Reserved) => {
+            Some(Clash::Reserved) => {
                 tracing::warn!(
                     target: "rustango::admin",
                     table = %view.table,
@@ -1654,7 +1644,7 @@ fn mount_custom_views(
                 );
                 continue;
             }
-            Some(super::custom_views::Clash::Shadows(built_in)) => {
+            Some(Clash::Shadows(built_in)) => {
                 tracing::warn!(
                     target: "rustango::admin",
                     table = %view.table,
@@ -1746,10 +1736,13 @@ fn mount_custom_views(
 #[cfg(all(test, feature = "postgres"))]
 mod scope_filter_tests {
     use super::*;
+    use crate::auth::signed_cookie;
+    #[cfg(feature = "config")]
+    use crate::config::{AdminSettings, Settings};
     use crate::sql::PgPool;
     use std::sync::Arc;
 
-    fn lazy_pg_pool() -> crate::sql::PgPool {
+    fn lazy_pg_pool() -> PgPool {
         // A `PgPool` is awkward to build in a unit test. Connect
         // lazily to a URL that does not exist: none of the methods
         // under test touch the pool.
@@ -1895,9 +1888,7 @@ mod scope_filter_tests {
     #[tokio::test]
     async fn admin_users_visible_when_session_auth_configured() {
         let mut cfg = Config::default();
-        cfg.session_secret = Some(crate::auth::signed_cookie::SessionSecret::from_bytes(
-            vec![0u8; 32],
-        ));
+        cfg.session_secret = Some(SessionSecret::from_bytes(vec![0u8; 32]));
         let state = AppState::new(
             Pool::Postgres(lazy_pg_pool()),
             Arc::new(cfg),
@@ -1973,7 +1964,6 @@ mod scope_filter_tests {
     #[cfg(feature = "config")]
     #[tokio::test]
     async fn from_settings_applies_admin_section_overrides() {
-        use crate::config::{AdminSettings, Settings};
         let mut settings = Settings::default();
         settings.admin = AdminSettings {
             title: Some("Acme Admin".into()),
@@ -1983,16 +1973,16 @@ mod scope_filter_tests {
             url_prefix: Some("/admin".into()),
             allowed_tables: vec!["post".into(), "author".into()],
             read_only_tables: vec!["audit_log".into()],
-            docs_link: Some(crate::server::DocsLink::hidden()),
+            docs_link: Some(DocsLink::hidden()),
             ..Default::default()
         };
         let b = Builder::from_settings(lazy_pg_pool(), &settings);
-        assert_eq!(b.config.docs_link, crate::server::DocsLink::hidden());
+        assert_eq!(b.config.docs_link, DocsLink::hidden());
         assert_eq!(b.config.idle, None, "off by default");
         for (minutes, limit) in [(0, None), (15, Some(std::time::Duration::from_secs(900)))] {
             settings.admin.session_timeout_minutes = Some(minutes);
             let b = Builder::from_settings(lazy_pg_pool(), &settings);
-            let limit = crate::auth::signed_cookie::IdleLimit::new(limit);
+            let limit = IdleLimit::new(limit);
             assert_eq!(b.config.idle, limit, "{minutes} minutes");
         }
         assert_eq!(b.config.title.as_deref(), Some("Acme Admin"));
@@ -2017,7 +2007,7 @@ mod scope_filter_tests {
         // With `settings.admin.title` unset, the brand name,
         // tagline and logo_url carry over, so a deploy sets brand
         // once for both the admin and the operator console.
-        use crate::config::{BrandSettings, Settings};
+        use crate::config::BrandSettings;
         let mut settings = Settings::default();
         settings.brand = BrandSettings {
             name: Some("Acme".into()),
@@ -2027,6 +2017,14 @@ mod scope_filter_tests {
             primary_color: Some("#2C6FB0".into()),
             ..Default::default()
         };
+        let b = Builder::from_settings(lazy_pg_pool(), &settings);
+        assert_eq!(b.config.title.as_deref(), Some("Acme"));
+        assert_eq!(b.config.subtitle.as_deref(), Some("Things"));
+        // A blank value is an unset one, as for the tenant admin.
+        settings.admin.title = Some(String::new());
+        settings.admin.subtitle = Some(" ".into());
+        settings.admin.logo_url = Some(String::new());
+        settings.admin.theme_mode = Some(String::new());
         let b = Builder::from_settings(lazy_pg_pool(), &settings);
         assert_eq!(b.config.title.as_deref(), Some("Acme"));
         assert_eq!(b.config.subtitle.as_deref(), Some("Things"));
@@ -2043,8 +2041,8 @@ mod scope_filter_tests {
     async fn builder_new_follows_the_secure_cookie_policy() {
         // The override is a `OnceLock` and nextest gives each test its own
         // process; if something set it first, only assert on a secure policy.
-        let ours = crate::auth::signed_cookie::set_secure_cookies(true);
-        if ours || crate::auth::signed_cookie::secure_cookies() {
+        let ours = signed_cookie::set_secure_cookies(true);
+        if ours || signed_cookie::secure_cookies() {
             assert!(Builder::new(lazy_pg_pool()).config.secure_cookies());
         }
         // An explicit call still wins.
@@ -2057,7 +2055,6 @@ mod scope_filter_tests {
     async fn from_settings_defaults_secure_cookies_true() {
         // The config path is secure by default. Only an explicit
         // `security.secure_cookies = false` opts out.
-        use crate::config::Settings;
         let settings = Settings::default();
         assert!(settings.security.secure_cookies.is_none());
         let b = Builder::from_settings(lazy_pg_pool(), &settings);
@@ -2077,7 +2074,7 @@ mod scope_filter_tests {
     async fn from_settings_admin_url_prefix_wins_over_routes_section() {
         // `admin.url_prefix` is the more specific knob, so it beats
         // `routes.admin_url` when both are set.
-        use crate::config::{AdminSettings, RoutesSettings, Settings};
+        use crate::config::RoutesSettings;
         let mut settings = Settings::default();
         settings.admin = AdminSettings {
             url_prefix: Some("/custom-admin".into()),

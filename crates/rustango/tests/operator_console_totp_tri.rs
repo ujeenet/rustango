@@ -3,6 +3,8 @@
 #![cfg(all(feature = "tenancy", feature = "totp", feature = "testkit"))]
 
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
+use std::env;
+use std::time::SystemTime;
 #[path = "support/refuse_updates.rs"]
 mod refuse_updates;
 #[allow(dead_code)]
@@ -25,7 +27,7 @@ const PENDING: &str = "rustango_op_totp";
 const KEY: &str = "operator-console-totp-tri-key-0123456789";
 
 async fn setup(pool: &Pool) {
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     // Shared with other suites: create what is missing, never drop.
     rustango::testkit::migrate_framework(pool)
         .await
@@ -39,7 +41,7 @@ async fn setup(pool: &Pool) {
 }
 
 fn unique(prefix: &str) -> String {
-    let n = std::time::SystemTime::now()
+    let n = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
@@ -71,10 +73,10 @@ fn console_on(pool: &Pool, secret: SessionSecret) -> OperatorConsole {
 /// A console router; `require` sets the policy, which is read at build.
 fn app(pool: &Pool, require: bool) -> Router {
     if require {
-        std::env::set_var("RUSTANGO_OPERATOR_REQUIRE_TOTP", "1");
+        env::set_var("RUSTANGO_OPERATOR_REQUIRE_TOTP", "1");
     }
     let app = console_on(pool, SessionSecret::from_bytes(vec![6u8; 32])).router();
-    std::env::remove_var("RUSTANGO_OPERATOR_REQUIRE_TOTP");
+    env::remove_var("RUSTANGO_OPERATOR_REQUIRE_TOTP");
     app
 }
 
@@ -157,7 +159,7 @@ fn shown_key(page: &str) -> TotpSecret {
 /// Unix seconds early in a 30 s step, so the codes below stay in the window.
 async fn fresh_step() -> u64 {
     let now = || {
-        std::time::SystemTime::now()
+        SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs()
@@ -196,8 +198,14 @@ async fn password_session(app: &Router, op: &Operator) -> String {
     set_cookie(&resp, SESSION).expect("session cookie")
 }
 
-/// Enroll from the account page; the secret.
-async fn enroll(pool: &Pool, app: &Router, op: &Operator, session: &str, now: u64) -> TotpSecret {
+/// Enroll from the account page: the secret, and the cookie that lives on.
+async fn enroll(
+    pool: &Pool,
+    app: &Router,
+    op: &Operator,
+    session: &str,
+    now: u64,
+) -> (TotpSecret, String) {
     let page = html(send(app, "GET", "/account/totp", session, String::new()).await).await;
     let secret = shown_key(&page);
     let confirm = totp::generate_at(&secret, now - 30, Default::default());
@@ -209,6 +217,7 @@ async fn enroll(pool: &Pool, app: &Router, op: &Operator, session: &str, now: u6
         format!("totp_code={confirm}"),
     )
     .await;
+    let session = set_cookie(&resp, SESSION).expect("this browser stays signed in");
     assert!(
         html(resp).await.contains("now on"),
         "the confirming code turns it on"
@@ -224,7 +233,48 @@ async fn enroll(pool: &Pool, app: &Router, op: &Operator, session: &str, now: u6
     assert_eq!(stored.len(), 1);
     assert!(stored[0].starts_with("enc:v1:"), "{}", stored[0]);
     assert!(!stored[0].contains(&secret.to_base32()));
-    secret
+    (secret, session)
+}
+
+/// Turning the second factor on ends the operator's other sessions, which
+/// never gave one; this browser stays signed in.
+async fn enrolling_ends_the_other_sessions(pool: &Pool) {
+    let app = app(pool, false);
+    let op = operator(pool).await;
+    let now = fresh_step().await;
+    let other = password_session(&app, &op).await;
+    let first = password_session(&app, &op).await;
+    let page = |cookie: String| {
+        let app = app.clone();
+        async move { send(&app, "GET", "/orgs", &cookie, String::new()).await }
+    };
+    assert_eq!(page(other.clone()).await.status(), StatusCode::OK);
+    let (_, kept) = enroll(pool, &app, &op, &first, now).await;
+    for old in [other, first] {
+        let resp = page(old).await;
+        assert!(location(&resp).starts_with("/login"), "{}", resp.status());
+    }
+    assert_eq!(page(kept).await.status(), StatusCode::OK, "this browser");
+}
+
+/// The same when a policy makes the operator enroll at sign-in.
+async fn enrolling_at_sign_in_ends_the_older_sessions(pool: &Pool) {
+    let op = operator(pool).await;
+    let now = fresh_step().await;
+    let older = password_session(&app(pool, false), &op).await;
+    let app = app(pool, true);
+    let live = send(&app, "GET", "/orgs", &older, String::new()).await;
+    assert_eq!(live.status(), StatusCode::OK);
+    let pending = set_cookie(&password_step(&app, &op).await, PENDING).expect("pending cookie");
+    let page = html(send(&app, "GET", "/login/totp", &pending, String::new()).await).await;
+    let code = totp::generate_at(&shown_key(&page), now, Default::default());
+    let form = format!("totp_code={code}&next=/orgs");
+    let resp = send(&app, "POST", "/login/totp", &pending, form).await;
+    let session = set_cookie(&resp, SESSION).expect("the code signs in");
+    let old = send(&app, "GET", "/orgs", &older, String::new()).await;
+    assert!(location(&old).starts_with("/login"), "{}", old.status());
+    let new = send(&app, "GET", "/orgs", &session, String::new()).await;
+    assert_eq!(new.status(), StatusCode::OK, "{}", location(&new));
 }
 
 /// Enroll, sign in with a code, refuse a wrong and a replayed one, disable.
@@ -233,7 +283,7 @@ async fn enroll_sign_in_replay_disable(pool: &Pool) {
     let op = operator(pool).await;
     let now = fresh_step().await;
     let session = password_session(&app, &op).await;
-    let secret = enroll(pool, &app, &op, &session, now).await;
+    let (secret, _) = enroll(pool, &app, &op, &session, now).await;
 
     // The password now sets only the pending cookie.
     let resp = password_step(&app, &op).await;
@@ -383,6 +433,37 @@ async fn the_pending_state_opens_no_page(pool: &Pool) {
     assert!(location(&resp).starts_with("/login?"));
 }
 
+/// A logout also ends a sign-in that still waits for its code.
+async fn a_logout_ends_a_waiting_sign_in(pool: &Pool) {
+    let app = app(pool, false);
+    let op = operator(pool).await;
+    let now = fresh_step().await;
+    let session = password_session(&app, &op).await;
+    let (secret, session) = enroll(pool, &app, &op, &session, now).await;
+    let form = |t: u64| {
+        let code = totp::generate_at(&secret, t, Default::default());
+        format!("totp_code={code}&next=/orgs")
+    };
+    let waiting = set_cookie(&password_step(&app, &op).await, PENDING).unwrap();
+    let out = send(&app, "POST", "/logout", &session, String::new()).await;
+    assert_eq!(location(&out), "/login");
+
+    let resp = send(&app, "POST", "/login/totp", &waiting, form(now)).await;
+    assert!(
+        set_cookie(&resp, SESSION).is_none(),
+        "it outlived the logout"
+    );
+    assert!(
+        location(&resp).starts_with("/login?"),
+        "{}",
+        location(&resp)
+    );
+    // A sign-in begun after the logout completes.
+    let fresh = set_cookie(&password_step(&app, &op).await, PENDING).unwrap();
+    let resp = send(&app, "POST", "/login/totp", &fresh, form(now)).await;
+    assert!(set_cookie(&resp, SESSION).is_some(), "{}", location(&resp));
+}
+
 /// Under the required policy, an operator without a device enrolls at sign-in.
 async fn a_required_policy_enrolls_at_sign_in(pool: &Pool) {
     let app = app(pool, true);
@@ -474,11 +555,11 @@ async fn without_a_key_the_page_says_how_to_set_it(pool: &Pool) {
     let op = operator(pool).await;
     let session = password_session(&app, &op).await;
     // Off dev/test, so the saved dev key does not stand in.
-    std::env::set_var("RUSTANGO_ENV", "staging");
-    std::env::remove_var("RUSTANGO_SECRET_KEY");
+    env::set_var("RUSTANGO_ENV", "staging");
+    env::remove_var("RUSTANGO_SECRET_KEY");
     let page = html(send(&app, "GET", "/account/totp", &session, String::new()).await).await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    std::env::remove_var("RUSTANGO_ENV");
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::remove_var("RUSTANGO_ENV");
     assert!(page.contains("openssl rand -base64 48"), "{page}");
     assert!(
         !page.contains("Set it up"),
@@ -493,7 +574,7 @@ async fn another_operator_resets_a_lost_device(pool: &Pool) {
     let lost = operator(pool).await;
     let now = fresh_step().await;
     let session = password_session(&app, &lost).await;
-    enroll(pool, &app, &lost, &session, now).await;
+    let (_, session) = enroll(pool, &app, &lost, &session, now).await;
     let admin = operator(pool).await;
     let admin_session = password_session(&app, &admin).await;
     let lost_id = lost.id.get().copied().unwrap();
@@ -558,6 +639,8 @@ async fn another_operator_resets_a_lost_device(pool: &Pool) {
         "{}",
         location(&retry)
     );
+    // It signed them out, so it is on the trail too.
+    assert_eq!(audit_count(pool, &admin, "operator_totp_reset").await, 2);
     let old = send(&app, "GET", "/orgs", &session, String::new()).await;
     assert!(location(&old).starts_with("/login"), "{}", location(&old));
 }
@@ -569,7 +652,7 @@ async fn a_failing_registry_does_not_judge_the_code(pool: &Pool) {
     let op = operator(pool).await;
     let now = fresh_step().await;
     let session = password_session(&app, &op).await;
-    let secret = enroll(pool, &app, &op, &session, now).await;
+    let (secret, session) = enroll(pool, &app, &op, &session, now).await;
     let pending = set_cookie(&password_step(&app, &op).await, PENDING).expect("pending");
     let right = totp::generate_at(&secret, now, Default::default());
     let form = format!("totp_code={right}");
@@ -603,7 +686,10 @@ tri_dialect_test!(
     scenarios: [
         without_a_key_the_page_says_how_to_set_it,
         enroll_sign_in_replay_disable,
+        enrolling_ends_the_other_sessions,
+        enrolling_at_sign_in_ends_the_older_sessions,
         the_pending_state_opens_no_page,
+        a_logout_ends_a_waiting_sign_in,
         a_required_policy_enrolls_at_sign_in,
         a_code_sign_in_upgrades_a_weak_hash,
         another_operator_resets_a_lost_device,

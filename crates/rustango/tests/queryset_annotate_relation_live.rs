@@ -23,7 +23,7 @@
 use std::collections::HashMap;
 
 use rustango::core::SqlValue;
-use rustango::sql::{Auto, ForeignKey};
+use rustango::sql::{Auto, ForeignKey, Pool};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -64,7 +64,7 @@ fn get_string<'r>(row: &'r HashMap<String, SqlValue>, key: &str) -> &'r str {
 }
 
 /// Insert an author with one book per entry in `page_counts`; return PK.
-async fn seed_author(pool: &rustango::sql::Pool, name: &str, page_counts: &[i64]) -> i64 {
+async fn seed_author(pool: &Pool, name: &str, page_counts: &[i64]) -> i64 {
     let mut author = Author {
         id: Auto::default(),
         name: name.into(),
@@ -84,7 +84,7 @@ async fn seed_author(pool: &rustango::sql::Pool, name: &str, page_counts: &[i64]
 }
 
 /// Seed: Zero=0 books; One=1 book (100p); Three=3 books (10+20+30).
-async fn seed(pool: &rustango::sql::Pool) {
+async fn seed(pool: &Pool) {
     seed_author(pool, "Zero", &[]).await;
     seed_author(pool, "One", &[100]).await;
     seed_author(pool, "Three", &[10, 20, 30]).await;

@@ -155,14 +155,21 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
       
       <div class="topbar-title">
         
-<nav class="breadcrumb" aria-label="breadcrumb">
-  <ol>
-    <li><a href="/">Admin</a></li>
-    <li><a href="/admin/post">Posts</a></li>
-    <li><a href="/admin/post/1">#1</a></li>
-  </ol>
-</nav>
+        <nav class="breadcrumb" aria-label="breadcrumb">
+          <ol>
+            <li><a href="/">Admin</a></li>
+            
 
+
+
+
+<li><a href="/admin/post">Posts</a></li>
+
+<li><a href="/admin/post/1">#1</a></li>
+
+          </ol>
+        </nav>
+        
         
 <h1>Add post</h1>
 <p class="meta"><span class="mono">#1</span><span class="sep" aria-hidden="true">&middot;</span><code>post</code></p>
@@ -361,18 +368,22 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
 </script>
 
 <script id="prepopulated-config" type="application/json">{"slug":["title"]}</script>
+<script id="slug-folds" type="application/json">{"ø":"o"}</script>
 <script nonce="NONCE">
 (function() {
   // Backs `prepopulated_fields`: fill one field from others as you
-  // type. Lowercase + ascii-fold + strip non-[a-z0-9] + collapse into
-  // `-` is deliberately conservative; an app that needs full Unicode
-  // transliteration can replace this script in-place.
+  // type, by the server's slug rule: letters with an ASCII spelling get
+  // it; when nothing is left, the letters stay as they are.
+  var folds = JSON.parse(document.getElementById('slug-folds').textContent);
   function slugify(s) {
-    return String(s)
-      .toLowerCase()
-      .normalize('NFKD')
-      .replace(/[̀-ͯ]/g, '')
+    var lower = String(s).toLowerCase();
+    var ascii = Array.from(lower, function(c) { return folds[c] || c; }).join('')
+      .normalize('NFKD').toLowerCase()
+      .replace(/\p{M}/gu, '')
       .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    return ascii || lower
+      .replace(/[^\p{Alphabetic}\p{N}\p{M}]+/gu, '-')
       .replace(/^-+|-+$/g, '');
   }
   var cfg = JSON.parse(document.getElementById('prepopulated-config').textContent);

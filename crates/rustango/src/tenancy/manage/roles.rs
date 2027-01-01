@@ -5,10 +5,11 @@
 //! `_pool` ORM helpers + `scoped_pool` for schema-mode-aware
 //! pool resolution.
 
+use crate::auth::permissions::Role;
+use crate::sql::Pool;
 use std::io::Write;
 
 use crate::auth::{permissions, User};
-use crate::cli_args::ArgError;
 use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::sql::FetcherPool as _;
@@ -17,7 +18,7 @@ use crate::tenancy::TenantDb;
 
 use super::super::error::TenancyError;
 use super::super::pools::TenantPools;
-use super::args::{next_value, parse, Spec};
+use super::args::{ask_required, parse, Spec};
 
 // ------------------------------------------------------------------ create-role
 
@@ -37,8 +38,8 @@ pub(super) async fn create_role_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 2,
         },
     )?;
-    let slug = parsed.required(0, USAGE)?;
-    let name = parsed.required(1, USAGE)?;
+    let slug = ask_required(&parsed, 0, "Tenant slug: ", USAGE)?;
+    let name = ask_required(&parsed, 1, "Role name: ", USAGE)?;
     let description = parsed
         .value("--description")?
         .unwrap_or_default()
@@ -67,8 +68,8 @@ pub(super) async fn adopt_role_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 2,
         },
     )?;
-    let slug = parsed.required(0, USAGE)?;
-    let name = parsed.required(1, USAGE)?;
+    let slug = ask_required(&parsed, 0, "Tenant slug: ", USAGE)?;
+    let name = ask_required(&parsed, 1, "Role name: ", USAGE)?;
     let pool = tenant_pool_for_slug(pools, &slug).await?;
     let id = permissions::adopt_role(&name, &pool).await?;
     writeln!(w, "role `{name}` (id={id}) on tenant `{slug}` is managed")?;
@@ -108,7 +109,7 @@ pub(super) async fn list_roles_cmd<W: Write + Send, DB: TenantDb>(
     w: &mut W,
 ) -> Result<(), TenancyError> {
     const USAGE: &str = "list-roles <slug>";
-    let slug = parse(
+    let parsed = parse(
         args,
         &Spec {
             verb: "list-roles",
@@ -117,16 +118,19 @@ pub(super) async fn list_roles_cmd<W: Write + Send, DB: TenantDb>(
             valued: &[],
             max_positionals: 1,
         },
-    )?
-    .required(0, USAGE)?;
+    )?;
+    let slug = ask_required(&parsed, 0, "Tenant slug: ", USAGE)?;
     let pool = tenant_pool_for_slug(pools, &slug).await?;
     // List via ORM + per-role count via separate fetches.
     // Trades one JOIN-with-GROUP-BY query for N+1 queries; for the
     // tiny per-tenant role count (usually < 10) the perf delta is
     // unnoticeable, and the code stays tri-dialect without per-
     // dialect SQL.
-    use crate::auth::permissions::{Role, RolePermission};
-    let roles: Vec<Role> = Role::objects().fetch(&pool).await?;
+    use crate::auth::permissions::RolePermission;
+    let roles: Vec<Role> = Role::objects()
+        .order_by(&[("name", false)])
+        .fetch(&pool)
+        .await?;
     if roles.is_empty() {
         writeln!(w, "(no roles on tenant `{slug}`)")?;
         return Ok(());
@@ -191,9 +195,9 @@ async fn role_membership_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 3,
         },
     )?;
-    let slug = parsed.required(0, usage)?;
-    let username = parsed.required(1, usage)?;
-    let role_name = parsed.required(2, usage)?;
+    let slug = ask_required(&parsed, 0, "Tenant slug: ", usage)?;
+    let username = ask_required(&parsed, 1, "Username: ", usage)?;
+    let role_name = ask_required(&parsed, 2, "Role name: ", usage)?;
 
     let pool = tenant_pool_for_slug(pools, &slug).await?;
     let user_id = user_id_by_username(&username, &pool).await?;
@@ -372,59 +376,38 @@ pub(super) async fn seed_permissions_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let mut slug: Option<String> = None;
-    let mut iter = args.iter();
-    while let Some(flag) = iter.next() {
-        match flag.as_str() {
-            "--slug" => slug = Some(next_value(&mut iter, "--slug")?),
-            "--help" | "-h" => {
-                writeln!(
-                    w,
-                    "seed-permissions [--slug <s>]\n  \
-                     Re-run auto_create_permissions for one (with --slug) or every\n  \
-                     active tenant, add missing content types, and ensure the\n  \
-                     permission and API-key tables.\n  \
-                     Idempotent — UNIQUE on (table_name, codename)\n  \
-                     means re-running on a populated catalog is a no-op."
-                )?;
-                return Ok(());
-            }
-            other => {
-                return Err(ArgError::unexpected(
-                    "seed-permissions",
-                    other,
-                    "seed-permissions [--slug <s>]",
-                )
-                .into());
-            }
-        }
-    }
+    const USAGE: &str = "seed-permissions [--slug <s>]\n  \
+        Re-run auto_create_permissions for one (with --slug) or every\n  \
+        active tenant, add missing content types, and ensure the\n  \
+        permission and API-key tables.\n  \
+        Idempotent — UNIQUE on (table_name, codename)\n  \
+        means re-running on a populated catalog is a no-op.";
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "seed-permissions",
+            usage: USAGE,
+            switches: &[],
+            valued: &["--slug"],
+            max_positionals: 0,
+        },
+    )?;
+    let slug = parsed.value("--slug")?;
 
     let registry = pools.registry_pool();
-    let targets: Vec<Org> = if let Some(s) = slug.as_deref() {
-        let orgs: Vec<Org> = Org::objects()
-            .where_(Org::slug.eq(s.to_owned()))
-            .fetch(&registry)
-            .await?;
-        if orgs.is_empty() {
-            return Err(TenancyError::Validation(format!("tenant `{s}` not found")));
-        }
-        orgs
+    let (targets, unreadable) = if let Some(s) = slug {
+        (vec![named_tenant(&registry, s).await?], 0)
     } else {
-        Org::objects()
-            .where_(Org::active.eq(true))
-            .order_by(&[("slug", false)])
-            .fetch(&registry)
-            .await?
+        active_tenants(pools, w).await?
     };
 
-    if targets.is_empty() {
+    if targets.is_empty() && unreadable == 0 {
         writeln!(w, "no active tenants to seed permissions for")?;
         return Ok(());
     }
 
     // One broken tenant must not stop the rest.
-    let mut failures = 0;
+    let mut failures = unreadable;
     for org in &targets {
         match seed_one(pools, org).await {
             Ok(()) => writeln!(w, "seeded `{}`", org.slug)?,
@@ -435,7 +418,7 @@ pub(super) async fn seed_permissions_cmd<W: Write + Send, DB: TenantDb>(
         }
     }
     writeln!(w, "done — {} tenant(s) processed", targets.len())?;
-    super::migrations::tenant_failures(failures, targets.len())
+    super::migrations::tenant_failures(failures, targets.len() + unreadable)
 }
 
 async fn seed_one<DB: TenantDb>(pools: &TenantPools<DB>, org: &Org) -> Result<(), TenancyError> {
@@ -453,21 +436,20 @@ async fn seed_one<DB: TenantDb>(pools: &TenantPools<DB>, org: &Org) -> Result<()
 async fn tenant_pool_for_slug<DB: TenantDb>(
     pools: &TenantPools<DB>,
     slug: &str,
-) -> Result<crate::sql::Pool, TenancyError> {
-    let orgs: Vec<Org> = Org::objects()
-        .where_(Org::slug.eq(slug.to_owned()))
-        .fetch(&pools.registry_pool())
-        .await?;
-    let org = orgs
-        .into_iter()
-        .next()
-        .ok_or_else(|| TenancyError::Validation(format!("tenant `{slug}` not found")))?;
+) -> Result<Pool, TenancyError> {
+    let org = named_tenant(pools.registry(), slug).await?;
     Ok(pools.operator_pool_dyn(&org).await?.0)
+}
+
+async fn named_tenant(registry: &Pool, slug: &str) -> Result<Org, TenancyError> {
+    Org::by_slug(registry, slug)
+        .await?
+        .ok_or_else(|| TenancyError::Validation(format!("tenant `{slug}` not found")))
 }
 
 async fn user_id_by_username(
     username: &str,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<permissions::UserId, TenancyError> {
     let rows = User::objects()
         .where_(User::username.eq(username.to_owned()))
@@ -479,11 +461,7 @@ async fn user_id_by_username(
         .and_then(|u| u.user_id().map_err(Into::into))
 }
 
-async fn role_id_by_name(
-    name: &str,
-    pool: &crate::sql::Pool,
-) -> Result<permissions::RoleId, TenancyError> {
-    use crate::auth::permissions::Role;
+async fn role_id_by_name(name: &str, pool: &Pool) -> Result<permissions::RoleId, TenancyError> {
     let rows = Role::objects()
         .where_(Role::name.eq(name.to_owned()))
         .fetch(pool)
@@ -492,4 +470,18 @@ async fn role_id_by_name(
         .next()
         .ok_or_else(|| TenancyError::Validation(format!("role `{name}` not found")))
         .and_then(|r| r.role_id().map_err(Into::into))
+}
+
+/// The active tenants, and how many rows cannot be read: each is reported to
+/// `w` and counts as a failed tenant, so one never stops the rest.
+async fn active_tenants<W: Write, DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    w: &mut W,
+) -> Result<(Vec<Org>, usize), TenancyError> {
+    let (mut orgs, bad) = crate::tenancy::sweep::active_tenants_reporting(pools).await?;
+    for row in &bad {
+        writeln!(w, "unreadable: {row}")?;
+    }
+    orgs.sort_by(|a, b| a.slug.cmp(&b.slug));
+    Ok((orgs, bad.len()))
 }

@@ -2,6 +2,7 @@
 //! list and tables the app registered. A value cannot get through.
 
 use std::collections::HashSet;
+use std::mem;
 
 use rustango::core::{inventory, ModelEntry};
 
@@ -30,26 +31,14 @@ impl Tables {
     }
 
     fn knows(&self, name: &str) -> bool {
-        self.0.contains(name) || OURS.contains(&name)
+        self.0.contains(name) || is_ours(name)
     }
 }
 
-/// rustango's tables that are no model.
-const OURS: [&str; 13] = [
-    "__rustango_fleet_runs__",
-    "__rustango_migrations__",
-    "__rustango_system_migrations__",
-    "__rustango_tenant_migrations__",
-    "rustango_audit_log",
-    "rustango_cache",
-    "rustango_content_types",
-    "rustango_job_gate",
-    "rustango_job_runs",
-    "rustango_jobs",
-    "rustango_jobs_failed",
-    "rustango_provisioning_runs",
-    "rustango_tenant_databases",
-];
+/// One of rustango's own tables, model or not: no app table may have such a name.
+fn is_ours(name: &str) -> bool {
+    name.trim_start_matches('_').starts_with("rustango_")
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Statement {
@@ -79,7 +68,7 @@ impl Statement {
             let word = match token {
                 Token::Word(word) => word,
                 Token::Quoted(name) => {
-                    if std::mem::take(&mut table_next) {
+                    if mem::take(&mut table_next) {
                         out.table(words.last_part(name), tables);
                     }
                     before.clear();
@@ -98,7 +87,7 @@ impl Statement {
                 }
             };
             let upper = word.to_ascii_uppercase();
-            if std::mem::take(&mut first) {
+            if mem::take(&mut first) {
                 match upper.as_str() {
                     "SET" | "PRAGMA" => out.kind = Kind::SetUp,
                     "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" => {
@@ -127,7 +116,7 @@ impl Statement {
                 "WHERE" | "ON" | "SET" | "VALUES" | "GROUP" | "ORDER" => {
                     (table_next, in_from) = (false, false);
                 }
-                _ if std::mem::take(&mut table_next) => {
+                _ if mem::take(&mut table_next) => {
                     out.table(words.last_part(word), tables);
                 }
                 _ => {}
@@ -280,6 +269,15 @@ mod tests {
             ("ROLLBACK TO SAVEPOINT rustango_sp_1", "ROLLBACK"),
         ] {
             assert_eq!(read(sql), name, "{sql}");
+        }
+    }
+
+    /// A table the core makes without a model has its name too.
+    #[test]
+    fn the_frameworks_own_tables_are_named() {
+        for table in ["rustango_jobs", "rustango_events", "__rustango_system_v2"] {
+            let name = read(&format!("SELECT 1 FROM {table}"));
+            assert_eq!(name, format!("SELECT {table}"));
         }
     }
 

@@ -2,6 +2,9 @@
 //! implementation of the canonical form and are frozen: changing one breaks
 //! every ledger that recorded it.
 
+use super::load;
+use std::path::Path;
+
 /// `(file name, text, checksum alg 1)`.
 pub(super) const CHECKSUM_GOLDENS: &[(&str, &str, &str)] = &[
     (
@@ -45,7 +48,7 @@ pub(super) const CHECKSUM_GOLDENS: &[(&str, &str, &str)] = &[
 #[test]
 fn fixtures_load_with_their_golden_checksum() {
     for (name, text, want) in CHECKSUM_GOLDENS {
-        let loaded = super::load::load_file(std::path::Path::new(name), text).unwrap();
+        let loaded = load::load_file(Path::new(name), text).unwrap();
         assert_eq!(loaded.checksum, *want, "{name}");
     }
 }
@@ -75,8 +78,8 @@ const CHECKPOINTS_OF_0_98: &[(&str, &str, &str, &str)] = &[
 fn the_checkpoint_state_hash_is_frozen() {
     use super::state::{HashMemo, State};
     for (name, text, checksum, want) in CHECKPOINTS_OF_0_98 {
-        let loaded = super::load::load_file(std::path::Path::new(name), text)
-            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let loaded =
+            load::load_file(Path::new(name), text).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         assert_eq!(loaded.checksum, *checksum, "{name}");
         let state = State::from_doc(loaded.file.state.expect("a checkpoint has a state"));
         assert_eq!(state.hash(&mut HashMemo::default()), *want, "{name}");

@@ -9,6 +9,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
+use rustango::admin::Builder;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
@@ -34,9 +35,7 @@ async fn setup(pool: &Pool) {
 }
 
 async fn post(pool: &Pool, form: &str) -> (StatusCode, String) {
-    let app = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("")
-        .build();
+    let app = Builder::new(pool.clone()).admin_prefix("").build();
     let req = Request::builder()
         .method("POST")
         .uri("/acd_item")
@@ -82,9 +81,7 @@ async fn absent_defaulted_fields_take_the_column_default(pool: &Pool) {
 }
 
 async fn get(pool: &Pool, uri: &str) -> (StatusCode, String) {
-    let app = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("")
-        .build();
+    let app = Builder::new(pool.clone()).admin_prefix("").build();
     let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
     let res = app.oneshot(req).await.unwrap();
     let status = res.status();

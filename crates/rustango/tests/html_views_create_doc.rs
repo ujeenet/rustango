@@ -7,6 +7,7 @@
 
 #![cfg(all(feature = "template_views", feature = "sqlite"))]
 
+use rustango::templates::extensions;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -106,7 +107,7 @@ async fn the_documented_create_view_inserts_and_shows_a_refusal() {
             fields.contains(&"author_id"),
             "{locale}: the docs' Post needs author_id: {fields:?}"
         );
-        let mut tera = rustango::templates::extensions::html_tera();
+        let mut tera = extensions::html_tera();
         tera.add_raw_template("posts_form.html", &form_template(&md))
             .unwrap();
         let app = CreateView::for_model(Post::SCHEMA, &fields)
@@ -154,7 +155,7 @@ async fn the_documented_named_urls_link_and_redirect() {
         let md = page(locale);
         assert!(md.contains(NAMES), "{locale}: the documented names changed");
         assert!(md.contains(".success_url(\"post-detail\")"), "{locale}");
-        let mut tera = rustango::templates::extensions::html_tera();
+        let mut tera = extensions::html_tera();
         tera.add_raw_template("posts_list.html", &links_template(&md))
             .unwrap();
         let app = CreateView::for_model(Post::SCHEMA, &["title", "body", "author_id"])

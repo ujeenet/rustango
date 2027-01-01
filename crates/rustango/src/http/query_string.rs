@@ -185,6 +185,7 @@ fn append_query_to_allow(headers: &mut HeaderMap) {
 mod tests {
     use super::*;
     use axum::body::Body;
+    use axum::extract::State;
     use axum::routing::get;
     use axum::Router;
     use tower::ServiceExt;
@@ -293,10 +294,7 @@ mod tests {
         #[derive(Clone)]
         struct AppState(&'static str);
 
-        async fn stateful(
-            axum::extract::State(s): axum::extract::State<AppState>,
-            body: String,
-        ) -> String {
+        async fn stateful(State(s): State<AppState>, body: String) -> String {
             format!("{}:{body}", s.0)
         }
 

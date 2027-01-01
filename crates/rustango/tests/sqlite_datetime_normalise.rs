@@ -19,7 +19,7 @@ use chrono::{DateTime, Utc};
 use rustango::core::SqlValue;
 use rustango::migrate::sqlite_datetime::normalise_sqlite_datetimes;
 use rustango::sql::{Auto, Pool};
-use rustango::Model;
+use rustango::{sql, testkit, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "normalise_evt", display = "label")]
@@ -44,7 +44,7 @@ pub struct Evt {
 /// written by a `CURRENT_TIMESTAMP` default.
 async fn legacy_db() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::testkit::create_tables_for::<Evt>(&pool)
+    testkit::create_tables_for::<Evt>(&pool)
         .await
         .expect("create");
 
@@ -61,7 +61,7 @@ async fn legacy_db() -> Pool {
         // Seeded with a bare date, which is also the control: the
         // sweep must leave it alone, and it is in the registry so it
         // would be reached if `targets()` stopped excluding `Date`.
-        rustango::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             "INSERT INTO normalise_evt (label, created_at, born_on) VALUES (?, ?, ?)",
             vec![
                 SqlValue::String(label.to_owned()),
@@ -77,7 +77,7 @@ async fn legacy_db() -> Pool {
 }
 
 async fn stored(pool: &Pool) -> Vec<String> {
-    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(String,)> = sql::raw_query_pool(
         "SELECT CAST(created_at AS TEXT) FROM normalise_evt ORDER BY id",
         Vec::new(),
         pool,
@@ -153,7 +153,7 @@ async fn a_converted_row_compares_against_a_bound_timestamp() {
 }
 
 async fn count_before(pool: &Pool, cutoff: DateTime<Utc>) -> i64 {
-    let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(i64,)> = sql::raw_query_pool(
         "SELECT COUNT(*) FROM normalise_evt WHERE created_at < ?",
         vec![SqlValue::DateTime(cutoff)],
         pool,
@@ -172,7 +172,7 @@ async fn converted_and_native_rows_sort_together() {
 
     // Between "dawn" (06:00) and "noon" (12:00).
     let mid: DateTime<Utc> = "2026-09-19T09:00:00Z".parse().expect("parse");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "INSERT INTO normalise_evt (label, created_at, born_on) VALUES (?, ?, ?)",
         vec![
             SqlValue::String("mid".to_owned()),
@@ -184,7 +184,7 @@ async fn converted_and_native_rows_sort_together() {
     .await
     .expect("insert native");
 
-    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(String,)> = sql::raw_query_pool(
         "SELECT label FROM normalise_evt ORDER BY created_at ASC",
         Vec::new(),
         &pool,
@@ -281,7 +281,7 @@ async fn a_non_sqlite_pool_is_untouched() {
 #[tokio::test]
 async fn a_bare_date_column_is_not_rewritten() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         // Built from the model's own schema, so `born_on` is the
         // registry's `Date` column rather than one this test invented.
         // With a hand-rolled table the exclusion was untestable: the
@@ -295,7 +295,7 @@ async fn a_bare_date_column_is_not_rewritten() {
     )
     .await
     .expect("create");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "INSERT INTO normalise_evt (label, created_at, born_on) \
          VALUES ('x', '2026-09-19 12:00:00', '2026-09-19')",
         Vec::new(),
@@ -306,7 +306,7 @@ async fn a_bare_date_column_is_not_rewritten() {
 
     let out = normalise_sqlite_datetimes(&pool).await.expect("sweep");
 
-    let rows: Vec<(String, String)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(String, String)> = sql::raw_query_pool(
         "SELECT born_on, created_at FROM normalise_evt",
         Vec::new(),
         &pool,
@@ -338,7 +338,7 @@ async fn a_bare_date_column_is_not_rewritten() {
 async fn a_framework_table_is_swept() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
     crate::audit_table(&pool).await;
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "INSERT INTO rustango_audit_log (occurred_at) VALUES ('2026-09-19 12:00:00')",
         Vec::new(),
         &pool,
@@ -361,7 +361,7 @@ async fn a_framework_table_is_swept() {
     // makes about itself; asserting only that leaves a sweep which
     // lists the column and rewrites nothing indistinguishable from one
     // that works.
-    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(String,)> = sql::raw_query_pool(
         "SELECT occurred_at FROM rustango_audit_log",
         Vec::new(),
         &pool,
@@ -379,7 +379,7 @@ async fn a_framework_table_is_swept() {
 /// The real `ensure_table` needs the `audit` feature, and this
 /// suite is about the sweep, not about audit's schema.
 async fn audit_table(pool: &Pool) {
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TABLE rustango_audit_log (occurred_at TEXT NOT NULL)",
         Vec::new(),
         pool,
@@ -403,13 +403,13 @@ async fn audit_table(pool: &Pool) {
 #[tokio::test]
 async fn a_microsecond_value_is_not_touched_by_the_sweep() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::testkit::create_tables_for::<Evt>(&pool)
+    testkit::create_tables_for::<Evt>(&pool)
         .await
         .expect("create");
 
     // Sub-millisecond digits that SQLite's strftime cannot express.
     let precise: DateTime<Utc> = "2026-09-20T08:00:00.413681Z".parse().expect("parse");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "INSERT INTO normalise_evt (label, created_at, born_on) VALUES (?, ?, ?)",
         vec![
             SqlValue::String("precise".to_owned()),
@@ -464,7 +464,7 @@ async fn a_declared_column_that_does_not_exist_yet_is_skipped() {
 
     // The model's table, minus the column the model declares — exactly
     // the window between deploying code and applying its migration.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TABLE normalise_evt (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL)",
         Vec::new(),
         &pool,

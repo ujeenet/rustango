@@ -6,6 +6,7 @@
 #[allow(dead_code)]
 mod common;
 
+use std::env;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -49,10 +50,10 @@ async fn recorder() -> Recorder {
     let one = ONE.lock().await;
     EXPORT.get_or_init(|| {
         let collector = Collector::start();
-        std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", &collector.url);
-        std::env::set_var("OTEL_METRICS_EXPORTER", "none");
-        std::env::set_var("OTEL_BSP_SCHEDULE_DELAY", "20");
-        std::env::set_var(
+        env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", &collector.url);
+        env::set_var("OTEL_METRICS_EXPORTER", "none");
+        env::set_var("OTEL_BSP_SCHEDULE_DELAY", "20");
+        env::set_var(
             "RUSTANGO_SECRET_KEY",
             "a-key-for-the-telemetry-tests-0123456789abcdef",
         );

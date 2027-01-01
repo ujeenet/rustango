@@ -19,9 +19,13 @@
 //! }
 //! ```
 
+use crate::auth::{bearer, ApiKeyId};
+#[cfg(feature = "mcp")]
+use crate::mcp::auth::McpAgent;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
+use std::convert::Infallible;
 
 use crate::core::tenant::TenantSlug;
 use crate::core::{AgentId, UserId};
@@ -171,7 +175,7 @@ impl Principal {
             });
         }
         #[cfg(feature = "mcp")]
-        if let Some(agent) = parts.extensions.get::<crate::mcp::auth::McpAgent>() {
+        if let Some(agent) = parts.extensions.get::<McpAgent>() {
             return agent
                 .user_id
                 .map(|owner| Self::agent(owner, agent.agent_id, agent.tenant_binding()));
@@ -197,7 +201,8 @@ pub struct Unauthenticated;
 
 impl IntoResponse for Unauthenticated {
     fn into_response(self) -> Response {
-        crate::http::api_errors::ApiError::unauthorized("authentication required").into_response()
+        let err = crate::http::api_errors::ApiError::unauthorized("authentication required");
+        bearer::challenge(err.into_response(), bearer::Sent::Nothing)
     }
 }
 
@@ -215,7 +220,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Principal {
 pub struct OptionalPrincipal(pub Option<Principal>);
 
 impl<S: Send + Sync> FromRequestParts<S> for OptionalPrincipal {
-    type Rejection = std::convert::Infallible;
+    type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         Ok(Self(Principal::from_parts(parts)))
@@ -226,11 +231,7 @@ impl<S: Send + Sync> FromRequestParts<S> for OptionalPrincipal {
 /// a session cookie must not stand in for either.
 pub(crate) fn non_user_credential(parts: &Parts) -> bool {
     #[cfg(feature = "mcp")]
-    if parts
-        .extensions
-        .get::<crate::mcp::auth::McpAgent>()
-        .is_some()
-    {
+    if parts.extensions.get::<McpAgent>().is_some() {
         return true;
     }
     parts.extensions.get::<AuthenticatedUser>().is_none() && Principal::from_parts(parts).is_some()
@@ -257,6 +258,7 @@ mod tests {
     async fn the_rejection_is_an_api_error() {
         let r = Unauthenticated.into_response();
         assert_eq!(r.status(), axum::http::StatusCode::UNAUTHORIZED);
+        assert!(r.headers().contains_key("www-authenticate"));
         let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
         let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(v["error"], "unauthorized");
@@ -325,7 +327,7 @@ pub struct AuthenticatedUser {
     id: UserId,
     username: String,
     is_superuser: bool,
-    api_key: Option<crate::auth::ApiKeyId>,
+    api_key: Option<ApiKeyId>,
 }
 
 impl AuthenticatedUser {
@@ -343,14 +345,14 @@ impl AuthenticatedUser {
 
     /// Record the API key that proved this user.
     #[must_use]
-    pub(crate) fn via_api_key(mut self, key: crate::auth::ApiKeyId) -> Self {
+    pub(crate) fn via_api_key(mut self, key: ApiKeyId) -> Self {
         self.api_key = Some(key);
         self
     }
 
     /// The API key that proved this user, if one did.
     #[must_use]
-    pub fn api_key_id(&self) -> Option<&crate::auth::ApiKeyId> {
+    pub fn api_key_id(&self) -> Option<&ApiKeyId> {
         self.api_key.as_ref()
     }
 
@@ -405,7 +407,7 @@ impl AuthenticatedUser {
 pub struct CurrentUser(pub Option<AuthenticatedUser>);
 
 impl<S: Send + Sync> FromRequestParts<S> for CurrentUser {
-    type Rejection = std::convert::Infallible;
+    type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         Ok(CurrentUser(

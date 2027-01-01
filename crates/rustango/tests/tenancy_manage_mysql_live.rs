@@ -12,7 +12,7 @@
 #![cfg(all(feature = "mysql", feature = "tenancy"))]
 
 use rustango::sql::sqlx;
-use rustango::tenancy::TenantPools;
+use rustango::tenancy::{manage, TenantPools};
 
 #[path = "support/scratch_db.rs"]
 mod scratch_db;
@@ -58,7 +58,7 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_mysql() {
     // (`BIGINT AUTO_INCREMENT PRIMARY KEY`, `DATETIME(6)`, `JSON`,
     // backtick identifiers) — not PG-flavored `BIGSERIAL` / `TIMESTAMPTZ`.
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
+    manage::run_with_writer(
         &pools,
         &url,
         migrations_dir.path(),
@@ -91,7 +91,7 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_mysql() {
     // on SQLite — MySQL bypass would manifest the same way if the runner
     // emitted PG-only `BIGSERIAL`).
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
+    manage::run_with_writer(
         &pools,
         &url,
         migrations_dir.path(),
@@ -117,7 +117,7 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_mysql() {
 
     // Step 4: list-tenants should now show `acme`.
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
+    manage::run_with_writer(
         &pools,
         &url,
         migrations_dir.path(),
@@ -139,7 +139,7 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_mysql() {
         let (url, dir) = (url.clone(), migrations_dir.path().to_owned());
         async move {
             let mut buf: Vec<u8> = Vec::new();
-            rustango::tenancy::manage::run_with_writer(pools, &url, &dir, args, &mut buf)
+            manage::run_with_writer(pools, &url, &dir, args, &mut buf)
                 .await
                 .map(|()| String::from_utf8_lossy(&buf).into_owned())
         }
@@ -178,7 +178,7 @@ async fn tenancy_manage_run_rejects_schema_mode_on_mysql_with_friendly_error() {
     let migrations_dir = tempfile::tempdir().expect("migrations tempdir");
 
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
+    manage::run_with_writer(
         &pools,
         &url,
         migrations_dir.path(),
@@ -189,7 +189,7 @@ async fn tenancy_manage_run_rejects_schema_mode_on_mysql_with_friendly_error() {
     .expect("migrate-registry");
 
     let mut buf: Vec<u8> = Vec::new();
-    let err = rustango::tenancy::manage::run_with_writer(
+    let err = manage::run_with_writer(
         &pools,
         &url,
         migrations_dir.path(),

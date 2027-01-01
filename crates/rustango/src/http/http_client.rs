@@ -61,11 +61,12 @@
 //! [`HttpClientBuilder::egress`]: crate::http::http_client::HttpClientBuilder::egress
 //! [`Egress`]: crate::http::outbound::Egress
 
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ::reqwest::header::{
-    HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE, LOCATION, RETRY_AFTER,
+    HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE, LOCATION,
 };
 use ::reqwest::{Method, Response, StatusCode, Url};
 use serde::Serialize;
@@ -96,7 +97,7 @@ pub enum HttpError {
 impl HttpError {
     fn transport(e: ::reqwest::Error) -> Self {
         // A URL can hold credentials or a token; callers name the target.
-        Self::Reqwest(crate::http::reqwest::chain(&e.without_url()))
+        Self::Reqwest(reqwest::chain_without_url(e))
     }
 }
 
@@ -136,8 +137,8 @@ type RuleFn = dyn Fn(StatusCode, &HeaderMap) -> bool + Send + Sync;
 #[derive(Clone)]
 struct RetryRule(Arc<RuleFn>);
 
-impl std::fmt::Debug for RetryRule {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for RetryRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("custom")
     }
 }
@@ -434,7 +435,6 @@ impl HttpClientBuilder {
         let ua = self
             .user_agent
             .unwrap_or_else(|| concat!("rustango-http/", env!("CARGO_PKG_VERSION")).to_owned());
-        let ua = HeaderValue::from_str(&ua).map_err(|e| HttpError::Header(e.to_string()))?;
         let login = match self.credentials {
             Some(credentials) => {
                 let egress = match credentials.egress.clone().or_else(|| self.egress.clone()) {
@@ -445,6 +445,7 @@ impl HttpClientBuilder {
                     timeout: Some(timeout),
                     connect_timeout: Some(connect),
                     egress: Some(egress),
+                    user_agent: Some(ua.clone()),
                     ..Self::default()
                 };
                 Some(Arc::new(Login {
@@ -455,6 +456,7 @@ impl HttpClientBuilder {
             None => None,
         };
 
+        let ua = HeaderValue::from_str(&ua).map_err(|e| HttpError::Header(e.to_string()))?;
         // The User-Agent is ours, so it stays on the client across origins.
         let mut default_headers = self.default_headers;
         default_headers.remove(::reqwest::header::USER_AGENT);
@@ -648,7 +650,17 @@ impl HttpClient {
         let policy = &self.policy;
         let mut attempt: u32 = 0;
         loop {
-            let mut req = self.transport.request(hop.method.clone(), &hop.url).await?;
+            let may_retry = retry_on && attempt < policy.max_retries;
+            let mut req = match self.transport.request(hop.method.clone(), &hop.url).await {
+                Ok(req) => req,
+                // The checked client looks the name up itself: retried as any DNS error.
+                Err(HttpError::Target(e)) if may_retry && e.is_transient() => {
+                    tokio::time::sleep(policy.backoff_for(attempt)).await;
+                    attempt += 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             if let Some(ct) = &hop.content_type {
                 req = req.header(CONTENT_TYPE, ct.clone());
             }
@@ -673,7 +685,7 @@ impl HttpClient {
                     {
                         login.credentials.refused(sent).await;
                     }
-                    if retry_on && attempt < policy.max_retries && policy.retries(&resp) {
+                    if may_retry && policy.retries(&resp) {
                         let backoff = retry_after(&resp, policy)
                             .unwrap_or_else(|| policy.backoff_for(attempt));
                         attempt += 1;
@@ -683,7 +695,7 @@ impl HttpClient {
                     return Ok(resp);
                 }
                 Err(e) => {
-                    if retry_on && attempt < policy.max_retries && is_transport_retryable(&e) {
+                    if may_retry && is_transport_retryable(&e) {
                         let backoff = policy.backoff_for(attempt);
                         attempt += 1;
                         tokio::time::sleep(backoff).await;
@@ -709,17 +721,19 @@ fn retry_after(resp: &Response, policy: &RetryPolicy) -> Option<Duration> {
     if !policy.honor_retry_after {
         return None;
     }
-    let raw = resp.headers().get(RETRY_AFTER)?.to_str().ok()?;
-    // RFC 7231 allows seconds or an HTTP-date. Only seconds are supported.
-    let secs: u64 = raw.trim().parse().ok()?;
-    Some(Duration::from_secs(secs).min(policy.max_backoff))
+    let wait = reqwest::retry_after(resp.headers(), chrono::Utc::now())?;
+    Some(wait.min(policy.max_backoff))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::routing::{get, post};
-    use axum::Router;
+    use axum::body::Body;
+    use axum::extract::Path;
+    use axum::http::Request;
+    use axum::routing::{get, post, MethodRouter};
+    use axum::{body, routing, Router};
+    use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc as StdArc;
     use tokio::net::TcpListener;
@@ -876,7 +890,7 @@ mod tests {
         // body, proving QUERY went out with its body.
         let app = Router::new().route(
             "/",
-            axum::routing::any(|m: Method, body: String| async move { format!("{m}:{body}") }),
+            routing::any(|m: Method, body: String| async move { format!("{m}:{body}") }),
         );
         let (url, srv) = start(app).await;
 
@@ -1055,22 +1069,44 @@ mod tests {
         srv.abort();
     }
 
+    /// The header may be an HTTP date, and `max_backoff` caps it.
+    #[test]
+    fn retry_after_reads_a_date() {
+        let policy = RetryPolicy {
+            max_backoff: Duration::from_secs(60),
+            ..RetryPolicy::default()
+        };
+        let of = |v: String| {
+            let resp = axum::http::Response::builder()
+                .header("retry-after", v)
+                .body("")
+                .unwrap();
+            retry_after(&resp.into(), &policy)
+        };
+        let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
+        let date = |at| crate::text::http_date::http_date(at);
+        let wait = of(date(now + 30)).expect("a date is read");
+        assert!((25..=30).contains(&wait.as_secs()), "{wait:?}");
+        assert_eq!(of(date(now + 900)), Some(Duration::from_secs(60)));
+        assert_eq!(of(date(now - 900)), Some(Duration::ZERO));
+        assert_eq!(of("7".into()), Some(Duration::from_secs(7)));
+        assert_eq!(of("soon".into()), None);
+    }
+
     #[tokio::test]
     async fn json_body_sets_content_type_and_serializes() {
         // Echo back the body so we can verify both are right.
         let app = Router::new().route(
             "/",
-            post(|req: axum::http::Request<axum::body::Body>| async move {
+            post(|req: Request<Body>| async move {
                 let ct = req
                     .headers()
                     .get("content-type")
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("")
                     .to_owned();
-                let body = axum::body::to_bytes(req.into_body(), 1 << 16)
-                    .await
-                    .unwrap();
-                axum::Json(serde_json::json!({"ct": ct, "body": String::from_utf8_lossy(&body)}))
+                let body = body::to_bytes(req.into_body(), 1 << 16).await.unwrap();
+                axum::Json(json!({"ct": ct, "body": String::from_utf8_lossy(&body)}))
             }),
         );
         let (url, srv) = start(app).await;
@@ -1078,7 +1114,7 @@ mod tests {
         let client = HttpClient::builder().build().unwrap();
         let resp = client
             .post(url)
-            .json(&serde_json::json!({"k": "v"}))
+            .json(&json!({"k": "v"}))
             .unwrap()
             .send()
             .await
@@ -1093,7 +1129,7 @@ mod tests {
     async fn user_agent_default_includes_crate_version() {
         let app = Router::new().route(
             "/",
-            get(|req: axum::http::Request<axum::body::Body>| async move {
+            get(|req: Request<Body>| async move {
                 req.headers()
                     .get("user-agent")
                     .and_then(|v| v.to_str().ok())
@@ -1114,7 +1150,7 @@ mod tests {
     async fn user_agent_override_takes_precedence() {
         let app = Router::new().route(
             "/",
-            get(|req: axum::http::Request<axum::body::Body>| async move {
+            get(|req: Request<Body>| async move {
                 req.headers()
                     .get("user-agent")
                     .and_then(|v| v.to_str().ok())
@@ -1138,8 +1174,8 @@ mod tests {
         status: axum::http::StatusCode,
         to: String,
         hits: StdArc<AtomicUsize>,
-    ) -> axum::routing::MethodRouter {
-        axum::routing::any(move || {
+    ) -> MethodRouter {
+        routing::any(move || {
             let (to, hits) = (to.clone(), hits.clone());
             async move {
                 hits.fetch_add(1, Ordering::SeqCst);
@@ -1149,16 +1185,14 @@ mod tests {
     }
 
     /// Echoes the named request header, or "" when absent.
-    fn echo(name: &'static str) -> axum::routing::MethodRouter {
-        axum::routing::any(
-            move |req: axum::http::Request<axum::body::Body>| async move {
-                req.headers()
-                    .get(name)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_owned()
-            },
-        )
+    fn echo(name: &'static str) -> MethodRouter {
+        routing::any(move |req: Request<Body>| async move {
+            req.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned()
+        })
     }
 
     #[tokio::test]
@@ -1234,12 +1268,10 @@ mod tests {
         let (other_url, other_srv) = start(other).await;
         let app = Router::new().route(
             "/{to}",
-            axum::routing::get(
-                move |axum::extract::Path(to): axum::extract::Path<String>| {
-                    let loc = format!("{other_url}/{to}");
-                    async move { (axum::http::StatusCode::FOUND, [("location", loc)]) }
-                },
-            ),
+            routing::get(move |Path(to): Path<String>| {
+                let loc = format!("{other_url}/{to}");
+                async move { (axum::http::StatusCode::FOUND, [("location", loc)]) }
+            }),
         );
         let (url, srv) = start(app).await;
 
@@ -1264,21 +1296,17 @@ mod tests {
     }
 
     /// Echoes method, Content-Type and body.
-    fn echo_request() -> axum::routing::MethodRouter {
-        axum::routing::any(
-            |m: Method, req: axum::http::Request<axum::body::Body>| async move {
-                let ct = req
-                    .headers()
-                    .get("content-type")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_owned();
-                let body = axum::body::to_bytes(req.into_body(), 1 << 16)
-                    .await
-                    .unwrap();
-                format!("{m} {ct} {}", String::from_utf8_lossy(&body))
-            },
-        )
+    fn echo_request() -> MethodRouter {
+        routing::any(|m: Method, req: Request<Body>| async move {
+            let ct = req
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
+            let body = body::to_bytes(req.into_body(), 1 << 16).await.unwrap();
+            format!("{m} {ct} {}", String::from_utf8_lossy(&body))
+        })
     }
 
     #[tokio::test]
@@ -1309,7 +1337,7 @@ mod tests {
         let json = |path: &str| {
             client
                 .post(format!("{url}{path}"))
-                .json(&serde_json::json!({"k": 1}))
+                .json(&json!({"k": 1}))
                 .unwrap()
         };
         assert_eq!(send(json("/307")).await, r#"POST application/json {"k":1}"#);
@@ -1431,7 +1459,7 @@ mod tests {
         );
         let (url, srv) = start(app).await;
 
-        let egress = crate::http::outbound::Egress::public().unwrap();
+        let egress = Egress::public().unwrap();
         let client = HttpClient::builder().egress(egress).build().unwrap();
         let err = client.get(url).send().await.unwrap_err();
         assert!(
@@ -1439,6 +1467,38 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(hits.load(Ordering::SeqCst), 0);
+        srv.abort();
+    }
+
+    /// The egress check looks the name up before the request; a failed
+    /// lookup is retried like any other transport error.
+    #[tokio::test]
+    async fn a_failed_lookup_under_an_egress_guard_is_retried() {
+        use crate::http::outbound::{self, Allowlist, TargetPolicy};
+
+        let (url, srv) = start(Router::new().route("/", get(|| async { "ok" }))).await;
+        let url = url.replace("127.0.0.1", "localhost");
+        let egress = outbound::shared(TargetPolicy::Public(Allowlist::parse("localhost"))).unwrap();
+        let client = HttpClient::builder()
+            .egress(egress)
+            .retry_policy(RetryPolicy {
+                max_retries: 1,
+                initial_backoff: Duration::from_millis(1),
+                ..RetryPolicy::default()
+            })
+            .build()
+            .unwrap();
+
+        outbound::FAILING_LOOKUPS.with(|n| n.set(1));
+        assert_eq!(client.get(url.clone()).send().await.unwrap().status(), 200);
+
+        // A verb that is not safe to repeat is not.
+        outbound::FAILING_LOOKUPS.with(|n| n.set(1));
+        let err = client.post(url).send().await.unwrap_err();
+        assert!(
+            matches!(err, HttpError::Target(TargetError::Dns(_))),
+            "{err:?}"
+        );
         srv.abort();
     }
 

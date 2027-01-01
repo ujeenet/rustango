@@ -13,12 +13,16 @@
 //!
 //! [`register_mcp_tool!`]: crate::register_mcp_tool
 
+use super::progress::ProgressReporter;
+use crate::orm::audit;
+use crate::orm::audit::AuditSource;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
 use serde_json::{json, Value};
 
-use crate::sql::Pool;
+use crate::sql::{ExecError, Pool};
 
 use super::auth::McpAgent;
 use super::types::{codes, JsonRpcError};
@@ -34,7 +38,7 @@ pub struct McpContext {
     pub agent: McpAgent,
     /// Where to report progress. Active only when the caller sent a
     /// `progressToken`.
-    pub progress: super::progress::ProgressReporter,
+    pub progress: ProgressReporter,
     /// The cancellation flag. Poll `is_cancelled()` at await points.
     pub cancel: super::progress::CancelToken,
 }
@@ -69,8 +73,8 @@ impl McpError {
     }
 }
 
-impl std::fmt::Display for McpError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for McpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.message)
     }
 }
@@ -78,8 +82,8 @@ impl std::error::Error for McpError {}
 
 /// A database error inside a handler becomes an internal error; its
 /// text is logged, not sent to the agent.
-impl From<crate::sql::ExecError> for McpError {
-    fn from(e: crate::sql::ExecError) -> Self {
+impl From<ExecError> for McpError {
+    fn from(e: ExecError) -> Self {
         let e = JsonRpcError::internal_logged(e);
         Self::new(e.code, e.message)
     }
@@ -215,7 +219,7 @@ pub(crate) async fn call_tool_with(
     // Both are scoped to the calling agent, so no other agent can
     // touch them, and the guard clears the registry entry on drop
     // even when the handler panics.
-    ctx.progress = super::progress::ProgressReporter::for_agent(
+    ctx.progress = ProgressReporter::for_agent(
         super::progress::progress_token(&params),
         tenant.namespace(),
         agent_id,
@@ -232,7 +236,7 @@ pub(crate) async fn call_tool_with(
     audit_tool_call(&ctx.pool, agent_id, &name, &args).await;
 
     // What the tool writes is audited under the agent, not as `system`.
-    let run = crate::orm::audit::with_tenant_source(
+    let run = audit::with_tenant_source(
         audit_source(agent_id),
         tenant.slug.clone(),
         (tool.handler)(ctx, args),
@@ -353,8 +357,8 @@ fn audit_arguments(args: &Value) -> Value {
 }
 
 /// The audit source of a call and of every write its handler makes.
-fn audit_source(agent_id: i64) -> crate::orm::audit::AuditSource {
-    crate::orm::audit::AuditSource::Custom(format!("mcp:agent:{agent_id}"))
+fn audit_source(agent_id: i64) -> AuditSource {
+    AuditSource::Custom(format!("mcp:agent:{agent_id}"))
 }
 
 /// Audit a tool call, best effort: a failure here never fails the
@@ -368,7 +372,7 @@ async fn audit_tool_call(pool: &Pool, agent_id: i64, tool: &str, args: &Value) {
         audit_source(agent_id),
         json!({ "tool": tool, "arguments": audit_arguments(args) }),
     );
-    if let Err(e) = crate::orm::audit::emit_security(pool, &entry).await {
+    if let Err(e) = audit::emit_security(pool, &entry).await {
         tracing::warn!(target: "rustango::mcp::tools", error = %e, tool, "mcp tools/call audit not recorded");
     }
 }
@@ -522,7 +526,7 @@ mod tests {
     /// A database error reaches the log, not the agent.
     #[test]
     fn exec_error_text_is_not_sent_to_the_agent() {
-        let e: McpError = crate::sql::ExecError::from(crate::sql::sqlx::Error::Protocol(
+        let e: McpError = ExecError::from(crate::sql::sqlx::Error::Protocol(
             "relation \"secret_table\" does not exist".into(),
         ))
         .into();

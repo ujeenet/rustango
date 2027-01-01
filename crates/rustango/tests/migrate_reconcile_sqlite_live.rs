@@ -14,8 +14,10 @@
 //!
 //! SQLite on a temp file, so every pool connection sees the same database.
 
+use rustango::testkit::sql;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::{env, fs, process};
 
 use rustango::migrate::{
     self, file, Migration, Operation, SchemaChange, SchemaSnapshot, TableSnapshot,
@@ -28,9 +30,9 @@ const LEDGER: &str = "__rustango_migrations__";
 
 async fn sqlite_pool() -> (Pool, PathBuf) {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let mut path = std::env::temp_dir();
-    path.push(format!("rustango_reconcile_{}_{n}.db", std::process::id()));
-    let _ = std::fs::remove_file(&path);
+    let mut path = env::temp_dir();
+    path.push(format!("rustango_reconcile_{}_{n}.db", process::id()));
+    let _ = fs::remove_file(&path);
     let url = format!("sqlite:{}?mode=rwc", path.display());
     let sq = rustango::sql::SqlitePool::connect(&url)
         .await
@@ -73,10 +75,10 @@ fn mig(name: &str, tables: &[&str], replaces: &[&str]) -> Migration {
 
 fn fresh_dir() -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let mut dir = std::env::temp_dir();
-    dir.push(format!("rustango_reconcile_dir_{}_{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let mut dir = env::temp_dir();
+    dir.push(format!("rustango_reconcile_dir_{}_{n}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
     dir
 }
 
@@ -86,7 +88,7 @@ fn write(dir: &Path, m: &Migration) {
 
 async fn ledger_names(pool: &Pool) -> Vec<String> {
     let sq = pool.as_sqlite().expect("sqlite pool");
-    rustango::testkit::sql::query(&format!("SELECT name FROM {LEDGER} ORDER BY name"))
+    sql::query(&format!("SELECT name FROM {LEDGER} ORDER BY name"))
         .fetch_all(sq)
         .await
         .unwrap()
@@ -107,8 +109,8 @@ async fn table_exists(pool: &Pool, table: &str) -> bool {
 
 fn cleanup(pool: Pool, path: &Path, dir: &Path) {
     drop(pool);
-    let _ = std::fs::remove_file(path);
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = fs::remove_file(path);
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// **Fresh database** — nothing applied, no tables. The squash is the only
@@ -187,7 +189,7 @@ async fn squash_fakes_when_tables_exist_but_ledger_is_empty() {
     // Tables exist with data, but nothing is recorded in the ledger.
     let sq = pool.as_sqlite().expect("sqlite pool");
     for t in ["sq3_a", "sq3_b"] {
-        rustango::testkit::sql::query(&format!("CREATE TABLE {t} (id INTEGER PRIMARY KEY)"))
+        sql::query(&format!("CREATE TABLE {t} (id INTEGER PRIMARY KEY)"))
             .execute(sq)
             .await
             .unwrap();
@@ -307,7 +309,7 @@ async fn migrate_to_reconciles_a_squash() {
     migrate::migrate(&pool, &dir).await.unwrap();
 
     for name in ["0001_a", "0002_b"] {
-        std::fs::remove_file(dir.join(format!("{name}.json"))).unwrap();
+        fs::remove_file(dir.join(format!("{name}.json"))).unwrap();
     }
     write(
         &dir,

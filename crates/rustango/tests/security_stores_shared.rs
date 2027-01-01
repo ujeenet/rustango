@@ -10,6 +10,8 @@
     feature = "testkit"
 ))]
 
+use axum::Router;
+use rustango::cache;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +27,7 @@ async fn the_shared_cache_backs_the_stores_and_boot_stays_quiet() {
         .unwrap();
     let cache = DatabaseCache::new(pool, "rustango_cache");
     cache.ensure_table().await.unwrap();
-    assert!(rustango::cache::configure_shared(Arc::new(cache)));
+    assert!(cache::configure_shared(Arc::new(cache)));
 
     assert!(!account_lockout::shared().is_process_local());
     assert!(!login_throttle::shared().is_process_local());
@@ -36,9 +38,9 @@ async fn the_shared_cache_backs_the_stores_and_boot_stays_quiet() {
         .with_writer(log.clone())
         .finish();
     tracing::subscriber::with_default(sub, || {
-        let _app: axum::Router =
-            axum::Router::new().rate_limit(RateLimitLayer::global(5, Duration::from_secs(60)));
-        rustango::cache::warn_weak_stores();
+        let _app: Router =
+            Router::new().rate_limit(RateLimitLayer::global(5, Duration::from_secs(60)));
+        cache::warn_weak_stores();
     });
     let out = log.contents();
     assert!(!out.contains("counts in this process"), "{out}");
@@ -101,7 +103,7 @@ mod tenants {
     /// `KeyBy::Tenant` and `KeyBy::User` count each tenant apart on the shared cache.
     pub(super) async fn a_spent_limit_in_one_tenant_leaves_another_open() {
         for key_by in [KeyBy::Tenant, KeyBy::User] {
-            let app: axum::Router = axum::Router::new()
+            let app: Router = Router::new()
                 .route("/", axum::routing::get(|| async { "ok" }))
                 .rate_limit(RateLimitLayer::keyed(
                     key_by.clone(),

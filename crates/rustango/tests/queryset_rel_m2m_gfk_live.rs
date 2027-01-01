@@ -14,7 +14,12 @@
 
 #![allow(dead_code)]
 
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use rustango::orm::contenttypes::ContentType;
 use rustango::prelude::*;
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use rustango::sql::Auto;
+use rustango::sql::Pool;
 use std::collections::HashMap;
 
 use rustango::core::SqlValue;
@@ -109,7 +114,7 @@ fn get_i64_opt(row: &HashMap<String, SqlValue>, key: &str) -> Option<i64> {
 /// The shared assertions, run against an already-seeded pool (see
 /// [`seed_sql`] for the fixture). A gcomment under a *different* content
 /// type must be excluded by the GFK discriminator — that's article `R`.
-async fn assert_relations(pool: &rustango::sql::Pool) {
+async fn assert_relations(pool: &Pool) {
     // --- M2M counts: A=2, B=1, C=0 ---
     let by_post: HashMap<String, i64> = Post::objects()
         .annotate_count("tags")
@@ -206,10 +211,9 @@ async fn assert_relations(pool: &rustango::sql::Pool) {
 
 /// The shared database's content-type table still hands out ids afterwards.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-async fn content_types_still_take_auto_ids(pool: &rustango::sql::Pool) {
-    use rustango::orm::contenttypes::ContentType;
+async fn content_types_still_take_auto_ids(pool: &Pool) {
     let mut ct = ContentType {
-        id: rustango::sql::Auto::default(),
+        id: Auto::default(),
         app_label: "rmg".into(),
         model_name: "probe".into(),
         table: "rmg_probe".into(),
@@ -244,8 +248,8 @@ fn seed_sql(article_ct: i64, other_ct: i64) -> Vec<String> {
 /// On a shared database: the framework's own content-type table, with the
 /// article and decoy rows given auto ids. Returns `(article, other)` ids.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-async fn seed_content_types(pool: &rustango::sql::Pool) -> (i64, i64) {
-    use rustango::orm::contenttypes::{self, ContentType};
+async fn seed_content_types(pool: &Pool) -> (i64, i64) {
+    use rustango::orm::contenttypes;
     contenttypes::ensure_table(pool)
         .await
         .expect("content type table");
@@ -253,7 +257,7 @@ async fn seed_content_types(pool: &rustango::sql::Pool) -> (i64, i64) {
     let mut ids = Vec::new();
     for (model, table) in [("article", "rmg_article"), ("other", "rmg_other")] {
         let mut ct = ContentType {
-            id: rustango::sql::Auto::default(),
+            id: Auto::default(),
             app_label: "rmg".into(),
             model_name: model.into(),
             table: table.into(),
@@ -266,8 +270,8 @@ async fn seed_content_types(pool: &rustango::sql::Pool) -> (i64, i64) {
 
 /// Only this suite's `rmg` rows: other suites share the table, so it is never dropped.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-async fn clear_content_types(pool: &rustango::sql::Pool) {
-    rustango::orm::contenttypes::ContentType::delete_where("app_label", "rmg", pool)
+async fn clear_content_types(pool: &Pool) {
+    ContentType::delete_where("app_label", "rmg", pool)
         .await
         .expect("clear rmg content types");
 }

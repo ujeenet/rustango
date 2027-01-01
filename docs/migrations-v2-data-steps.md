@@ -102,15 +102,18 @@ Things to know:
   `filter_is_null`, `order_by(column, desc)`, `limit(n)` (filters are ANDed), then `fetch(ctx)`,
   `count(ctx)` or `exists(ctx)`. `fetch` returns `HistRow`s: `get(column)`, `key(column)`, `iter()`. A cell that
   does not read as its column's type is an error, never `NULL`.
-- **Writing:** `update(ctx, &[(column, value)])` and `delete(ctx)` on a query; `insert`, `insert_ignore`,
+- **Writing:** `update(ctx, &[(column, value)])` and `delete(ctx)` on a query, where `limit(n)` changes at most `n` rows
+  (the table needs a primary key of one column); `insert`, `insert_ignore`,
   `upsert(ctx, &[conflict columns], row)` and `insert_many` on the table. An `update` of `table.column` needs that
   entry (or the whole `table`) in `write`; `insert` and `delete` need the whole table. Generated and sealed
   columns refuse writes.
 - **Values are `SqlValue`s and only widen:** `I16` into an `i32` or `i64` column, `F32` into `f64`, and `Null`
   into a nullable column. Anything else (a `F64` into a `decimal`, an `I64` into an `i32`) is refused:
-  convert first (for example with `Decimal::from_f64`).
+  convert first (for example with `Decimal::from_f64`). A text longer than its column's `max_length` is refused too,
+  on every database.
 - **Auto keys:** leave an auto integer key out of an insert. To write one, call `.reset_sequence()` on the table;
-  on PostgreSQL the sequence then moves past it at the end of the unit. An auto uuid key gets a v7 uuid.
+  on PostgreSQL the sequence then moves past it at the end of the unit. An auto uuid key gets a v7 uuid,
+  an automatic creation or update time gets the time of the step.
 - **No pools.** Any call that takes your app's `Pool` (a model's `save()`, a queryset) fails inside a step with
   "a migration data step cannot use a pool"; the step reads and writes only through `ctx`.
 - **A failed statement poisons the unit.** If a statement fails and the step carries on, the unit is rolled

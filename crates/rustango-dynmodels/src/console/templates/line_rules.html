@@ -1,0 +1,3 @@
+{# Hide what the chosen type of a column does not use. #}
+@supports selector(:has(*)) { .dyn-line:not(:has(option[value=link]:checked)) .only-link { display: none; } }
+@supports selector(:has(*)) { .dyn-line:not(:has(option[value=text]:checked, option[value=long_text]:checked)) .only-text:has(textarea:placeholder-shown) { display: none; } }

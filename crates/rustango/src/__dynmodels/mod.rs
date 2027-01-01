@@ -5,8 +5,10 @@
 //! schema a statement names is never handed out, and only `TenantPin::on`
 //! gives a way to run one.
 
+use crate::sql;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -27,7 +29,8 @@ pub use crate::sql::error::RuleText;
 use crate::sql::executor::row_to_json::Cell as RowCell;
 use crate::sql::schema_alias::{self, in_tenant_schema};
 use crate::sql::{
-    DialectKind, ExecError, Pool, PoolId, PoolRef, PoolTx, SchemaAliasError, SqlExecutor,
+    executor, Dialect, DialectKind, ExecError, Pool, PoolId, PoolRef, PoolTx, SchemaAliasError,
+    SqlExecutor,
 };
 
 #[cfg(feature = "admin")]
@@ -51,7 +54,7 @@ pub use ddl::{
     TriggerChange, ViewChange,
 };
 pub use limit::{is_lock_wait, is_stale_table, within, Asks, Stopped};
-pub use links::{alias_of, Below, FindLinks, LiveLinks, RowLinks};
+pub use links::{alias_of, Below, FindLinks, LinksError, LiveLinks, RowLinks};
 #[cfg(feature = "tenancy")]
 pub use web::owner_column;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -81,8 +84,8 @@ impl TenantPin {
         Self {
             pool: PoolRef::of(pool),
             kind: pool.dialect().kind(),
-            schema: crate::sql::tenant_schema_of(pool).map(Arc::from),
-            owner: crate::sql::tenant_of(pool).map(Arc::from),
+            schema: sql::tenant_schema_of(pool).map(Arc::from),
+            owner: sql::tenant_of(pool).map(Arc::from),
         }
     }
 
@@ -191,8 +194,7 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
         cells: &[Cell<'_>],
     ) -> Result<Vec<Value>, ExecError> {
         let cells = row_cells(cells);
-        let run =
-            crate::sql::cells_as_json_strict_on(self.exec, |d| d.compile_select(query), &cells);
+        let run = sql::cells_as_json_strict_on(self.exec, |d| d.compile_select(query), &cells);
         in_tenant_schema(self.schema, run).await
     }
 
@@ -205,7 +207,7 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
         self,
         mut query: SelectQuery,
         cells: &[Cell<'_>],
-        limit: std::time::Duration,
+        limit: Duration,
     ) -> Result<Vec<Value>, ExecError> {
         query.run_time_limit = Some(limit);
         self.rows(&query, cells).await
@@ -219,11 +221,11 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
         self,
         query: &AggregateQuery,
         cells: &[Cell<'_>],
-        limit: std::time::Duration,
+        limit: Duration,
     ) -> Result<Vec<Value>, ExecError> {
         let cells = row_cells(cells);
-        let render = |d: &dyn crate::sql::Dialect| crate::sql::compile_answer(d, query, limit);
-        let run = crate::sql::cells_as_json_strict_on(self.exec, render, &cells);
+        let render = |d: &dyn Dialect| sql::compile_answer(d, query, limit);
+        let run = sql::cells_as_json_strict_on(self.exec, render, &cells);
         in_tenant_schema(self.schema, run).await
     }
 
@@ -236,15 +238,13 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
         target: &'static ModelSchema,
         columns: &[&str],
         query: &AggregateQuery,
-        limit: std::time::Duration,
+        limit: Duration,
     ) -> Result<u64, ExecError> {
         in_tenant_schema(self.schema, async move {
-            let render = |d: &dyn crate::sql::Dialect| {
-                crate::sql::compile_fill(d, target, columns, query, limit)
-            };
+            let render = |d: &dyn Dialect| sql::compile_fill(d, target, columns, query, limit);
             let stmt = self.exec.render(render)?;
             let (sql, params) = stmt.into_parts();
-            crate::sql::executor::write_on(self.exec, &sql, params).await
+            executor::write_on(self.exec, &sql, params).await
         })
         .await
     }
@@ -252,7 +252,7 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
     /// # Errors
     /// [`ExecError`].
     pub async fn count(self, query: &CountQuery) -> Result<i64, ExecError> {
-        in_tenant_schema(self.schema, crate::sql::count_rows_on(self.exec, query)).await
+        in_tenant_schema(self.schema, sql::count_rows_on(self.exec, query)).await
     }
 
     /// Totals, one map per group; a cell that does not decode is an error.
@@ -263,7 +263,7 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
         self,
         query: &AggregateQuery,
     ) -> Result<Vec<HashMap<String, SqlValue>>, ExecError> {
-        let run = crate::sql::executor::fetch_aggregate_strict_on(self.exec, query);
+        let run = executor::fetch_aggregate_strict_on(self.exec, query);
         in_tenant_schema(self.schema, run).await
     }
 
@@ -284,9 +284,9 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
             });
             return work.await;
         }
-        let run = crate::sql::executor::insert_returning_on(query.clone(), self.exec);
+        let run = executor::insert_returning_on(query.clone(), self.exec);
         let returning = in_tenant_schema(self.schema, run).await?;
-        crate::sql::inserted_pk(&query, &returning, pk)
+        sql::inserted_pk(&query, &returning, pk)
     }
 
     /// Insert many rows, in statements as large as the database takes. When
@@ -310,7 +310,7 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
             });
             return work.await;
         }
-        let run = crate::sql::executor::bulk_insert_owned_on(query, self.exec);
+        let run = executor::bulk_insert_owned_on(query, self.exec);
         in_tenant_schema(self.schema, run).await.map(drop)
     }
 
@@ -325,7 +325,7 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
                 .in_tx(move |tx| Box::pin(async move { runtime::update_many(tx, &query).await }));
             return work.await;
         }
-        in_tenant_schema(self.schema, crate::sql::bulk_update_on(query, self.exec)).await
+        in_tenant_schema(self.schema, sql::bulk_update_on(query, self.exec)).await
     }
 
     /// # Errors
@@ -333,11 +333,12 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
     pub async fn update(self, query: &UpdateQuery) -> Result<u64, ExecError> {
         if runtime::audits(query.model) {
             let query = query.clone();
-            let work =
-                self.in_tx(move |tx| Box::pin(async move { runtime::update(tx, &query).await }));
+            let work = self.in_tx(move |tx| {
+                Box::pin(async move { runtime::update(tx, &query, audit::AuditOp::Update).await })
+            });
             return work.await;
         }
-        in_tenant_schema(self.schema, crate::sql::update_on(query, self.exec)).await
+        in_tenant_schema(self.schema, sql::update_on(query, self.exec)).await
     }
 
     /// # Errors
@@ -349,7 +350,7 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
                 self.in_tx(move |tx| Box::pin(async move { runtime::delete(tx, &query).await }));
             return work.await;
         }
-        let run = crate::sql::executor::delete_on(query, self.exec);
+        let run = executor::delete_on(query, self.exec);
         in_tenant_schema(self.schema, run).await
     }
 
@@ -481,7 +482,7 @@ impl TablePlace {
     pub async fn read(&self) -> Result<Option<LiveTable>, CatalogError> {
         match read_table(&self.pool, self.at.clone()).await {
             Ok(live) => Ok(live.map(|t| LiveTable::of(self.pin.kind, t))),
-            Err(e) => Err(CatalogError(e.0)),
+            Err(e) => Err(CatalogError(e.0.to_string())),
         }
     }
 
@@ -491,7 +492,7 @@ impl TablePlace {
     /// The catalog read failed.
     pub async fn triggers(&self) -> Result<Vec<String>, CatalogError> {
         let names = catalog::all_triggers_on(&self.pool, &self.at).await;
-        names.map_err(|e| CatalogError(e.0))
+        names.map_err(|e| CatalogError(e.0.to_string()))
     }
 
     /// The alias, when its schema is shared by every tenant and so read-only.
@@ -589,7 +590,7 @@ impl Interner {
     /// # Errors
     /// [`BudgetSpent`] when not.
     pub fn has_room(&self, pool: &Pool, bytes: usize) -> Result<(), BudgetSpent> {
-        let owner = crate::sql::tenant_of(pool);
+        let owner = sql::tenant_of(pool);
         Ok(self.0.has_room(owner.as_deref(), bytes)?)
     }
 

@@ -6,6 +6,8 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use rustango::prelude::*;
+use rustango::testkit::matrix;
+use std::future;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
@@ -13,9 +15,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::sync::{oneshot, Notify};
 
-use rustango::sql::{on_commit, AtomicTx, ExecError, Pool, SqlError};
-use rustango::{tri_dialect_test, Model};
+use rustango::sql::{
+    on_commit, raw_execute_tx, sqlx, AtomicTx, Auto, DialectKind, ExecError, Pool, SqlError, TxConn,
+};
+use rustango::{sql, tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "asp_note")]
@@ -33,14 +38,14 @@ pub struct Note {
 #[allow(dead_code)]
 pub struct Bulk {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 20)]
     pub label: String,
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Note>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Bulk>(pool).await;
+    matrix::fresh_table::<Note>(pool).await;
+    matrix::fresh_table::<Bulk>(pool).await;
 }
 
 /// A second, one-connection pool on the same database.
@@ -120,7 +125,7 @@ impl<F: Future> Future for CatchUnwind<F> {
 /// Poll `fut` once, then drop it: a cancel at its first await.
 async fn poll_once_then_drop<F: Future>(fut: F) {
     let mut fut = Box::pin(fut);
-    std::future::poll_fn(|cx| {
+    future::poll_fn(|cx| {
         assert!(
             fut.as_mut().poll(cx).is_pending(),
             "finished before the cancel"
@@ -133,7 +138,7 @@ async fn poll_once_then_drop<F: Future>(fut: F) {
 /// Poll `fut` until `flag` is set by its body, then drop it.
 async fn drop_once_flagged<F: Future>(fut: F, flag: Arc<AtomicBool>) {
     let mut fut = Box::pin(fut);
-    std::future::poll_fn(|cx| {
+    future::poll_fn(|cx| {
         assert!(
             fut.as_mut().poll(cx).is_pending(),
             "finished before the cancel"
@@ -147,7 +152,7 @@ async fn drop_once_flagged<F: Future>(fut: F, flag: Arc<AtomicBool>) {
     .await;
 }
 
-fn dialect(pool: &Pool) -> rustango::sql::DialectKind {
+fn dialect(pool: &Pool) -> DialectKind {
     pool.dialect().kind()
 }
 
@@ -379,8 +384,8 @@ async fn concurrent_nested_blocks_are_refused(pool: &Pool) {
     let p = one_conn(pool).await;
     let (a, b) = (p.clone(), p.clone());
     // `b` starts once `a` is open and idle, and `a` ends after `b` is refused.
-    let (a_open, b_may_start) = tokio::sync::oneshot::channel::<()>();
-    let (b_done, a_may_end) = tokio::sync::oneshot::channel::<()>();
+    let (a_open, b_may_start) = oneshot::channel::<()>();
+    let (b_done, a_may_end) = oneshot::channel::<()>();
     let res: Result<(), ExecError> = within(rustango::atomic!(&p, |tx| {
         put(tx, 1).await?;
         let (ra, rb) = tokio::join!(
@@ -473,7 +478,7 @@ async fn same_pool_found_from_inside_another_pool(pool: &Pool) {
 
 /// Release the block's savepoint behind its back, so its own RELEASE fails.
 async fn sabotage(sp: &AtomicTx) -> Result<(), ExecError> {
-    use rustango::sql::{sqlx, sqlx::Executor as _, TxConn};
+    use rustango::sql::sqlx::Executor as _;
     let sql = sqlx::raw_sql("RELEASE SAVEPOINT rustango_sp_1");
     #[allow(unreachable_patterns)]
     match sp.lock().await?.conn() {
@@ -521,7 +526,7 @@ async fn swallowed_statement_error_is_not_committed_on_pg(pool: &Pool) {
         Ok(())
     }))
     .await;
-    if dialect(pool) == rustango::sql::DialectKind::Postgres {
+    if dialect(pool) == DialectKind::Postgres {
         // PG aborted the transaction; its COMMIT would silently roll back.
         assert!(matches!(res, Err(ExecError::AtomicAborted)), "got {res:?}");
         assert_eq!(
@@ -539,7 +544,7 @@ async fn swallowed_statement_error_is_not_committed_on_pg(pool: &Pool) {
 }
 
 async fn failed_savepoint_open_poisons_on_pg(pool: &Pool) {
-    if dialect(pool) != rustango::sql::DialectKind::Postgres {
+    if dialect(pool) != DialectKind::Postgres {
         return; // Only PG refuses a SAVEPOINT (in an aborted transaction).
     }
     let p = one_conn(pool).await;
@@ -636,7 +641,7 @@ async fn joined_blocks_on_other_pools_keep_their_own_hooks(pool: &Pool) {
     let rolled_back = Arc::new(AtomicUsize::new(0));
     let (c, rb) = (Arc::clone(&committed), Arc::clone(&rolled_back));
     let (seen_c, seen_rb) = (Arc::clone(&committed), Arc::clone(&rolled_back));
-    let go = Arc::new(tokio::sync::Notify::new());
+    let go = Arc::new(Notify::new());
     let go2 = Arc::clone(&go);
     within(rustango::atomic!(&p, |tx| {
         put(tx, 1).await?;
@@ -686,7 +691,7 @@ async fn on_commit_in_the_closures_sync_part_belongs_to_its_block(pool: &Pool) {
     let f = Arc::clone(&fired);
     within(rustango::atomic!(&p, |tx| {
         put(tx, 1).await?;
-        let inner = rustango::sql::atomic(&q, move |_sp| {
+        let inner = sql::atomic(&q, move |_sp| {
             // Runs before the returned future is polled.
             on_commit(move || {
                 f.fetch_add(1, Ordering::SeqCst);
@@ -707,7 +712,7 @@ async fn on_commit_in_the_closures_sync_part_belongs_to_its_block(pool: &Pool) {
 }
 
 async fn sqlite_rollback_refuses_later_statements(pool: &Pool) {
-    if dialect(pool) != rustango::sql::DialectKind::Sqlite {
+    if dialect(pool) != DialectKind::Sqlite {
         return; // The hook is SQLite's; PG and MySQL have their own checks.
     }
     let p = one_conn(pool).await;
@@ -716,8 +721,8 @@ async fn sqlite_rollback_refuses_later_statements(pool: &Pool) {
         let mut guard = tx.lock().await?;
         #[cfg(feature = "sqlite")]
         #[allow(irrefutable_let_patterns)]
-        if let rustango::sql::TxConn::Sqlite(t) = guard.conn() {
-            use rustango::sql::{sqlx, sqlx::Executor as _};
+        if let TxConn::Sqlite(t) = guard.conn() {
+            use rustango::sql::sqlx::Executor as _;
             // Stands in for SQLite rolling back on its own (SQLITE_FULL, IOERR).
             (&mut **t).execute(sqlx::raw_sql("ROLLBACK")).await?;
         }
@@ -739,7 +744,7 @@ async fn sqlite_rollback_refuses_later_statements(pool: &Pool) {
 
 /// RETURNING bulk inserts take the same gate as every other statement.
 async fn sqlite_rollback_refuses_bulk_insert_returning(pool: &Pool) {
-    if dialect(pool) != rustango::sql::DialectKind::Sqlite {
+    if dialect(pool) != DialectKind::Sqlite {
         return;
     }
     let p = one_conn(pool).await;
@@ -747,12 +752,12 @@ async fn sqlite_rollback_refuses_bulk_insert_returning(pool: &Pool) {
         let mut guard = tx.lock().await?;
         #[cfg(feature = "sqlite")]
         #[allow(irrefutable_let_patterns)]
-        if let rustango::sql::TxConn::Sqlite(t) = guard.conn() {
-            use rustango::sql::{sqlx, sqlx::Executor as _};
+        if let TxConn::Sqlite(t) = guard.conn() {
+            use rustango::sql::sqlx::Executor as _;
             (&mut **t).execute(sqlx::raw_sql("ROLLBACK")).await?;
         }
         let mut rows = vec![Bulk {
-            id: rustango::sql::Auto::Unset,
+            id: Auto::Unset,
             label: "b".into(),
         }];
         let next = Bulk::bulk_insert_on(&mut rows, &mut *guard).await;
@@ -769,12 +774,12 @@ async fn sqlite_rollback_refuses_bulk_insert_returning(pool: &Pool) {
 }
 
 async fn mysql_ddl_implicit_commit_is_reported(pool: &Pool) {
-    if dialect(pool) != rustango::sql::DialectKind::Mysql {
+    if dialect(pool) != DialectKind::Mysql {
         return; // Only MySQL commits implicitly on DDL.
     }
-    use rustango::sql::{raw_execute_pool, raw_execute_tx};
+    use rustango::sql::raw_execute_pool;
     // A failed earlier run may have left it behind.
-    rustango::testkit::matrix::drop_table(pool, "asp_ddl_probe").await;
+    matrix::drop_table(pool, "asp_ddl_probe").await;
     let p = one_conn(pool).await;
     let q = p.clone();
     let res: Result<(), ExecError> = within(rustango::atomic!(&p, |tx| {
@@ -788,7 +793,7 @@ async fn mysql_ddl_implicit_commit_is_reported(pool: &Pool) {
         Ok(())
     }))
     .await;
-    rustango::testkit::matrix::drop_table(pool, "asp_ddl_probe").await;
+    matrix::drop_table(pool, "asp_ddl_probe").await;
     assert!(
         matches!(res, Err(ExecError::AtomicEndedEarly)),
         "got {res:?}"
@@ -801,7 +806,7 @@ async fn mysql_ddl_implicit_commit_is_reported(pool: &Pool) {
         Ok(())
     }))
     .await;
-    rustango::testkit::matrix::drop_table(pool, "asp_ddl_probe").await;
+    matrix::drop_table(pool, "asp_ddl_probe").await;
     assert!(
         matches!(res, Err(ExecError::AtomicEndedEarly)),
         "got {res:?}"
@@ -819,7 +824,7 @@ async fn join_lock_during_background_settle_is_refused(pool: &Pool) {
     within(rustango::atomic!(&p, |tx| {
         // Leaves a cancel mark, so the next lock settles in the background.
         poll_once_then_drop(rustango::atomic!(&q, |sp| { put(sp, 2).await })).await;
-        let go = tokio::sync::Notify::new();
+        let go = Notify::new();
         // Whichever branch gets the lock holds it until the other is done.
         let branch = || async {
             match tx.lock().await {
@@ -851,7 +856,7 @@ async fn join_lock_during_background_settle_is_refused(pool: &Pool) {
 /// `_on` reads pass the atomic gate: once the server ended the block's
 /// transaction they refuse, and a read that ends it is recorded.
 async fn on_reads_refuse_a_dead_atomic_block(pool: &Pool) {
-    use rustango::sql::{raw_execute_tx, transaction_pool};
+    use rustango::sql::transaction_pool;
     Note {
         id: 5,
         label: "n5".into(),
@@ -868,7 +873,7 @@ async fn on_reads_refuse_a_dead_atomic_block(pool: &Pool) {
         put(tx, 1).await?;
         let mut guard = tx.lock().await?;
         // End the transaction on the server, the way each backend can.
-        if dialect(&registry) == rustango::sql::DialectKind::Mysql {
+        if dialect(&registry) == DialectKind::Mysql {
             // A lock-wait timeout (1205), which rustango treats as ending the block;
             // the server keeps the transaction open by default (innodb_rollback_on_timeout=OFF).
             let lock = || Note::objects().filter("id", 5_i64).select_for_update();
@@ -888,17 +893,17 @@ async fn on_reads_refuse_a_dead_atomic_block(pool: &Pool) {
         #[allow(unreachable_patterns)]
         match guard.conn() {
             #[cfg(feature = "postgres")]
-            rustango::sql::TxConn::Postgres(t) => {
-                let pid: i32 = rustango::sql::sqlx::query_scalar("SELECT pg_backend_pid()")
+            TxConn::Postgres(t) => {
+                let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
                     .fetch_one(&mut **t)
                     .await?;
                 let kill = format!("SELECT pg_terminate_backend({pid})");
-                rustango::sql::raw_execute_pool(&kill, vec![], &registry).await?;
+                sql::raw_execute_pool(&kill, vec![], &registry).await?;
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
             #[cfg(feature = "sqlite")]
-            rustango::sql::TxConn::Sqlite(t) => {
-                use rustango::sql::{sqlx, sqlx::Executor as _};
+            TxConn::Sqlite(t) => {
+                use rustango::sql::sqlx::Executor as _;
                 (&mut **t).execute(sqlx::raw_sql("ROLLBACK")).await?;
             }
             _ => {}
@@ -906,7 +911,7 @@ async fn on_reads_refuse_a_dead_atomic_block(pool: &Pool) {
         // PG: the first read meets the terminated backend (FATAL 57P01)
         // and is recorded as ending the transaction.
         let first = Note::objects().fetch_on(&mut *guard).await;
-        if dialect(&registry) == rustango::sql::DialectKind::Postgres {
+        if dialect(&registry) == DialectKind::Postgres {
             assert!(matches!(first, Err(ExecError::Driver(_))), "got {first:?}");
             let next = Note::objects().fetch_on(&mut *guard).await;
             assert!(
@@ -1078,7 +1083,7 @@ tri_dialect_test! {
 #[cfg(feature = "mysql")]
 #[tokio::test]
 async fn mysql_deadlock_aborts_the_block() {
-    use rustango::sql::{sqlx, update_tx};
+    use rustango::sql::update_tx;
     use rustango::testkit::matrix::{live_lock, Backend};
 
     let _guard = live_lock().lock().await;
@@ -1092,10 +1097,7 @@ async fn mysql_deadlock_aborts_the_block() {
     }
     let p = one_conn(&pool).await;
     let other = one_conn(&pool).await.as_mysql().expect("mysql").clone();
-    let (a_locked, b_locked) = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
+    let (a_locked, b_locked) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     // `b` changes three rows, so MySQL picks the lighter `a` as the victim.
     let b = {
         let (a_locked, b_locked) = (Arc::clone(&a_locked), Arc::clone(&b_locked));

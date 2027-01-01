@@ -1,6 +1,7 @@
 //! Which Microsoft Entra ID identity signs in.
 
 use std::path::PathBuf;
+use std::{env, fmt};
 
 use super::AzureAuthError;
 
@@ -79,7 +80,7 @@ impl AzureIdentity {
     /// [`AzureAuthError::NotConfigured`] when the token file is set but
     /// `AZURE_TENANT_ID` or `AZURE_CLIENT_ID` is not.
     pub fn from_env() -> Result<Self, AzureAuthError> {
-        if std::env::var_os("AZURE_FEDERATED_TOKEN_FILE").is_some() {
+        if env::var_os("AZURE_FEDERATED_TOKEN_FILE").is_some() {
             Self::workload_identity_from_env()
         } else {
             Ok(Self::managed_identity())
@@ -93,8 +94,7 @@ impl AzureIdentity {
     /// [`AzureAuthError::NotConfigured`] when one of them is missing.
     pub fn workload_identity_from_env() -> Result<Self, AzureAuthError> {
         let var = |name: &str| {
-            std::env::var(name)
-                .map_err(|_| AzureAuthError::NotConfigured(format!("{name} is not set")))
+            env::var(name).map_err(|_| AzureAuthError::NotConfigured(format!("{name} is not set")))
         };
         Ok(Self::workload_identity(
             var("AZURE_TENANT_ID")?,
@@ -130,8 +130,8 @@ impl AzureIdentity {
     }
 }
 
-impl std::fmt::Debug for AzureIdentity {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for AzureIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ManagedIdentity { client_id } => f
                 .debug_struct("ManagedIdentity")

@@ -25,6 +25,7 @@
 // reported `ok. 0 passed` while proving nothing.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Variables a live suite reads to decide whether it can run.
@@ -67,7 +68,7 @@ fn measured(root: &Path) -> BTreeMap<String, usize> {
         if !name.ends_with("_live.rs") && !name.ends_with("_tri.rs") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+        let Ok(text) = fs::read_to_string(entry.path()) else {
             continue;
         };
 
@@ -162,7 +163,7 @@ const PAGES: &[&str] = &[
 
 /// `variable -> count`, parsed out of the live-suite table on one page.
 fn documented(root: &Path, page: &str) -> BTreeMap<String, usize> {
-    let text = std::fs::read_to_string(root.join(page)).unwrap_or_else(|_| panic!("read {page}"));
+    let text = fs::read_to_string(root.join(page)).unwrap_or_else(|_| panic!("read {page}"));
     let mut out = BTreeMap::new();
 
     for line in text.lines() {
@@ -251,7 +252,7 @@ fn the_matrix_header_counts_match_the_test_tree() {
     let root = repo_root();
     let dir = root.join("crates/rustango/tests");
 
-    let stems: Vec<String> = std::fs::read_dir(&dir)
+    let stems: Vec<String> = fs::read_dir(&dir)
         .expect("read tests dir")
         .flatten()
         .filter_map(|e| {
@@ -276,7 +277,7 @@ fn the_matrix_header_counts_match_the_test_tree() {
         .filter(|s| !sibling(s) && !has(s, "_tri.rs"))
         .count();
 
-    let header = std::fs::read_to_string(root.join("crates/rustango/src/testkit/matrix.rs"))
+    let header = fs::read_to_string(root.join("crates/rustango/src/testkit/matrix.rs"))
         .expect("read matrix.rs");
 
     let claims = [
@@ -318,7 +319,7 @@ fn the_matrix_header_counts_match_the_test_tree() {
     // gained leading digit cannot satisfy it — `contains("188 …")` is
     // true of a header saying 1188, which is the exact shape the
     // `claims` array above anchors against.
-    let forms = std::fs::read_to_string(dir.join("testkit_matrix_forms_tri.rs"))
+    let forms = fs::read_to_string(dir.join("testkit_matrix_forms_tri.rs"))
         .expect("read testkit_matrix_forms_tri.rs");
     let squashed: String = forms
         .replace("//!", " ")

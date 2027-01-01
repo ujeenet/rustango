@@ -8,21 +8,27 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::Router;
+use chrono::Utc;
+use rustango::http::url_codec;
+use rustango::migrate;
+use rustango::storage::BoxedStorage;
+use std::env;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::header;
 use axum::http::Request;
+use axum::http::{header, StatusCode};
 use rustango::core::tenant::{Org, StorageMode};
 use rustango::core::Column as _;
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::{sqlx, Auto, PgPool};
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::{branding, TenantPools};
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
-fn now() -> chrono::DateTime<chrono::Utc> {
-    chrono::Utc::now()
+fn now() -> chrono::DateTime<Utc> {
+    Utc::now()
 }
 
 /// Suite-wide lock so the brand-storage env var doesn't ricochet
@@ -34,8 +40,8 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+async fn pool() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
     Some(
         rustango::sql::PgPoolOptions::new()
             .max_connections(2)
@@ -58,8 +64,7 @@ async fn build_brand_css_emits_safelisted_assignments() {
 
 #[tokio::test]
 async fn brand_asset_url_is_safe_against_traversal() {
-    let storage: rustango::storage::BoxedStorage =
-        Arc::new(rustango::storage::InMemoryStorage::new());
+    let storage: BoxedStorage = Arc::new(rustango::storage::InMemoryStorage::new());
     assert!(branding::brand_asset_url("acme", Some("../etc/passwd"), &storage).is_none());
     assert!(branding::brand_asset_url("../bad", Some("logo.png"), &storage).is_none());
     assert_eq!(
@@ -74,7 +79,7 @@ async fn brand_asset_url_is_safe_against_traversal() {
 /// production.
 #[tokio::test]
 async fn brand_asset_url_uses_direct_url_when_storage_has_one() {
-    let storage: rustango::storage::BoxedStorage = Arc::new(
+    let storage: BoxedStorage = Arc::new(
         rustango::storage::LocalStorage::new("/tmp/_rustango_brand_url_test".into())
             .with_base_url("https://cdn.example.com/brand"),
     );
@@ -86,12 +91,9 @@ async fn brand_asset_url_uses_direct_url_when_storage_has_one() {
 
 /// Seed an operator + a schema-mode org and log in. Returns
 /// `(app, cookie, slug, username)`.
-async fn seed_and_login(pool: &rustango::sql::PgPool) -> (axum::Router, String, String, String) {
+async fn seed_and_login(pool: &PgPool) -> (Router, String, String, String) {
     // Seed an operator + an org. Pre-hashed password = &secrets::password("letmein").
-    let username = format!(
-        "brand_op_{}",
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-    );
+    let username = format!("brand_op_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
     let password = secrets::password("letmein");
     let hash = rustango::auth::passwords::hash(&password).unwrap();
     let mut op = rustango::tenancy::Operator::new(username.clone(), hash);
@@ -100,7 +102,7 @@ async fn seed_and_login(pool: &rustango::sql::PgPool) -> (axum::Router, String, 
 
     let slug = format!(
         "brand_acme_{}",
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        Utc::now().timestamp_nanos_opt().unwrap_or(0)
     );
     let mut org = rustango::testkit::org_with(|o| {
         o.id = Auto::default();
@@ -123,8 +125,8 @@ async fn seed_and_login(pool: &rustango::sql::PgPool) -> (axum::Router, String, 
     // POST /login → cookie. Required to authenticate the upload.
     let login_form = format!(
         "username={}&password={}&next=%2F",
-        rustango::http::url_codec::url_encode(&username),
-        rustango::http::url_codec::url_encode(&password),
+        url_codec::url_encode(&username),
+        url_codec::url_encode(&password),
     );
     let login_req = Request::builder()
         .method("POST")
@@ -162,12 +164,7 @@ fn multipart(boundary: &str, parts: &[(&str, &str, &[u8])]) -> Vec<u8> {
     body
 }
 
-async fn upload(
-    app: &axum::Router,
-    cookie: &str,
-    slug: &str,
-    body: Vec<u8>,
-) -> axum::http::StatusCode {
+async fn upload(app: &Router, cookie: &str, slug: &str, body: Vec<u8>) -> StatusCode {
     let req = Request::builder()
         .method("POST")
         .header("x-csrf-token", "t")
@@ -179,7 +176,7 @@ async fn upload(
     app.clone().oneshot(req).await.unwrap().status()
 }
 
-async fn logo_path(pool: &rustango::sql::PgPool, slug: &str) -> Option<String> {
+async fn logo_path(pool: &PgPool, slug: &str) -> Option<String> {
     Org::objects()
         .where_(Org::slug.eq(slug.to_owned()))
         .fetch_on(pool)
@@ -191,7 +188,7 @@ async fn logo_path(pool: &rustango::sql::PgPool, slug: &str) -> Option<String> {
         .logo_path
 }
 
-async fn serve_status(app: &axum::Router, slug: &str, file: &str) -> axum::http::StatusCode {
+async fn serve_status(app: &Router, slug: &str, file: &str) -> StatusCode {
     let req = Request::builder()
         .uri(format!("/__brand__/{slug}/{file}"))
         .body(Body::empty())
@@ -209,19 +206,15 @@ async fn failed_branding_upload_keeps_the_served_logo() {
         return;
     };
     let tmp = tempfile::tempdir().expect("tempdir");
-    std::env::set_var(branding::BRAND_STORAGE_ROOT_ENV, tmp.path());
-    rustango::migrate::drop_all(&pool.clone().into())
-        .await
-        .unwrap();
-    rustango::migrate::apply_all(&pool.clone().into())
-        .await
-        .unwrap();
+    env::set_var(branding::BRAND_STORAGE_ROOT_ENV, tmp.path());
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     let (app, cookie, slug, _) = seed_and_login(&pool).await;
 
     let ok = multipart("b", &[("logo", "image/png", b"png")]);
     assert_eq!(
         upload(&app, &cookie, &slug, ok).await,
-        axum::http::StatusCode::SEE_OTHER
+        StatusCode::SEE_OTHER
     );
     assert_eq!(logo_path(&pool, &slug).await.as_deref(), Some("logo.png"));
 
@@ -237,7 +230,7 @@ async fn failed_branding_upload_keeps_the_served_logo() {
     assert_eq!(logo_path(&pool, &slug).await.as_deref(), Some("logo.png"));
     assert_eq!(
         serve_status(&app, &slug, "logo.png").await,
-        axum::http::StatusCode::OK,
+        StatusCode::OK,
         "logo_path names a deleted file"
     );
 
@@ -245,14 +238,14 @@ async fn failed_branding_upload_keeps_the_served_logo() {
     let ok = multipart("b", &[("logo", "image/webp", b"webp")]);
     assert_eq!(
         upload(&app, &cookie, &slug, ok).await,
-        axum::http::StatusCode::SEE_OTHER
+        StatusCode::SEE_OTHER
     );
     assert_eq!(logo_path(&pool, &slug).await.as_deref(), Some("logo.webp"));
     assert_eq!(
         serve_status(&app, &slug, "logo.png").await,
-        axum::http::StatusCode::NOT_FOUND
+        StatusCode::NOT_FOUND
     );
-    std::env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
+    env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
 }
 
 #[tokio::test]
@@ -265,13 +258,9 @@ async fn upload_then_serve_round_trip() {
     // Each test gets its own brand storage dir (cleaned up at exit
     // via `tempfile::TempDir`).
     let tmp = tempfile::tempdir().expect("tempdir");
-    std::env::set_var(branding::BRAND_STORAGE_ROOT_ENV, tmp.path());
-    rustango::migrate::drop_all(&pool.clone().into())
-        .await
-        .unwrap();
-    rustango::migrate::apply_all(&pool.clone().into())
-        .await
-        .unwrap();
+    env::set_var(branding::BRAND_STORAGE_ROOT_ENV, tmp.path());
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
 
     let (app, cookie, slug, username) = seed_and_login(&pool).await;
 
@@ -305,7 +294,7 @@ async fn upload_then_serve_round_trip() {
     let upload_resp = app.clone().oneshot(upload_req).await.unwrap();
     assert_eq!(
         upload_resp.status(),
-        axum::http::StatusCode::SEE_OTHER,
+        StatusCode::SEE_OTHER,
         "upload should redirect to the edit page"
     );
 
@@ -329,7 +318,7 @@ async fn upload_then_serve_round_trip() {
         .body(Body::empty())
         .unwrap();
     let serve_resp = app.clone().oneshot(serve_req).await.unwrap();
-    assert_eq!(serve_resp.status(), axum::http::StatusCode::OK);
+    assert_eq!(serve_resp.status(), StatusCode::OK);
     assert_eq!(
         serve_resp
             .headers()
@@ -348,7 +337,7 @@ async fn upload_then_serve_round_trip() {
         .body(Body::empty())
         .unwrap();
     let bad_resp = app.clone().oneshot(bad_req).await.unwrap();
-    assert_eq!(bad_resp.status(), axum::http::StatusCode::NOT_FOUND);
+    assert_eq!(bad_resp.status(), StatusCode::NOT_FOUND);
 
     // Cleanup.
     let _ = sqlx::query(r#"DELETE FROM "rustango_orgs" WHERE "slug" = $1"#)
@@ -359,5 +348,29 @@ async fn upload_then_serve_round_trip() {
         .bind(&username)
         .execute(&pool)
         .await;
-    std::env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
+    env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
+}
+
+/// An upload from a page left open while the tenant was purged stores no file
+/// and does not say it worked.
+#[tokio::test]
+async fn an_upload_for_a_purged_tenant_is_refused() {
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else {
+        eprintln!("skipping: DATABASE_URL not set");
+        return;
+    };
+    let tmp = tempfile::tempdir().expect("tempdir");
+    env::set_var(branding::BRAND_STORAGE_ROOT_ENV, tmp.path());
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
+    let (app, cookie, _, _) = seed_and_login(&pool).await;
+    let logo = multipart("b", &[("logo", "image/png", b"png")]);
+    upload(&app, &cookie, "purged", logo).await;
+    assert_eq!(
+        serve_status(&app, "purged", "logo.png").await,
+        StatusCode::NOT_FOUND,
+        "a file was stored for a tenant that is gone"
+    );
+    env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
 }

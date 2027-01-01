@@ -7,9 +7,15 @@
 //! `User::id.eq("alice")` fails to compile instead of raising a
 //! runtime `TypeMismatch`.
 
+use crate::sql::ForeignKey;
+use std::borrow::Cow;
+use std::fmt;
 use std::marker::PhantomData;
 
-use super::{Assignment, Expr, Filter, Model, NullsOrder, Op, OrderClause, SqlValue, WhereExpr};
+use super::{
+    Assignment, Bucket, CaseBuilder, Expr, Filter, Model, NullsOrder, Op, OrderClause, SqlValue,
+    TextEnum, WhereExpr,
+};
 
 /// A typed reference to a single scalar column on `Self::Model`.
 ///
@@ -57,7 +63,9 @@ pub trait Column: Copy + 'static {
         TypedFilter::scalar(Self::COLUMN, Op::Gte, value.into().into())
     }
 
-    /// `column LIKE value` — case-sensitive.
+    /// `column LIKE value` — case-sensitive. In a pattern of your own a `\`
+    /// escapes on PostgreSQL and MySQL and is a plain letter on SQLite; for
+    /// text to find as it is, use the `__contains` lookup.
     fn like<V: Into<Self::Value>>(self, value: V) -> TypedFilter<Self::Model> {
         TypedFilter::scalar(Self::COLUMN, Op::Like, value.into().into())
     }
@@ -349,9 +357,9 @@ pub trait Column: Copy + 'static {
     /// match too, as they do when read back.
     fn eq_any_spelling(self, value: Self::Value) -> TypedFilter<Self::Model>
     where
-        Self::Value: super::TextEnum,
+        Self::Value: TextEnum,
     {
-        let list = super::TextEnum::spellings(&value)
+        let list = TextEnum::spellings(&value)
             .into_iter()
             .map(|s| SqlValue::String(s.to_owned()))
             .collect();
@@ -628,7 +636,7 @@ impl<M: Model> TypedExpr<M> {
     /// "column <op> expr" predicate behind [`Column::eq_expr`] and
     /// friends.
     #[must_use]
-    pub(crate) fn column_cmp(column: &'static str, op: Op, rhs: crate::core::Expr) -> Self {
+    pub(crate) fn column_cmp(column: &'static str, op: Op, rhs: Expr) -> Self {
         Self {
             inner: WhereExpr::ColumnCompare(super::query::ColumnFilter { column, op, rhs }),
             _model: PhantomData,
@@ -984,7 +992,7 @@ order_by_deref!(
     Vec<(&'n str, bool)>,
     &[(&'n str, bool)],
     Box<[(&'n str, bool)]>,
-    std::borrow::Cow<'_, [(&'n str, bool)]>,
+    Cow<'_, [(&'n str, bool)]>,
 );
 
 /// `IntoOrderBy` for a typed key alone, in an array and in a `Vec`.
@@ -1145,8 +1153,8 @@ impl<M: Model> Clone for ModelExpr<M> {
     }
 }
 
-impl<M: Model> std::fmt::Debug for ModelExpr<M> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<M: Model> fmt::Debug for ModelExpr<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.inner.fmt(f)
     }
 }
@@ -1223,9 +1231,9 @@ model_free_expr! {
     Expr,
     super::F,
     SqlValue,
-    super::CaseBuilder,
+    CaseBuilder,
     super::window::WindowBuilder,
-    super::Bucket,
+    Bucket,
 }
 
 /// `ModelExpr<M> <op> rhs`, where `rhs` is any [`IntoModelExpr<M>`].
@@ -1317,8 +1325,8 @@ macro_rules! agg_arg_expr {
 
 agg_arg_expr! {
     Expr,
-    super::CaseBuilder,
-    super::Bucket,
+    CaseBuilder,
+    Bucket,
 }
 
 /// A field of `M`, for builders that know their model (`group_by`, the
@@ -1341,7 +1349,7 @@ macro_rules! column_of_name {
     )+};
 }
 
-column_of_name!(str, String, Box<str>, std::borrow::Cow<'_, str>);
+column_of_name!(str, String, Box<str>, Cow<'_, str>);
 impl<C: Column> seal::ColumnOf for C {}
 impl<C: Column> ColumnOf<'_, C::Model> for C {
     fn field_name(self) -> &'static str {
@@ -1356,8 +1364,8 @@ pub trait ForeignKeyValue: seal::ForeignKey {
     type Target: Model;
 }
 
-impl<T: Model, K, On> seal::ForeignKey for crate::sql::ForeignKey<T, K, On> {}
-impl<T: Model, K, On> ForeignKeyValue for crate::sql::ForeignKey<T, K, On> {
+impl<T: Model, K, On> seal::ForeignKey for ForeignKey<T, K, On> {}
+impl<T: Model, K, On> ForeignKeyValue for ForeignKey<T, K, On> {
     type Target = T;
 }
 impl<V: ForeignKeyValue> seal::ForeignKey for Option<V> {}
@@ -1413,7 +1421,7 @@ macro_rules! related_by_name {
     )+};
 }
 
-related_by_name!(&str, String, &String, Box<str>, std::borrow::Cow<'_, str>);
+related_by_name!(&str, String, &String, Box<str>, Cow<'_, str>);
 
 impl<C: Column> seal::Related for C where C::Value: ForeignKeyValue {}
 impl<C: Column> RelatedField<C::Model> for C

@@ -9,12 +9,22 @@
 ))]
 #![allow(irrefutable_let_patterns)] // Pool enum is single-variant in sqlite-only builds.
 
+use axum::response::Response;
+use rustango::auth::User;
+use rustango::testkit;
+#[cfg(feature = "mcp")]
+use rustango::{mcp, tenancy};
+#[cfg(feature = "mcp")]
+use serde_json::Value;
+#[cfg(feature = "sso")]
+use std::env;
 use std::sync::Arc;
+use tokio::sync::Mutex;
 
 use async_trait::async_trait;
 use axum::body::Body;
-use axum::http::{header, Request};
-use axum::Router;
+use axum::http::{header, Request, StatusCode};
+use axum::{body, Router};
 use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::extractors::TenantContext;
@@ -22,7 +32,7 @@ use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::{ChainResolver, OrgResolver, TenancyError, TenantPools};
 use tower::ServiceExt as _;
 
-static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SUITE: Mutex<()> = Mutex::const_new(());
 
 #[derive(Clone)]
 struct FixedResolver(Org);
@@ -69,7 +79,7 @@ async fn boot() -> Env {
     )
     .await
     .expect("migrate-registry");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "acme".into();
         o.storage_mode = rustango::core::tenant::StorageMode::Database;
         o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
@@ -79,7 +89,7 @@ async fn boot() -> Env {
     // Inserted in place: the resolved org must carry its id.
     org.insert(&pools.registry_pool()).await.expect("seed org");
     let tenant = Pool::connect(&tenant_url).await.expect("tenant");
-    rustango::testkit::migrate_framework(&tenant)
+    testkit::migrate_framework(&tenant)
         .await
         .expect("migrate framework");
     let secret = SessionSecret::from_bytes(b"non-default-backend-secret-32b!!".to_vec());
@@ -130,7 +140,7 @@ fn inject<T: Clone + Send + Sync + 'static>(router: Router, ctx: T) -> Router {
     ))
 }
 
-async fn send(app: &Router, req: Request<Body>) -> axum::response::Response {
+async fn send(app: &Router, req: Request<Body>) -> Response {
     app.clone().oneshot(req).await.unwrap()
 }
 
@@ -138,17 +148,13 @@ async fn send(app: &Router, req: Request<Body>) -> axum::response::Response {
 /// both reach the tenant's database.
 #[tokio::test]
 async fn tenant_extractor_reads_the_sqlite_context() {
-    use rustango::auth::User;
     use rustango::sql::CounterPool as _;
     use rustango::tenancy::extractors::Tenant;
 
     let _g = SUITE.lock().await;
     let env = boot().await;
     // A tenant table every feature set has; `rustango_agents` needs `mcp`.
-    rustango::testkit::user()
-        .insert(&env.tenant)
-        .await
-        .expect("user");
+    testkit::user().insert(&env.tenant).await.expect("user");
     let app = env.mount(Router::new().route(
         "/",
         axum::routing::get(|mut t: Tenant<sqlx::Sqlite>| async move {
@@ -162,8 +168,8 @@ async fn tenant_extractor_reads_the_sqlite_context() {
         }),
     ));
     let r = send(&app, Request::get("/").body(Body::empty()).unwrap()).await;
-    assert_eq!(r.status(), axum::http::StatusCode::OK);
-    let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let b = body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
     assert_eq!(std::str::from_utf8(&b).unwrap(), "acme:1:1");
 }
 
@@ -196,16 +202,15 @@ async fn mcp_tenant_router_serves_pools_on_an_erased_registry() {
 /// `default`: through the default routers instead of `_for::<Sqlite>`.
 #[cfg(feature = "mcp")]
 async fn mcp_flow(env: &Env, mount: fn(&Env, Router) -> Router, default: bool) {
-    use axum::http::StatusCode;
     use base64::Engine as _;
     use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 
-    async fn json_body(r: axum::response::Response) -> serde_json::Value {
-        let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+    async fn json_body(r: Response) -> Value {
+        let b = body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
         serde_json::from_slice(&b).unwrap()
     }
 
-    let issued = rustango::tenancy::create_agent(&env.tenant, "bot")
+    let issued = tenancy::create_agent(&env.tenant, "bot")
         .await
         .expect("agent");
     let jwt = Arc::new(JwtLifecycle::new(
@@ -218,9 +223,9 @@ async fn mcp_flow(env: &Env, mount: fn(&Env, Router) -> Router, default: bool) {
         Router::new().nest(
             "/mcp",
             if default {
-                rustango::mcp::tenant_router_authed(jwt)
+                mcp::tenant_router_authed(jwt)
             } else {
-                rustango::mcp::tenant_router_authed_for::<sqlx::Sqlite>(jwt)
+                mcp::tenant_router_authed_for::<sqlx::Sqlite>(jwt)
             },
         ),
     );
@@ -283,9 +288,9 @@ async fn mcp_flow(env: &Env, mount: fn(&Env, Router) -> Router, default: bool) {
         Router::new().nest(
             "/mcp",
             if default {
-                rustango::mcp::secure_tenant_router()
+                mcp::secure_tenant_router()
             } else {
-                rustango::mcp::secure_tenant_router_for::<sqlx::Sqlite>()
+                mcp::secure_tenant_router_for::<sqlx::Sqlite>()
             },
         ),
     );
@@ -306,7 +311,7 @@ async fn mcp_flow(env: &Env, mount: fn(&Env, Router) -> Router, default: bool) {
     }
 
     // A rotated secret revokes both the minted JWT and the raw key.
-    rustango::tenancy::rotate_agent_secret(&env.tenant, "bot")
+    tenancy::rotate_agent_secret(&env.tenant, "bot")
         .await
         .expect("rotate");
     for (bearer, what) in [(&access, "revoked JWT"), (&issued.token, "revoked raw key")] {
@@ -327,8 +332,8 @@ async fn mcp_flow(env: &Env, mount: fn(&Env, Router) -> Router, default: bool) {
 
 /// A 401 with the OAuth challenge and a JSON-RPC error body.
 #[cfg(feature = "mcp")]
-async fn assert_unauthorized_json(r: axum::response::Response, what: &str) {
-    assert_eq!(r.status(), axum::http::StatusCode::UNAUTHORIZED, "{what}");
+async fn assert_unauthorized_json(r: Response, what: &str) {
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{what}");
     assert!(
         r.headers().contains_key(header::WWW_AUTHENTICATE),
         "{what}: challenge"
@@ -338,8 +343,8 @@ async fn assert_unauthorized_json(r: axum::response::Response, what: &str) {
         "application/json",
         "{what}: content-type"
     );
-    let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&b).expect("JSON body");
+    let b = body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+    let v: Value = serde_json::from_slice(&b).expect("JSON body");
     assert_eq!(
         v,
         serde_json::json!({
@@ -357,16 +362,15 @@ async fn member_sso_router_serves_a_non_default_backend() {
     use axum::routing::{get, post};
     use axum::Json;
     use rustango::auth::sso::SsoProvider;
-    use rustango::auth::User;
     use rustango::sql::FetcherPool as _;
     use rustango::tenancy::member_auth::{member_sso_router_for, CurrentMember, MemberAuthConfig};
 
     let _g = SUITE.lock().await;
     // A fake OIDC IdP on loopback, which outbound calls allow only when listed.
-    std::env::set_var("RUSTANGO_OUTBOUND_ALLOW", "127.0.0.1");
+    env::set_var("RUSTANGO_OUTBOUND_ALLOW", "127.0.0.1");
     // Tenant-owned provider rows read their own allowlist.
-    std::env::set_var("RUSTANGO_TENANT_OUTBOUND_ALLOW", "127.0.0.1");
-    std::env::set_var("RUSTANGO_SECRET_KEY", "non-default-backend-key");
+    env::set_var("RUSTANGO_TENANT_OUTBOUND_ALLOW", "127.0.0.1");
+    env::set_var("RUSTANGO_SECRET_KEY", "non-default-backend-key");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
     let doc = serde_json::json!({
@@ -397,7 +401,7 @@ async fn member_sso_router_serves_a_non_default_backend() {
     tokio::spawn(async move { axum::serve(listener, idp).await.unwrap() });
 
     let env = boot().await;
-    rustango::testkit::create_tables_for::<SsoProvider>(&env.tenant)
+    testkit::create_tables_for::<SsoProvider>(&env.tenant)
         .await
         .unwrap();
     rustango::auth::sso::link::ensure_table(&env.tenant)
@@ -484,9 +488,7 @@ async fn member_sso_router_serves_a_non_default_backend() {
             .unwrap(),
     )
     .await;
-    let body = axum::body::to_bytes(who.into_body(), 1 << 16)
-        .await
-        .unwrap();
+    let body = body::to_bytes(who.into_body(), 1 << 16).await.unwrap();
     assert_eq!(
         std::str::from_utf8(&body).unwrap(),
         users[0].username,

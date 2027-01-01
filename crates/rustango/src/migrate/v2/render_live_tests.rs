@@ -8,7 +8,7 @@ use super::probe::Verdict;
 use super::render::{Expect, Unit, UnitKind};
 use super::render_tests::{cases, render, setup_state};
 use super::state::{Backend, State};
-use crate::sql::{raw_execute_pool, raw_execute_tx, raw_query_pool, Pool};
+use crate::sql::{raw_execute_pool, raw_execute_tx, raw_query_pool, DialectKind, Pool};
 
 /// Child tables first, so MySQL drops them before what they reference.
 const TABLES: &[&str] = &[
@@ -101,8 +101,8 @@ async fn strings(pool: &Pool, sql: &str) -> Vec<String> {
 
 fn backend(pool: &Pool) -> Backend {
     match pool.dialect().kind() {
-        crate::sql::DialectKind::Postgres => Backend::Postgres,
-        crate::sql::DialectKind::Mysql => Backend::Mysql,
+        DialectKind::Postgres => Backend::Postgres,
+        DialectKind::Mysql => Backend::Mysql,
         _ => Backend::Sqlite,
     }
 }

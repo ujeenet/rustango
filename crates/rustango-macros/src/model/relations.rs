@@ -382,15 +382,16 @@ pub(crate) fn generic_fk_accessor_tokens(
         let setter_ident =
             syn::Ident::new(&format!("set_{}_for", gfk.name), struct_name.span());
         let name_literal = gfk.name.as_str();
+        let (ct_name, pk_name) = (ident_name(&ct_ident), ident_name(&pk_ident));
 
         Some(quote! {
             #[doc = concat!(
                 "Resolve the polymorphic `",
                 #name_literal,
                 "` relation. Reads `self.",
-                stringify!(#ct_ident),
+                #ct_name,
                 "` + `self.",
-                stringify!(#pk_ident),
+                #pk_name,
                 "`, looks up the matching `ContentType`, and fetches the target row as a JSON map.\n\n",
                 "Returns `Ok(None)` when the ContentType is stale / unseeded or the target row was deleted. Emitted by `#[rustango(generic_fk(name = \"",
                 #name_literal,
@@ -414,9 +415,9 @@ pub(crate) fn generic_fk_accessor_tokens(
                 "Set the polymorphic `",
                 #name_literal,
                 "` target. Looks up the `ContentType` for `T` via the cached registry, then assigns both `self.",
-                stringify!(#ct_ident),
+                #ct_name,
                 "` and `self.",
-                stringify!(#pk_ident),
+                #pk_name,
                 "`.\n\nFollow with `self.insert(pool)` or `self.update(pool)` to persist. Emitted by `#[rustango(generic_fk(name = \"",
                 #name_literal,
                 "\", ...))]`."
@@ -626,10 +627,18 @@ pub(crate) fn reverse_has_accessor_tokens(
         let fetch_ident = syn::Ident::new(&fetch_name, struct_name.span());
         let first_ident = syn::Ident::new(&first_name, struct_name.span());
         let pluck_ident = syn::Ident::new(&pluck_name, struct_name.span());
-        let accessor_ident = syn::Ident::new(accessor_name, struct_name.span());
+        let accessor_ident = ident_from_name(accessor_name, struct_name.span());
         let child = &rel.child;
         let child_fk_column = rel.child_fk_column.as_str();
         let self_pk_column = rel.self_pk_column();
+        let relation = quote! {
+            #root::__rt::core::ReverseRelation::new(
+                #accessor_name,
+                <#child as #root::__rt::core::Model>::SCHEMA,
+                #child_fk_column,
+                #self_pk_column,
+            )
+        };
         // The instance helpers filter on the value the EXISTS form joins on.
         let self_value = columns
             .iter()
@@ -689,7 +698,7 @@ pub(crate) fn reverse_has_accessor_tokens(
             #[doc = #accessor_doc]
             pub fn #accessor_ident(&self) -> #root::__rt::query::QuerySet<#child> {
                 #root::__rt::query::QuerySet::<#child>::new()
-                    .filter(#child_fk_column, #self_value)
+                    .filter(#relation.child_fk_name(), #self_value)
             }
 
             #[doc = #fetch_doc]
@@ -741,34 +750,12 @@ pub(crate) fn reverse_has_accessor_tokens(
 
             #[doc = #exists_doc]
             pub fn #exists_ident() -> #root::__rt::core::WhereExpr {
-                use #root::__rt::core::{Expr, Model as _, Op, SelectQuery, WhereExpr};
-                let child_schema =
-                    <#child as #root::__rt::core::Model>::SCHEMA;
-                // Scoped as `where_has`: a soft-deleted child does not count.
-                let inner = SelectQuery::new(child_schema)
-                    .where_clause(WhereExpr::ExprCompare {
-                        lhs: Expr::Column(#child_fk_column),
-                        op: Op::Eq,
-                        rhs: Expr::OuterRef(#self_pk_column),
-                    })
-                    .with_global_scopes();
-                WhereExpr::Exists(::std::boxed::Box::new(inner))
+                #root::__rt::core::subquery::reverse_has_exists(&#relation)
             }
 
             #[doc = #not_exists_doc]
             pub fn #not_exists_ident() -> #root::__rt::core::WhereExpr {
-                use #root::__rt::core::{Expr, Model as _, Op, SelectQuery, WhereExpr};
-                let child_schema =
-                    <#child as #root::__rt::core::Model>::SCHEMA;
-                // Scoped as `where_has`: a soft-deleted child does not count.
-                let inner = SelectQuery::new(child_schema)
-                    .where_clause(WhereExpr::ExprCompare {
-                        lhs: Expr::Column(#child_fk_column),
-                        op: Op::Eq,
-                        rhs: Expr::OuterRef(#self_pk_column),
-                    })
-                    .with_global_scopes();
-                WhereExpr::NotExists(::std::boxed::Box::new(inner))
+                #root::__rt::core::subquery::reverse_has_not_exists(&#relation)
             }
 
             #[doc = #count_doc]

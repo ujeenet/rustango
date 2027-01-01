@@ -682,6 +682,8 @@ queue.register::<SendReceipt>().await; // the follow-up needs a handler too
   goes to the same tenant. You do not need to carry the queue around.
 - It works on every built-in queue. A job type with no handler there is refused
   with an error.
+- If the database is busy or away for a moment, `?` ends this run and the job is
+  tried again later. The work before the `enqueue` then runs again too.
 - `ctx.pool()` is the database of this queue (the tenant's own one on a tenant's
   worker). It is an `Option`: the in-memory queue has no database, so there it is
   `None`.
@@ -1154,7 +1156,10 @@ key, never the key. The framework's email job is sealed.
 After a key rotation, set the old key as `RUSTANGO_SECRET_KEY_PREVIOUS` so
 workers still open older rows, then run `manage reseal-jobs --apply` (tenancy:
 `reseal-jobs` or `reseal-tenant-secrets` covers the registry and every
-tenant). `check --deploy` warns while rows still need the old key.
+tenant, switched-off ones too). Under tenancy run
+`reseal-tenant-secrets --apply` before you unset the old key: tenant URLs and
+other secrets need it as well. `check --deploy` warns while rows still need the
+old key.
 
 **Dispatch inside a transaction.** Inside an `atomic` block on the queue's own
 pool, `dispatch` joins the block: the job is rolled back with it, and no worker
@@ -1681,7 +1686,7 @@ handle.shutdown().await;
 | `Queue(String)` | internal queue error (serialization/registration) |
 | `Invalid { what, reason }` | a queue name or a limit you gave is not allowed; nothing was queued |
 | `TableMissing { table }` | a job table is missing; run `ensure_table` |
-| `Store(ExecError)` | the queue's own read or write failed |
+| `Store(ExecError)` | the queue's own read or write failed. A job that returns it because the database was busy or away is tried again, as with `Retryable`; any other cause goes to dead-letter |
 
 **Queue traits:** `JobRegistry` has `register::<T>()` and
 `register_with::<T, _, _>(handler)`. `JobSink` has `dispatch(&payload)`,
@@ -1697,7 +1702,7 @@ workers). `TenantJobs` also has `on_tenant_ready`. Both queues have `on_dead_let
 `purge_failed_jobs`, `purge_failed_after`, `run_history`, `runs`, `last_runs`,
 `run_summary`, `purge_runs` and `forget_runs`.
 `jobs::inmemory_from_settings(&settings.jobs)` builds an `InMemoryJobQueue` with
-`[jobs] concurrency` workers (default 4).
+`[jobs] concurrency` workers (default 4; `0` counts as 1).
 
 **`Job` constants**
 

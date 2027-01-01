@@ -54,10 +54,12 @@
 
 use crate::core::{Model, SqlValue, TypedFieldList};
 use crate::query::QuerySet;
+use crate::sql;
 use crate::sql::{
     CounterPool as _, DecodeModel, ExecError, ExistsPool as _, FetcherPool as _, FlatScalar,
     HasPkValue, Pool, SqlExecutor,
 };
+use std::collections::HashSet;
 use std::future::Future;
 
 /// The row-not-found error the throwing shortcuts return.
@@ -501,7 +503,7 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
     /// with key `pk` is refused, never duplicated or overwritten.
     ///
     /// # Errors
-    /// As [`Self::find`] and `save`; [`ExecError::SoftDeleted`] when the
+    /// As [`Self::find`] and `insert`; [`ExecError::SoftDeleted`] when the
     /// row with key `pk` is soft-deleted.
     fn find_or_insert<F>(
         pk: impl Into<SqlValue>,
@@ -532,7 +534,7 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
                 return Ok(Vec::new());
             };
             let key = format!("{}__in", pk.name);
-            let batches = crate::sql::__rustango_in_batches::<Self>(values, pool)?;
+            let batches = sql::__rustango_in_batches::<Self>(values, pool)?;
             let split = batches.len() > 1;
             let mut rows = Vec::new();
             for keys in batches {
@@ -544,7 +546,7 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
                 );
             }
             if split {
-                rows = crate::sql::__rustango_dedupe_by_pk(rows);
+                rows = sql::__rustango_dedupe_by_pk(rows);
             }
             Ok(rows)
         }
@@ -568,14 +570,14 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
             if values.is_empty() {
                 return Ok(Vec::new());
             }
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             let keys: Vec<SqlValue> = values
                 .iter()
                 .filter(|v| seen.insert(v.to_display_string()))
                 .cloned()
                 .collect();
             let rows = <Self as PkShortcuts>::find_many(values, pool).await?;
-            let found: std::collections::HashSet<String> = rows
+            let found: HashSet<String> = rows
                 .iter()
                 .map(|r| r.__rustango_pk_value_impl().to_display_string())
                 .collect();
@@ -824,8 +826,8 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
         <Self as PkShortcuts>::increment_each(col, -by, pool)
     }
 
-    /// `UPDATE` only the named fields of this row (by PK); other columns
-    /// stay. An empty list is a no-op. An `Unset` `Auto` key or a key with
+    /// `UPDATE` only the named fields (or columns) of this row, by PK; the
+    /// others stay. An empty list is a no-op. An `Unset` `Auto` key or a key with
     /// no row is `RowNotFound`. On an audited model the diff covers only
     /// these fields.
     ///
@@ -853,7 +855,7 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
         }
     }
 
-    /// Write per-row values of the named `fields` (columns) for every
+    /// Write per-row values of the named fields (or columns) for every
     /// object, matched by primary key, all or none. The key itself cannot
     /// be updated. Empty `objs` or `fields` is a no-op. Returns the rows
     /// written.
@@ -890,6 +892,7 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
     ) -> impl Future<Output = Result<u64, ExecError>> + Send;
 
     /// `DELETE … WHERE where_col = where_val`; returns the rows deleted.
+    /// `where_col` takes a lookup, such as `views__gte`, as a filter does.
     ///
     /// # Errors
     /// As [`delete_pool`](crate::sql::delete_pool).

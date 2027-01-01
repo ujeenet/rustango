@@ -1,5 +1,6 @@
 //! The files people import: how one is read, and the job that saves its rows.
 
+use chrono::Utc;
 use std::io::{Cursor, Read};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -183,7 +184,7 @@ pub(super) async fn turn(
         .set("choices", row.choices.clone())
         .set("why", row.why.clone())
         .set("report", row.report.clone())
-        .set("updated_at", chrono::Utc::now());
+        .set("updated_at", Utc::now());
     Ok(set.execute(pool).await? == 1)
 }
 
@@ -207,7 +208,7 @@ impl Console {
 
     /// Take away what nobody touched for a week.
     pub(super) async fn forget_old(&self, pool: &Pool) {
-        let old = chrono::Utc::now() - KEEP;
+        let old = Utc::now() - KEEP;
         let old = DynUpload::objects().where_(DynUpload::updated_at.lt(old));
         let old = old.limit(20).fetch(pool).await.unwrap_or_default();
         for row in old {
@@ -381,7 +382,7 @@ impl Console {
                     .where_(DynUpload::state.eq(DynUploadState::Running))
                     .update()
                     .set("done", done)
-                    .set("updated_at", chrono::Utc::now());
+                    .set("updated_at", Utc::now());
                 // SQLite has one writer, so nobody hears of it there.
                 let _ = set.execute(pool).await;
             }

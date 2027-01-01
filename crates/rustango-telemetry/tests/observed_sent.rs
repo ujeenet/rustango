@@ -6,6 +6,7 @@
 #[allow(dead_code)]
 mod common;
 
+use std::env;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -64,7 +65,7 @@ impl Job for Chain {
 #[test]
 #[ignore = "the cases below start it as a child process"]
 fn child() {
-    let Ok(what) = std::env::var("TEL_CHILD") else {
+    let Ok(what) = env::var("TEL_CHILD") else {
         return;
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -73,7 +74,7 @@ fn child() {
         .unwrap();
     runtime.block_on(async {
         let mut setup = Setup::new();
-        if let Ok(filter) = std::env::var("TEL_SETUP") {
+        if let Ok(filter) = env::var("TEL_SETUP") {
             setup = setup.spans(filter);
         }
         let _telemetry = setup.init().unwrap();

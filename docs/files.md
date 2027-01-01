@@ -447,6 +447,7 @@ use rustango::storage::uploads::sanitize_filename;
 sanitize_filename("../../etc/passwd");   // "passwd"   — no traversal
 sanitize_filename("my photo!.png");      // "my_photo_.png"
 sanitize_filename("");                    // "upload"   — never empty
+sanitize_filename("..");                  // "__"       — never a folder
 ```
 
 Names longer than 100 bytes (`MAX_FILENAME_BYTES`) are cut, keeping a short
@@ -716,7 +717,7 @@ reach, while reads and writes keep using `endpoint`.
 | `base_url` | local | Public URL prefix, so key `k` gets the link `{base_url}/k` |
 | `bucket` | s3 | Bucket name. Required |
 | `region` | s3 | Default `us-east-1` |
-| `access_key_id` | s3 | The access key id |
+| `access_key_id` | s3 | The access key id. Set it and `secret_access_key` together: one alone is an error |
 | `secret_access_key` | s3 | The secret. Set it with an env var, not in the file |
 | `path_style` | s3 | `true` puts the bucket in the path (`https://host/bucket/key`) instead of the host. MinIO and R2 want it. Default `false` |
 | `endpoint` | s3, azure | A non-default server: MinIO, R2, Azurite |

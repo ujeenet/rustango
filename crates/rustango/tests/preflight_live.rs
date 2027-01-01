@@ -66,6 +66,7 @@ fn the_dead_port_helper_rewrites_whatever_port_is_there() {
 #[cfg(feature = "sqlite")]
 mod sqlite {
     use super::{preflight, ConnectFault, Preflight};
+    use rustango::sql::{sqlx, SqlitePool};
 
     #[tokio::test]
     async fn a_writable_file_passes_including_the_write_probe() {
@@ -121,8 +122,6 @@ mod sqlite {
     /// any `rustango_preflight_*` table afterwards.
     #[tokio::test]
     async fn the_read_only_probe_leaves_no_table_behind() {
-        use rustango::sql::sqlx;
-
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = tmp.path().join("ro.db");
         let url = format!("sqlite://{}?mode=rwc", path.display());
@@ -132,9 +131,7 @@ mod sqlite {
             .expect("reachable");
         assert!(!ok.writes_verified);
 
-        let pool = rustango::sql::SqlitePool::connect(&url)
-            .await
-            .expect("reconnect");
+        let pool = SqlitePool::connect(&url).await.expect("reconnect");
         let names: Vec<(String,)> =
             sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'table'")
                 .fetch_all(&pool)
@@ -151,8 +148,6 @@ mod sqlite {
     /// And the full probe cleans up after itself.
     #[tokio::test]
     async fn the_write_probe_drops_its_own_table() {
-        use rustango::sql::sqlx;
-
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = tmp.path().join("cleanup.db");
         let url = format!("sqlite://{}?mode=rwc", path.display());
@@ -161,9 +156,7 @@ mod sqlite {
             .await
             .expect("reachable");
 
-        let pool = rustango::sql::SqlitePool::connect(&url)
-            .await
-            .expect("reconnect");
+        let pool = SqlitePool::connect(&url).await.expect("reconnect");
         let names: Vec<(String,)> =
             sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'table'")
                 .fetch_all(&pool)
@@ -183,9 +176,10 @@ mod sqlite {
 #[cfg(feature = "postgres")]
 mod pg {
     use super::{preflight, ConnectFault, Preflight};
+    use std::env;
 
     fn base() -> Option<String> {
-        std::env::var("DATABASE_URL").ok()
+        env::var("DATABASE_URL").ok()
     }
 
     /// Swap the database name in a `postgres://…/name` URL.
@@ -329,7 +323,7 @@ mod pg {
     /// server", which is exactly the shape of the original bug.
     #[tokio::test]
     async fn a_mysql_server_on_a_postgres_url_reads_as_the_wrong_server() {
-        let Ok(my) = std::env::var("MYSQL_TEST_URL") else {
+        let Ok(my) = env::var("MYSQL_TEST_URL") else {
             eprintln!("skipping: MYSQL_TEST_URL unset");
             return;
         };

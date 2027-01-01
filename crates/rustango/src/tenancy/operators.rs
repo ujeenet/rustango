@@ -13,8 +13,14 @@
 //! it is the invariant, not a UI courtesy.
 
 use crate::core::Column as _;
-use crate::sql::{CounterPool as _, FetcherPool as _, Pool, UpdaterPool as _};
+use crate::sql;
+use crate::sql::{
+    CounterPool as _, ExecError, FetcherPool as _, Pool, PoolTx, UnsavedRow, UpdaterPool as _,
+};
 use crate::tenancy::auth::Operator;
+use serde_json::Value;
+use std::error::Error;
+use std::fmt;
 
 /// Why an activation change was refused.
 #[derive(Debug)]
@@ -25,12 +31,16 @@ pub enum OperatorError {
     SelfDeactivation,
     /// Deactivating this one would leave no active operator at all.
     LastActive,
-    Driver(crate::sql::ExecError),
+    /// A new operator's username is blank or too long; why, for the form.
+    BadUsername(String),
+    /// An operator with this username exists.
+    Taken(String),
+    Driver(ExecError),
 }
 crate::sql::retry_error!(OperatorError, [Driver]);
 
-impl std::fmt::Display for OperatorError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for OperatorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound(u) => write!(f, "no operator named `{u}`"),
             Self::SelfDeactivation => write!(
@@ -43,15 +53,25 @@ impl std::fmt::Display for OperatorError {
                 "this is the last active operator. Deactivating it would lock everyone \
                  out of the console, and only a shell on the registry could undo it."
             ),
+            Self::BadUsername(why) => write!(f, "{why}"),
+            Self::Taken(u) => write!(f, "an operator named `{u}` already exists"),
             Self::Driver(e) => write!(f, "{e}"),
         }
     }
 }
 
-impl std::error::Error for OperatorError {}
+impl Error for OperatorError {
+    /// `Driver` shows its error's own text, so the chain goes on below it.
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Driver(e) => e.source(),
+            _ => None,
+        }
+    }
+}
 
-impl From<crate::sql::ExecError> for OperatorError {
-    fn from(e: crate::sql::ExecError) -> Self {
+impl From<ExecError> for OperatorError {
+    fn from(e: ExecError) -> Self {
         Self::Driver(e)
     }
 }
@@ -79,6 +99,40 @@ pub async fn by_username(registry: &Pool, username: &str) -> Result<Operator, Op
         .into_iter()
         .next()
         .ok_or_else(|| OperatorError::NotFound(username.to_owned()))
+}
+
+/// The column's limit. A longer username is truncated by some backends
+/// and rejected by others; neither is a good way to find out.
+const USERNAME_MAX: usize = 64;
+
+/// `raw` as an operator's username: trimmed, as sign-in reads it.
+///
+/// # Errors
+/// [`OperatorError::BadUsername`] when it is blank or too long.
+pub(crate) fn clean_username(raw: &str) -> Result<&str, OperatorError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(OperatorError::BadUsername("a username is required".into()));
+    }
+    if name.chars().count() > USERNAME_MAX {
+        return Err(OperatorError::BadUsername(format!(
+            "a username may be at most {USERNAME_MAX} characters"
+        )));
+    }
+    Ok(name)
+}
+
+/// [`clean_username`], and no operator has it.
+///
+/// # Errors
+/// As [`clean_username`], [`OperatorError::Taken`], or a driver error.
+pub(crate) async fn free_username(registry: &Pool, raw: &str) -> Result<String, OperatorError> {
+    let name = clean_username(raw)?;
+    match by_username(registry, name).await {
+        Ok(_) => Err(OperatorError::Taken(name.to_owned())),
+        Err(OperatorError::NotFound(_)) => Ok(name.to_owned()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Every operator, username order — the console's list and the CLI's.
@@ -118,12 +172,12 @@ impl AdminOperatorWrite {
     /// # Errors
     /// Driver errors, a deadlock among them.
     pub(crate) async fn lock(
-        tx: &mut crate::sql::PoolTx<'_>,
+        tx: &mut PoolTx<'_>,
         table: &str,
-        before: &[serde_json::Value],
-    ) -> Result<Self, crate::sql::ExecError> {
+        before: &[Value],
+    ) -> Result<Self, ExecError> {
         use crate::core::Model as _;
-        let was_active = |row: &serde_json::Value| {
+        let was_active = |row: &Value| {
             row.get("active")
                 .is_some_and(|v| v.as_bool() == Some(true) || v.as_i64().is_some_and(|n| n != 0))
         };
@@ -138,16 +192,14 @@ impl AdminOperatorWrite {
     ///
     /// # Errors
     /// [`OperatorError::LastActive`], or a driver error.
-    pub(crate) async fn check(self, tx: &mut crate::sql::PoolTx<'_>) -> Result<(), OperatorError> {
+    pub(crate) async fn check(self, tx: &mut PoolTx<'_>) -> Result<(), OperatorError> {
         if self.guarded && Self::locked_active(tx).await?.is_empty() {
             return Err(OperatorError::LastActive);
         }
         Ok(())
     }
 
-    async fn locked_active(
-        tx: &mut crate::sql::PoolTx<'_>,
-    ) -> Result<Vec<Operator>, crate::sql::ExecError> {
+    async fn locked_active(tx: &mut PoolTx<'_>) -> Result<Vec<Operator>, ExecError> {
         use crate::sql::FetcherTx as _;
         Operator::objects()
             .where_(Operator::active.eq(true))
@@ -211,7 +263,7 @@ async fn deactivate_unless_last(
 ) -> Result<Outcome, OperatorError> {
     use crate::sql::FetcherTx as _;
     // A registry change commits on its own, never with a caller's block.
-    let mut tx = crate::sql::own_transaction(registry).await?;
+    let mut tx = sql::own_transaction(registry).await?;
     // A locking read: MySQL sees the latest rows, PG re-checks `active`.
     let active = Operator::objects()
         .where_(Operator::active.eq(true))
@@ -236,15 +288,15 @@ async fn deactivate_unless_last(
         .set_typed(Operator::active.set(false))
         .set_typed(Operator::sessions_revoked_at.set(Some(cutoff)))
         .compile()
-        .map_err(crate::sql::ExecError::from)?;
-    crate::sql::update_tx(&update, &mut tx).await?;
-    tx.commit().await.map_err(crate::sql::ExecError::from)?;
+        .map_err(ExecError::from)?;
+    sql::update_tx(&update, &mut tx).await?;
+    tx.commit().await.map_err(ExecError::from)?;
     target.active = false;
     Ok(Outcome::Changed)
 }
 
-impl From<crate::sql::UnsavedRow> for OperatorError {
-    fn from(e: crate::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for OperatorError {
+    fn from(e: UnsavedRow) -> Self {
         Self::Driver(e.into())
     }
 }
@@ -252,7 +304,12 @@ impl From<crate::sql::UnsavedRow> for OperatorError {
 #[cfg(all(test, feature = "sqlite", feature = "testkit"))]
 mod tests {
     use super::*;
+    #[cfg(feature = "admin")]
+    use crate::admin::derived_fields;
     use crate::sql::Auto;
+    use crate::testkit;
+    use chrono::Utc;
+    use serde_json::json;
 
     async fn operator(pool: &Pool, username: &str) -> Operator {
         let mut op = Operator {
@@ -260,7 +317,7 @@ mod tests {
             username: username.into(),
             password_hash: "OLD".into(),
             active: true,
-            created_at: chrono::Utc::now(),
+            created_at: Utc::now(),
             password_changed_at: None,
             sessions_revoked_at: None,
         };
@@ -273,9 +330,7 @@ mod tests {
     #[tokio::test]
     async fn set_active_keeps_a_concurrent_password_reset() {
         let pool = Pool::connect("sqlite::memory:").await.unwrap();
-        crate::testkit::create_tables_for::<Operator>(&pool)
-            .await
-            .unwrap();
+        testkit::create_tables_for::<Operator>(&pool).await.unwrap();
         operator(&pool, "keeper").await;
         let mut stale = operator(&pool, "target").await;
         let id = *stale.id.get().unwrap();
@@ -305,31 +360,28 @@ mod tests {
     #[tokio::test]
     async fn admin_deactivation_revokes_sessions() {
         use crate::core::SqlValue;
-        let before = serde_json::json!({"active": true, "sessions_revoked_at": null});
+        let before = json!({"active": true, "sessions_revoked_at": null});
         let mut values = vec![("active", SqlValue::Bool(false))];
-        crate::admin::derived_fields::apply("rustango_operators", &mut values, Some(&before))
+        derived_fields::apply("rustango_operators", &mut values, Some(&before))
             .await
             .unwrap();
         let stamp = values.iter().find(|(c, _)| *c == "sessions_revoked_at");
         assert!(
-            matches!(stamp, Some((_, SqlValue::DateTime(t))) if *t >= chrono::Utc::now() - chrono::Duration::seconds(5)),
+            matches!(stamp, Some((_, SqlValue::DateTime(t))) if *t >= Utc::now() - chrono::Duration::seconds(5)),
             "{values:?}"
         );
 
         let mut values = vec![("active", SqlValue::Bool(true))];
-        crate::admin::derived_fields::apply("rustango_operators", &mut values, Some(&before))
+        derived_fields::apply("rustango_operators", &mut values, Some(&before))
             .await
             .unwrap();
         assert_eq!(values.len(), 1, "{values:?}");
 
         // An int bool (SQLite/MySQL rows) counts; an inactive row is not re-stamped.
-        for (was, stamps) in [
-            (serde_json::json!(1), true),
-            (serde_json::json!(false), false),
-        ] {
-            let before = serde_json::json!({"active": was, "sessions_revoked_at": null});
+        for (was, stamps) in [(json!(1), true), (json!(false), false)] {
+            let before = json!({"active": was, "sessions_revoked_at": null});
             let mut values = vec![("active", SqlValue::Bool(false))];
-            crate::admin::derived_fields::apply("rustango_operators", &mut values, Some(&before))
+            derived_fields::apply("rustango_operators", &mut values, Some(&before))
                 .await
                 .unwrap();
             let stamped = values.iter().any(|(c, _)| *c == "sessions_revoked_at");
@@ -342,15 +394,13 @@ mod tests {
     async fn delete_selected_on_every_operator_is_refused() {
         use crate::core::Model as _;
         let pool = Pool::connect("sqlite::memory:").await.unwrap();
-        crate::testkit::create_tables_for::<Operator>(&pool)
-            .await
-            .unwrap();
+        testkit::create_tables_for::<Operator>(&pool).await.unwrap();
         let (a, b) = (operator(&pool, "a").await, operator(&pool, "b").await);
-        let row = |o: &Operator| serde_json::json!({ "id": o.id.get(), "active": true });
-        let delete_and_check = |rows: Vec<serde_json::Value>, ids: Vec<i64>| {
+        let row = |o: &Operator| json!({ "id": o.id.get(), "active": true });
+        let delete_and_check = |rows: Vec<Value>, ids: Vec<i64>| {
             let pool = pool.clone();
             async move {
-                let mut tx = crate::sql::write_transaction(&pool).await.unwrap();
+                let mut tx = sql::write_transaction(&pool).await.unwrap();
                 let w = AdminOperatorWrite::lock(&mut tx, Operator::SCHEMA.table, &rows)
                     .await
                     .unwrap();
@@ -358,7 +408,7 @@ mod tests {
                     .where_(Operator::id.is_in(ids))
                     .compile_delete()
                     .unwrap();
-                crate::sql::delete_tx(&q, &mut tx).await.unwrap();
+                sql::delete_tx(&q, &mut tx).await.unwrap();
                 let out = w.check(&mut tx).await;
                 tx.rollback().await.unwrap();
                 out

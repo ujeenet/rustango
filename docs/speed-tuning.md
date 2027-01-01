@@ -218,7 +218,8 @@ threads follows the limit.
 More threads than cores does not make the app faster. It just adds switching.
 
 New connections are accepted on one thread for every four workers, at most 16.
-There is nothing to set.
+Up to 4,096 more clients can wait in line. There is nothing to set, but the
+system can make the line shorter: on Linux, `net.core.somaxconn` is the limit.
 
 ## One runtime per core
 
@@ -230,14 +231,25 @@ You can give each core its own small server instead. A connection then stays on
 the core that accepted it. Think of a supermarket: one long shared line, or one
 line per checkout.
 
-```bash
-RUSTANGO_SERVE_RUNTIME=per-core ./target/release/myapp
+```toml
+# config/prod_settings.toml
+[server]
+runtime = "per-core"
 ```
 
 | Value | What it does |
 |---|---|
-| `shared` (or not set) | One runtime for all threads. The default. |
-| `per-core` | One runtime per core. Not on Windows. |
+| `"shared"` (or not set) | One runtime for all threads. The default. |
+| `"per-core"` | One runtime per core. Not on Windows. |
+
+Or set a variable. It wins over the file:
+
+```bash
+RUSTANGO_SERVE_RUNTIME=per-core ./target/release/myapp
+```
+
+Use the variable if your app does not read settings: that is an app without
+`Cli::with_settings...`, or one built with `AppBuilder`.
 
 Any other value stops the start with an error, so a typo cannot hide. On Windows,
 `per-core` does too: use `shared` there.
@@ -257,14 +269,21 @@ pool_max_size >= 2 × (cores + 1)      # 8 cores: at least 18
 ```
 
 A smaller pool still works, but all cores share it, and database requests can
-then be **slower** than in `shared` mode. This often happens with many small
-tenant pools. A busy core can borrow free connections from the others: at once
-when they were not used lately, after about a tenth of a second otherwise.
+then be **slower** than in `shared` mode. The server logs a warning at start with
+your numbers and the size to set. `cargo run -- check --deploy` says the same,
+for the machine it runs on.
+
+This often happens with many small tenant pools. The warning is about the main
+pool only. For the tenant pools, the start log has an `INFO` line.
+
+A busy core can borrow free connections from the others: at once when they were
+not used lately, after about a tenth of a second otherwise.
 
 **Never block in a handler.** In `shared` mode another thread can pick up the
-waiting requests. In `per-core` mode they wait on that core. Use
-`tokio::task::spawn_blocking` for slow, blocking work.
-`tokio::task::block_in_place` panics in this mode.
+waiting requests. In `per-core` mode they wait on that core. Look for slow file
+reads, password hashing, big loops and `std::thread::sleep`, and move them into
+`tokio::task::spawn_blocking`. `tokio::task::block_in_place` panics in this mode,
+also when a crate you use calls it.
 
 Good to know:
 
@@ -274,6 +293,34 @@ Good to know:
   `RUST_MIN_STACK` does not.
 - `after_connect` hooks run on the main runtime, and `min_connections` keeps
   connections open for the main part only.
+
+### Switch and switch back
+
+First check the two rules above: a big enough pool, and no handler that blocks.
+Then set `runtime = "per-core"` and restart. The start log names the mode:
+
+```text
+INFO rustango::server: serving on the per-core runtime cores=8
+```
+
+If there is a warning about the database pool, fix that first. Then measure your
+own app in both modes.
+
+To switch back, set `runtime = "shared"` or delete the line, and restart. The mode
+changes nothing in your code or your data.
+
+### Connection limits
+
+These three keys work in both modes. The defaults are fine for most apps.
+
+| `[server]` key | Variable | Default | What it does |
+|---|---|---|---|
+| `max_connections` | `RUSTANGO_MAX_CONNECTIONS` | 10 000 | Connections open at once, WebSockets too. The next client waits. |
+| `header_read_timeout_secs` | `RUSTANGO_HEADER_READ_TIMEOUT_SECS` | 30 | How long a new connection may take to send its first request. |
+| `keep_alive_timeout_secs` | `RUSTANGO_KEEP_ALIVE_TIMEOUT_SECS` | 75 | How long an idle connection stays open. Keep it above the idle timeout of your proxy, or users see 502 errors. |
+
+The variable wins over the file. A `0` in the file stops the start with an error.
+A `0` in a variable is skipped with a warning.
 
 ## SQLite for development
 
@@ -322,10 +369,53 @@ benchmark is like taking the brakes off a car to make it lighter.
 | Layer | What to know |
 |---|---|
 | Access log | One log line per request. Keep it in production, but ship logs fast (stdout, not a slow file). `[logging] access_log = false` turns it off. See [The access log](logging.md#the-access-log). |
-| Compression | Costs CPU on every big response. Often better done by your proxy (nginx, a CDN). |
+| Compression | Costs CPU on every big response. Often better done by your proxy (nginx, a CDN). Or [lower the level](#the-compression-level). |
 | ETag | Hashes the response body. Helps only when clients send `If-None-Match`. |
 | CSP nonce | With the `admin` feature on, `Cli` adds it to every response. An API-only app can build without `admin`. |
 | Debug panel, live reload | Development only. Never in production. |
+
+### The compression level
+
+Compression works like packing a suitcase. Pack fast, and it is bigger. Fold
+everything neatly, and it is smaller, but it takes time.
+
+The **level** says how neatly, from 1 to 9. Turn compression on for your own
+routes in the settings. It needs the `compression` feature:
+
+```toml
+[server]
+compression_level = 4
+```
+
+Without this key, nothing is compressed. The admin pages are not compressed
+either way.
+
+Or add the layer in code, for the whole router or a part of it. Its default level
+is 4:
+
+```rust
+use rustango::middleware::compression::{CompressionLayer, CompressionRouterExt};
+
+let app = app.compression(CompressionLayer::new().level(1));
+```
+
+We measured JSON answers of 4 to 8 KB:
+
+| Level | Time per answer | Size of the answer |
+|---|--:|--:|
+| 1 | about 15 µs | 27–36 % bigger than level 4 |
+| 4 (default) | about 27 µs | |
+| 6 | about 32 µs | 1 % smaller than level 4 |
+
+Pick 1 when the CPU is full and your clients are near, such as other services in
+the same data centre. Keep 4 for browsers and phones: there the network is slower
+than your CPU.
+
+**Watch out for pages with a secret.** A compressed page gets smaller when the
+same text is in it twice. If a page shows a secret, such as the token of a form,
+next to text a visitor can choose, an attacker can guess the secret from the size
+of many answers. This attack is called BREACH. Send `Cache-Control: no-transform`
+with such a page, and it is not compressed.
 
 ## A short checklist
 
@@ -334,7 +424,8 @@ benchmark is like taking the brakes off a car to make it lighter.
 3. Count the queries per request. Remove the ones you do not need.
 4. Size the pool to the database, and count every replica.
 5. Make sure `configure_pools` runs before the first pool opens.
-6. Try `RUSTANGO_SERVE_RUNTIME=per-core` with a big enough pool, and measure.
+6. Try `[server] runtime = "per-core"` with a big enough pool, and measure. Read
+   [Switch and switch back](#switch-and-switch-back) first.
 7. Keep the safety layers. Drop only the dev-only ones.
 8. Measure again. Celebrate. Maybe with a coffee (a fast one).
 

@@ -211,7 +211,7 @@ When exhausted: `429 Too Many Requests` with `Retry-After` header. Every success
 
 ### Built-in login limits
 
-Every built-in password login (admin, operator console, tenant admin, JWT `/auth/login`) goes through `rustango::auth::login_throttle` before the user lookup. It checks, in order, a per-username lock (5 failures, 15 min) that counts unknown usernames the same as real ones, a per-IP limit (20 failed logins/min; IPv6 counts per /64) and a global limit per login (600 failed logins/min each for the admin, the operator console and every tenant). A successful login does not count against the limits. A username that signed in from an IP in the last 30 days skips a spent global limit from that IP, so a spray from many IPs cannot lock every user out. From that IP it also counts on its own username lock, so another client's bad passwords cannot lock the user out; its per-IP limit still applies. Once the user row is found, the lock also follows the stored username, so spellings the database treats as equal (MySQL matches `alicé` to `alice`) share one lock. HTTP Basic and API keys have their own scope and only count failures. A refused login gets `429` with `Retry-After`, and the same answer whether or not the account exists.
+Every built-in password login (admin, operator console, tenant admin, JWT `/auth/login`) goes through `rustango::auth::login_throttle` before the user lookup. It checks, in order, a per-username lock (5 failures, 15 min) that counts unknown usernames the same as real ones, a per-IP limit (20 failed logins/min; IPv6 counts per /64) and a global limit per login (600 failed logins/min each for the admin, the operator console and every tenant). A successful login does not count against the limits. A username that signed in from an IP in the last 30 days skips a spent global limit from that IP, so a spray from many IPs cannot lock every user out. From that IP it also counts on its own username lock, so another client's bad passwords cannot lock the user out; its per-IP limit still applies. Once the user row is found, the lock also follows the stored username, so spellings the database treats as equal (MySQL matches `alicé` to `alice`) share one lock. HTTP Basic and API keys have their own scope and only count failures. API keys, agent secrets and SSO sign-ins also have their own per-IP limit, so a program with a dead key does not lock out the people behind the same address. A refused login gets `429` with `Retry-After` (for a locked username, the time the lock has left), and the same answer whether or not the account exists.
 
 Behind a reverse proxy, mount `RealIpLayer` with your proxies as shown above; a `Cli` app calls `Cli::with_trusted_proxies(["127.0.0.1/32"])?` or sets `[server] trusted_proxies = ["127.0.0.1/32"]` instead (code wins; an invalid entry stops boot). Without it every client has the proxy's address and shares one per-IP bucket; a warning is logged once when forwarding headers arrive.
 
@@ -667,7 +667,7 @@ A `TotpSecret` keeps its bytes private. Build one from your own bytes with `Totp
 
 `verify` accepts the same code again until it expires. To make codes single use, call `matched_step` instead, store the step it returns, and accept a code only when its step is later than the stored one. The built-in admin login does this.
 
-With the `totp` feature the bare admin has two-factor sign-in too. Each user enrolls at `<admin>/account/totp`, and a confirmed device is asked for at every login, SSO included. Turning it off takes a current code; for a lost device run `manage reset-admin-totp <username>` (`reset-operator-totp` for an operator). Enrolling, turning off and failed codes write audit rows.
+With the `totp` feature the bare admin has two-factor sign-in too. Each user enrolls at `<admin>/account/totp`, and a confirmed device is asked for at every login, SSO included. Enrolling ends the user's other sessions. Turning it off takes a current code; for a lost device run `manage reset-admin-totp <username>` (`reset-operator-totp` for an operator). Enrolling, turning off and failed codes write audit rows.
 
 The operator console has the same second factor, optional per operator or required for all; see [Two-factor sign-in](operator-console.md#two-factor-sign-in).
 
@@ -839,7 +839,7 @@ let target = Egress::public()?.check(&user_url).await?; // TargetError::Blocked 
 let resp = target.request(reqwest::Method::GET).send().await?;
 ```
 
-`Egress::public()` refuses loopback, private, link-local, CGNAT and metadata
+`Egress::public()` refuses loopback, private, link-local, CGNAT, metadata and other non-public
 addresses, never follows redirects, and checks every address again when it
 connects, so a name that changes its answer after the check (DNS rebinding) gets
 nowhere. `Egress::public_or_allowed()` also lets through the hosts and CIDRs in
@@ -1090,10 +1090,10 @@ Additional `--deploy` (production-hardening) checks:
 - ⚠️ An admin router with no authentication, a login lockout store that is per process, the database collation and time zone, models whose `required_db_vendor` or `required_db_features` the database lacks, and SSO providers that would refuse every user
 - ✅ Under `GrantSource::replace`: no framework grant table still holds rows (on a single database, or in each tenant, inactive ones too); `clear-builtin-grants` empties them. SSO role settings and role landing rules it would refuse are reported too
 - ✅ A registered sealed job has a `RUSTANGO_SECRET_KEY` (32+ bytes on prod)
-- ⚠️ Job rows that still need `RUSTANGO_SECRET_KEY_PREVIOUS` (run `reseal-jobs --apply`)
+- ⚠️ Job rows that still need `RUSTANGO_SECRET_KEY_PREVIOUS` (run `reseal-jobs --apply`; under tenancy `reseal-tenant-secrets --apply`)
 - ⚠️ A `[tenancy]` pool cap smaller than the number of active tenants (see [Tenant-pool tuning](manage.md#tenant-pool-tuning))
 
-`RUSTANGO_SECRET_KEY` is a different key: it encrypts stored secrets such as SSO client secrets and sealed job payloads (queued emails included; see [jobs](jobs.md#the-persistent-queue-production)). While `RUSTANGO_SECRET_KEY_PREVIOUS` is set, `check --deploy` warns about job rows that still need it until `reseal-jobs --apply` runs. When tenant provisioning is mounted, `check --deploy` warns if it is missing or shorter than 32 bytes.
+`RUSTANGO_SECRET_KEY` is a different key: it encrypts stored secrets such as SSO client secrets and sealed job payloads (queued emails included; see [jobs](jobs.md#the-persistent-queue-production)). While `RUSTANGO_SECRET_KEY_PREVIOUS` is set, `check --deploy` warns about job rows that still need it until `reseal-jobs --apply` runs. Under tenancy the old key also opens tenant URLs, server passwords, TOTP and SSO secrets, so run `reseal-tenant-secrets --apply` before you unset it; `check --deploy` says so for as long as it is set. When tenant provisioning is mounted, `check --deploy` warns if it is missing or shorter than 32 bytes.
 
 Returns non-zero exit on any **error-level** finding (good for CI gates). Warnings don't trigger failure but show in output.
 

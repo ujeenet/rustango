@@ -184,6 +184,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::errors` | Una plantilla de página de error que no se renderizó, o un directorio de plantillas que no cargó |
 | `rustango::http` | Una renovación fallida del token de acceso de una API llamada |
 | `rustango::http::errors` | Un error del framework renderizado en el formato de error de la app (`debug`) |
+| `rustango::auth` | Una fila de auditoría de una acción de cuenta, como un cambio de contraseña, que no se escribió |
 | `rustango::auth_flows` | Enlaces de autenticación de un solo uso rechazados por el caché |
 | `rustango::aead` | Una clave secreta anterior vacía, o una clave de desarrollo que no se puede guardar |
 | `rustango::hmac_auth` | Configuración de la autenticación HMAC de peticiones |
@@ -224,9 +225,11 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::sso::landing` | Reglas de destino SSO: una regla saltada (solo id y tenant) o una tabla de reglas ilegible |
 | `rustango::stamped_cache` | `StampedCache`: la caché compartida falló, o se perdió una invalidación |
 | `rustango::static_files` | Montajes de archivos estáticos |
+| `rustango::storage` | Discos de la configuración: un disco S3 sin claves |
 | `rustango::template_views` | Vistas basadas en plantillas |
 | `rustango::tenancy` | Multi-tenancy, general |
 | `rustango::tenancy::admin` | Admin de inquilino |
+| `rustango::tenancy::audit` | Cambios de inquilinos que no se pudieron escribir en el registro de auditoría |
 | `rustango::tenancy::decommission` | Baja y purga de inquilinos |
 | `rustango::tenancy::first_admin` | El primer admin de un inquilino nuevo y su enlace |
 | `rustango::tenancy::login` | Campo de inicio de sesión de los usuarios del inquilino y comprobaciones de email |

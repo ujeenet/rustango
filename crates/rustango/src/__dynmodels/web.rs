@@ -1,6 +1,7 @@
 //! The request side: a request's own pool and tenant, who may call, and the
 //! mount that takes no pool.
 
+use crate::sql;
 use std::sync::Arc;
 
 use axum::http::request::Parts;
@@ -26,7 +27,7 @@ pub fn database_answer(context: &str, e: &ExecError) -> ApiError {
 /// The answer to a delete of a row that others point to.
 #[must_use]
 pub fn still_referenced_answer() -> ApiError {
-    ApiError::conflict(crate::sql::STILL_REFERENCED)
+    ApiError::conflict(sql::STILL_REFERENCED)
 }
 
 /// The answer to a value a field refuses; `None` when `e` is another error.
@@ -108,8 +109,7 @@ impl RequestPin {
             None => return Err(refuse(TenantRejection::MissingContext)),
         };
         // Without its schema's name, nothing would qualify the tenant's tables.
-        if org.storage_mode == StorageMode::Schema && crate::sql::tenant_schema_of(&pool).is_none()
-        {
+        if org.storage_mode == StorageMode::Schema && sql::tenant_schema_of(&pool).is_none() {
             return Err(RequestRefused::Untagged {
                 tenant: org.slug.clone(),
             });
@@ -129,8 +129,8 @@ impl RequestPin {
     #[allow(clippy::unused_async)] // one signature on every build
     pub async fn tenant(_: &Parts) -> Result<Self, RequestRefused> {
         use axum::response::IntoResponse as _;
-        let e = crate::http::api_errors::ApiError::logged(
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        let e = ApiError::logged(
+            StatusCode::INTERNAL_SERVER_ERROR,
             "tenant route",
             "a tenant route needs the `tenancy` feature",
         );

@@ -10,6 +10,7 @@
     feature = "testkit"
 ))]
 
+use axum::Router;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -49,7 +50,7 @@ impl Observer for Clumsy {
         at("link");
         None
     }
-    fn routes(&self, router: axum::Router) -> axum::Router {
+    fn routes(&self, router: Router) -> Router {
         at("routes");
         router
     }
@@ -143,7 +144,7 @@ async fn an_observer_that_panics_stops_no_work() {
         let pool = rustango::sql::Pool::connect("sqlite::memory:")
             .await
             .unwrap();
-        let api = axum::Router::new().route("/x", axum::routing::get(|| async { "ok" }));
+        let api = Router::new().route("/x", axum::routing::get(|| async { "ok" }));
         let cli = rustango::manage::Cli::new().api(api);
         let app = cli.__served_router(pool.clone()).unwrap();
         let request = axum::http::Request::get("/x").header("host", "localhost");

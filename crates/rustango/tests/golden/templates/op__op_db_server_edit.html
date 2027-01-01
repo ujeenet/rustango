@@ -1,7 +1,8 @@
 <!doctype html>
 <html lang="en" data-theme="auto">
 <head>
-  <meta charset="utf-8"><meta name="csrf-token" content="">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="csrf-token" content="">
   <meta name="console-prefix" content="/op">
   <script nonce="NONCE">
     function csrfToken() {
@@ -59,6 +60,23 @@
         }
       }
       out.replaceChildren(el);
+    }
+    // Posts one probe and shows its result in `out`; `button` waits for it.
+    async function runProbe(button, out, path, body) {
+      button.disabled = true;
+      out.textContent = "checking…";
+      try {
+        const res = await fetch(consoleUrl(path), {
+          method: "POST",
+          headers: { "X-CSRF-Token": csrfToken() },
+          body,
+        });
+        await showProbe(out, res);
+      } catch (err) {
+        out.textContent = "could not reach the console: " + err;
+      } finally {
+        button.disabled = false;
+      }
     }
 // Delegated handlers: a strict CSP blocks inline on* attributes.
 document.addEventListener('submit',function(e){var m=e.target.getAttribute('data-confirm');if(m&&!confirm(m))e.preventDefault();});
@@ -210,6 +228,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
 <div class="alert alert-error key-warning">kw</div>
 <div class="alert alert-error">e</div>
 <div class="alert alert-notice">n</div>
+
 <form method="post" action="/op/db-servers/main/edit" class="edit-form" autocomplete="off">
   <input type="hidden" name="csrf_token" value="TOKEN">
   <input type="hidden" name="version" value="3">
@@ -221,64 +240,71 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
         <td><code>postgres</code></td>
       </tr>
       
-      <tr>
-        <th><label for="host">host label</label></th>
-        <td>
-          <input type="text" id="host" name="host" required value="db">
-          <div class="field-helper">About <code>host</code></div>
-        </td>
-      </tr>
-      <tr>
-        <th><label for="port">port label</label></th>
-        <td>
-          <input type="number" id="port" name="port" min="1" max="65535" value="5432">
-          <div class="field-helper">About <code>port</code></div>
-        </td>
-      </tr>
-      <tr>
-        <th><label for="admin_user">admin_user label</label></th>
-        <td>
-          <input type="text" id="admin_user" name="admin_user" required value="pg" autocomplete="off">
-          <div class="field-helper">About <code>admin_user</code></div>
-        </td>
-      </tr>
-      <tr>
-        <th><label for="admin_password">admin_password label</label></th>
-        <td>
-          <input type="password" id="admin_password" name="admin_password" autocomplete="new-password">
-          <div class="field-helper">Saved — leave blank to keep it.</div>
-          
-          <label><input type="checkbox" name="clear_password"> Remove the saved password</label>
-          
-        </td>
-      </tr>
-      <tr>
-        <th><label for="tls_mode">tls_mode label</label></th>
-        <td>
-          <select id="tls_mode" name="tls_mode">
-            
-            <option value="require" selected>require</option><option value="disable">disable</option>
-          </select>
-          <div class="field-helper">About <code>tls_mode</code></div>
-        </td>
-      </tr>
       
-      <tr>
-        <th><label for="maintenance_db">maintenance_db label</label></th>
-        <td>
-          <input type="text" id="maintenance_db" name="maintenance_db" value="postgres">
-          <div class="field-helper">About <code>maintenance_db</code></div>
-        </td>
-      </tr>
+<tr>
+  <th><label for="host">host label</label></th>
+  <td>
+    <input type="text" id="host" name="host" required
+           value="db">
+    <div class="field-helper">About <code>host</code></div>
+  </td>
+</tr>
+<tr>
+  <th><label for="port">port label</label></th>
+  <td>
+    <input type="number" id="port" name="port" min="1" max="65535"
+           value="5432">
+    <div class="field-helper">About <code>port</code></div>
+  </td>
+</tr>
+<tr>
+  <th><label for="admin_user">admin_user label</label></th>
+  <td>
+    <input type="text" id="admin_user" name="admin_user" required
+           value="pg" autocomplete="off">
+    <div class="field-helper">About <code>admin_user</code></div>
+  </td>
+</tr>
+<tr>
+  <th><label for="admin_password">admin_password label</label></th>
+  <td>
+    <input type="password" id="admin_password" name="admin_password" autocomplete="new-password">
+    
+    <div class="field-helper">Saved — leave blank to keep it.</div>
+    <label><input type="checkbox" name="clear_password"> Remove the saved password</label>
+    
+  </td>
+</tr>
+<tr>
+  <th><label for="tls_mode">tls_mode label</label></th>
+  <td>
+    <select id="tls_mode" name="tls_mode">
       
       
-      <tr>
-        <th><label for="active">active label</label></th>
-        <td>
-          <input type="checkbox" id="active" name="active" checked>
-          <div class="field-helper">About <code>active</code></div>
-        </td>
-      </tr>
+      <option value="require" selected>require</option><option value="disable">disable</option>
+    </select>
+    <div class="field-helper">About <code>tls_mode</code></div>
+  </td>
+</tr>
+
+<tr>
+  <th><label for="maintenance_db">maintenance_db label</label></th>
+  <td>
+    <input type="text" id="maintenance_db" name="maintenance_db"
+           value="postgres">
+    <div class="field-helper">About <code>maintenance_db</code></div>
+  </td>
+</tr>
+
+
+<tr>
+  <th><label for="active">active label</label></th>
+  <td>
+    <input type="checkbox" id="active" name="active" checked>
+    <div class="field-helper">About <code>active</code></div>
+  </td>
+</tr>
+
     </table>
   </fieldset>
   <p class="form-actions">

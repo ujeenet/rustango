@@ -4,6 +4,7 @@
 //! cannot starve another. A full interner still serves known shapes.
 
 use std::collections::HashMap;
+use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -63,7 +64,7 @@ impl Leak {
     }
 
     pub(crate) fn slice<T>(&mut self, v: Vec<T>) -> &'static [T] {
-        self.bytes += std::mem::size_of::<T>() * v.len();
+        self.bytes += mem::size_of::<T>() * v.len();
         Box::leak(v.into_boxed_slice())
     }
 
@@ -72,7 +73,7 @@ impl Leak {
     }
 
     pub(crate) fn schema(&mut self, s: ModelSchema) -> &'static ModelSchema {
-        self.bytes += std::mem::size_of::<ModelSchema>();
+        self.bytes += mem::size_of::<ModelSchema>();
         Box::leak(Box::new(s))
     }
 }
@@ -187,6 +188,7 @@ impl Interner {
 mod tests {
     use super::*;
     use crate::core::FieldType;
+    use std::ptr;
 
     fn shape(leak: &mut Leak, table: &str) -> ModelSchema {
         let col = leak.str("id");
@@ -208,7 +210,7 @@ mod tests {
             .get_or_build::<()>(k, |_| panic!("built twice"))
             .ok()
             .unwrap();
-        assert!(std::ptr::eq(a, b));
+        assert!(ptr::eq(a, b));
         assert_eq!(I.used(), used);
     }
 
@@ -224,7 +226,7 @@ mod tests {
             .get_or_build::<()>(key(&[b"k"]), |_| panic!("built twice"))
             .ok()
             .unwrap();
-        assert!(std::ptr::eq(known, again));
+        assert!(ptr::eq(known, again));
         let used = I.used();
         let new = I.get_or_build::<()>(key(&[b"n"]), |l| Ok(shape(l, "n")));
         assert!(matches!(

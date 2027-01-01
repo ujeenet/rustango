@@ -1,6 +1,7 @@
 //! A public trait keeps `#[async_trait]` only when it is used as `dyn`.
 //! Generic-only traits declare `fn .. -> impl Future + Send`: no Box per call.
 
+use std::fs;
 use std::path::Path;
 
 #[path = "support/rust_files.rs"]
@@ -62,7 +63,7 @@ fn async_trait_public_traits() -> Vec<String> {
     rust_files(&src, &mut files);
     let mut found = Vec::new();
     for file in files {
-        let text = std::fs::read_to_string(&file).expect("read source");
+        let text = fs::read_to_string(&file).expect("read source");
         let lines: Vec<&str> = text.lines().collect();
         for (i, line) in lines.iter().enumerate() {
             let Some(rest) = line.trim_start().strip_prefix("pub trait ") else {
@@ -112,7 +113,7 @@ fn every_dyn_entry_is_async_trait_and_used_as_dyn() {
     rust_files(&src_root(), &mut files);
     let code: String = files
         .iter()
-        .map(|f| std::fs::read_to_string(f).expect("read source"))
+        .map(|f| fs::read_to_string(f).expect("read source"))
         .flat_map(|t| {
             t.lines()
                 .filter(|l| !l.trim_start().starts_with("//"))

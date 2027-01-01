@@ -5,8 +5,8 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::sql::{Auto, Pool};
-use rustango::{tri_dialect_test, Model};
+use rustango::sql::{Auto, DialectKind, Pool};
+use rustango::{migrate, tri_dialect_test, Model};
 
 #[derive(Model, Debug)]
 #[rustango(
@@ -37,23 +37,23 @@ pub struct WideKey {
 /// Every registered table gone, so `apply_all` starts clean.
 async fn setup(pool: &Pool) {
     use rustango::sql::raw_execute_pool;
-    let mysql = pool.dialect().kind() == rustango::sql::DialectKind::Mysql;
+    let mysql = pool.dialect().kind() == DialectKind::Mysql;
     if mysql {
         let _ = raw_execute_pool("SET FOREIGN_KEY_CHECKS = 0", vec![], pool).await;
     }
-    rustango::migrate::drop_all(pool).await.expect("drop_all");
+    migrate::drop_all(pool).await.expect("drop_all");
     if mysql {
         let _ = raw_execute_pool("SET FOREIGN_KEY_CHECKS = 1", vec![], pool).await;
     }
 }
 
 async fn an_index_that_cannot_be_built_fails_the_run(pool: &Pool) {
-    let (model, index) = if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+    let (model, index) = if pool.dialect().kind() == DialectKind::Mysql {
         ("WideKey", "aaidx_tri_wide_body_idx")
     } else {
         ("BadWhere", "aaidx_bad_where_idx")
     };
-    let err = rustango::migrate::apply_all(pool)
+    let err = migrate::apply_all(pool)
         .await
         .expect_err("an index the backend refuses must fail the bootstrap");
     let msg = err.to_string();

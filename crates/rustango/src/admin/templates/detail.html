@@ -2,39 +2,28 @@
 {% block title %}
     {{ model.label | default(value=model.name) }} #{{ pk }} — rustango admin
 {% endblock title %}
-{% block breadcrumbs %}
-    <nav class="breadcrumb" aria-label="breadcrumb">
-        <ol>
-            <li>
-                <a href="{{ admin_home }}">{{ admin_title }}</a>
-            </li>{% if lister is defined and lister %}<li><a href="{{ admin_prefix }}/{{ lister.table }}">{{ lister.label }}</a></li>{% endif %}
-            <li>
-                <a href="{{ admin_prefix }}/{{ model.table }}">{{ model.label_plural | default(value=model.name) }}</a>
-            </li>
-        </ol>
-    </nav>
-{% endblock breadcrumbs %}
+{% block crumbs %}{% include "_model_crumb.html" %}{% endblock crumbs %}
 {% block page_title %}
     <h1>{{ model.label | default(value=model.name) }} <small>#{{ pk }}</small></h1>
     <p class="meta"><code>{{ model.table }}</code></p>
 {% endblock page_title %}
 {% block topbar_actions %}
-    {% if read_only %}
-        <span class="badge b-neutral">read-only</span>
-    {% else %}
+    {% if can_delete %}
         <form method="post"
               class="inline-form"
               action="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/delete"
-              data-confirm="Delete this row?" data-confirm-label="Delete">
+              data-confirm="{{ delete_question }}" data-confirm-label="Delete">
             {{ csrf_input | safe }}
             <button type="submit" class="btn btn-danger btn-sm"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete</button>
         </form>
+    {% elif read_only %}
+        <span class="badge b-neutral">read-only</span>
+    {% endif %}
+    {% if not read_only %}
         <a class="btn btn-primary btn-sm"
            href="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/edit"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>Edit</a>
     {% endif %}
-    {% for link in view_links | default(value=[]) %}
-    <a class="btn btn-ghost btn-sm view-link" href="{{ link.url }}">{{ link.label }}</a>
-    {% endfor %}
+    {% include "_view_links.html" %}
 {% endblock topbar_actions %}
 {% block body %}
 <div class="record-layout">
@@ -133,14 +122,7 @@
                 <ol>
                     {% for e in audit_entries %}
                         <li>
-                            {% if e.action_name %}
-                                <span class="audit-op audit-op-action">action: {{ e.action_name }}</span>
-                            {% else %}
-                                <span class="audit-op audit-op-{{ e.operation }}">{{ e.operation }}</span>
-                            {% endif %}
-                            by <strong>{{ e.source }}</strong>
-                            <small>at {{ e.occurred_at }}</small>
-                            {% include "_audit_changes.html" %}
+                            {% include "_audit_entry.html" %}
                         </li>
                     {% endfor %}
                 </ol>

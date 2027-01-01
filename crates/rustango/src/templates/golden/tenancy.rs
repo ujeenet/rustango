@@ -110,7 +110,7 @@ fn server_ctx() -> Value {
 fn orgs_new_ctx() -> Value {
     merge(
         console_with(
-            json!({"form_token": "t0k", "key_warning": "kw", "error": "e", "resume_run": "r1",
+            json!({"form_token": "t0k", "slug_folds": {"ø": "o"}, "key_warning": "kw", "error": "e", "resume_run": "r1",
     "schema_mode_available": true, "backend": "sqlite", "default_source": "server", "servers": ["main"],
     "derived_url_example": "sqlite://x.db", "first_admin": "mail",
     "prefill": {"slug": "acme", "display_name": "Acme", "storage_mode": "database", "server": "main",
@@ -296,7 +296,7 @@ fn cases() -> Vec<(&'static str, Value)> {
                 json!({"verb": "Provisioning", "slug": "acme", "run_id": "r1",
             "state": "failed", "terminal": false, "error": "e", "first_admin": "mail",
             "user_label": {"email": "Email", "username": "Username"},
-            "handover": {"mailed_to": "a@x.com", "username": "adm", "hours": 24, "link": "https://x/set", "mail_failed": true},
+            "handover": {"mailed_to": "a@x.com", "username": "adm", "hours": 24, "valid_for": "24 hours", "link": "https://x/set", "mail_failed": true},
             "events": [{"seq": 1, "step": "create", "status": "ok", "parts": [{"code": true, "text": "CREATE"}, {"code": false, "text": "done"}]}],
             "resume_error": "re", "resume": true}),
             ),
@@ -306,7 +306,7 @@ fn cases() -> Vec<(&'static str, Value)> {
             console_with(
                 json!({"verb": "Provisioning", "slug": "acme", "run_id": "r1",
             "state": "done", "terminal": true, "first_admin": "",
-            "handover": {"username": "adm", "hours": 24, "link": "https://x/set", "mail_failed": false},
+            "handover": {"username": "adm", "hours": 24, "valid_for": "24 hours", "link": "https://x/set", "mail_failed": false},
             "events": [{"seq": 1, "step": "create", "status": "info", "parts": [{"code": false, "text": "done"}]}]}),
             ),
         ),

@@ -2,6 +2,8 @@
 //! over FK columns, a 1k x 10 prefetch and a 10k-row `values_dict`.
 #![allow(dead_code)]
 
+use axum::Router;
+use rustango::api::viewset::ViewSet;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -277,7 +279,7 @@ pub async fn seeded_pool() -> Pool {
 }
 
 /// The admin over the fixture, no auth layer.
-pub fn admin_app(pool: Pool) -> axum::Router {
+pub fn admin_app(pool: Pool) -> Router {
     rustango::admin::Builder::new(pool).admin_prefix("").build()
 }
 
@@ -295,7 +297,7 @@ pub fn tera() -> Arc<tera::Tera> {
 }
 
 /// A ListView page of [`PAGE`] posts with both FK names resolved.
-pub fn list_view_app(pool: Pool) -> axum::Router {
+pub fn list_view_app(pool: Pool) -> Router {
     rustango::templates::views::ListView::for_model(RcPost::SCHEMA)
         .allow_anonymous()
         .page_size(PAGE)
@@ -308,7 +310,7 @@ pub fn list_view_app(pool: Pool) -> axum::Router {
 /// [`list_view_app`] under middleware that adds an [`ExtraContext`].
 ///
 /// [`ExtraContext`]: rustango::templates::views::ExtraContext
-pub fn list_view_extra_app(pool: Pool) -> axum::Router {
+pub fn list_view_extra_app(pool: Pool) -> Router {
     let mut extra = tera::Context::new();
     extra.insert("site_name", "Row copies");
     list_view_app(pool).layer(axum::Extension(rustango::templates::views::ExtraContext(
@@ -317,16 +319,16 @@ pub fn list_view_extra_app(pool: Pool) -> axum::Router {
 }
 
 /// A ViewSet page of [`PAGE`] posts, default projection.
-pub fn viewset_app(pool: Pool) -> axum::Router {
-    rustango::api::viewset::ViewSet::for_model(RcPost::SCHEMA, POST_FIELDS)
+pub fn viewset_app(pool: Pool) -> Router {
+    ViewSet::for_model(RcPost::SCHEMA, POST_FIELDS)
         .allow_anonymous()
         .page_size(PAGE)
         .router("/api/posts", pool)
 }
 
 /// A ViewSet page of [`PAGE`] posts through a serializer.
-pub fn viewset_serializer_app(pool: Pool) -> axum::Router {
-    rustango::api::viewset::ViewSet::for_model(RcPost::SCHEMA, POST_FIELDS)
+pub fn viewset_serializer_app(pool: Pool) -> Router {
+    ViewSet::for_model(RcPost::SCHEMA, POST_FIELDS)
         .allow_anonymous()
         .page_size(PAGE)
         .serializer::<RcPostOut>()
@@ -334,7 +336,7 @@ pub fn viewset_serializer_app(pool: Pool) -> axum::Router {
 }
 
 /// GET `uri`, asserting 200, as text.
-pub async fn get(app: &axum::Router, uri: &str) -> String {
+pub async fn get(app: &Router, uri: &str) -> String {
     let resp = app
         .clone()
         .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())

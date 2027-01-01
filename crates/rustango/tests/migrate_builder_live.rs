@@ -7,8 +7,10 @@
 //!
 //! Reads `DATABASE_URL`. If unset, every test returns silently.
 
+use rustango::testkit::sql;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::{env, fs, process};
 
 use rustango::migrate::{
     self, file, Builder, Migration, MigrationScope, Operation, SchemaChange, SchemaSnapshot,
@@ -39,7 +41,7 @@ use scratch_db::ScratchDb;
 /// A database of the test's own: other suites drop the default ledger
 /// on the shared one.
 async fn pool() -> Option<(ScratchDb, PgPool)> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+    let url = env::var("DATABASE_URL").ok()?;
     let db = ScratchDb::create(&url, "rustango_builder").await;
     let pool = PgPool::connect(db.url())
         .await
@@ -49,16 +51,16 @@ async fn pool() -> Option<(ScratchDb, PgPool)> {
 
 fn fresh_dir(label: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
-    let mut p = std::env::temp_dir();
+    let pid = process::id();
+    let mut p = env::temp_dir();
     p.push(format!("rustango_builder_{label}_{pid}_{n}"));
-    let _ = std::fs::remove_dir_all(&p);
+    let _ = fs::remove_dir_all(&p);
     p
 }
 
 fn unique_suffix() -> String {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     format!("{pid}_{n}")
 }
 
@@ -90,25 +92,19 @@ fn make_create_migration(name: &str, table: &str) -> Migration {
 
 fn write_migration(dir: &std::path::Path, mig: &Migration) {
     if !dir.exists() {
-        std::fs::create_dir_all(dir).unwrap();
+        fs::create_dir_all(dir).unwrap();
     }
     file::write(&dir.join(format!("{}.json", mig.name)), mig).unwrap();
 }
 
 async fn drop_ledger(pool: &PgPool, ledger: &str) {
     let sql = format!(r#"DROP TABLE IF EXISTS "{ledger}" CASCADE"#);
-    rustango::testkit::sql::query(&sql)
-        .execute(pool)
-        .await
-        .unwrap();
+    sql::query(&sql).execute(pool).await.unwrap();
 }
 
 async fn drop_table(pool: &PgPool, table: &str) {
     let sql = format!(r#"DROP TABLE IF EXISTS "{table}" CASCADE"#);
-    rustango::testkit::sql::query(&sql)
-        .execute(pool)
-        .await
-        .unwrap();
+    sql::query(&sql).execute(pool).await.unwrap();
 }
 
 #[tokio::test]
@@ -190,8 +186,8 @@ async fn two_builders_keep_distinct_ledgers() {
     drop_table(&pool, &table_b).await;
     drop_ledger(&pool, LEDGER_A).await;
     drop_ledger(&pool, LEDGER_B).await;
-    let _ = std::fs::remove_dir_all(&dir_a);
-    let _ = std::fs::remove_dir_all(&dir_b);
+    let _ = fs::remove_dir_all(&dir_a);
+    let _ = fs::remove_dir_all(&dir_b);
 }
 
 #[tokio::test]

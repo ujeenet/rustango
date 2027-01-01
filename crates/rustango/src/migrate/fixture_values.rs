@@ -1,12 +1,16 @@
 //! Fixture JSON to SQL values, and the serial reset after rows are loaded
 //! with explicit ids. Used by `loaddata`, the v2 engine and `orm::fixtures`.
 
+use crate::core::{ArrayElem, FieldType, SqlValue};
+use chrono::NaiveTime;
+use serde_json::Value;
+
 /// The serial-counter reset for `schema`, with its binds; `None` when
 /// the PK is not an auto integer or the dialect needs none.
 pub(crate) fn reset_sequence_stmt(
     dialect: &dyn crate::sql::Dialect,
     schema: &crate::core::ModelSchema,
-) -> Option<(String, Vec<crate::core::SqlValue>)> {
+) -> Option<(String, Vec<SqlValue>)> {
     use crate::core::FieldType as T;
     let pk = schema.primary_key()?;
     if !pk.auto || !matches!(pk.ty, T::I16 | T::I32 | T::I64) {
@@ -14,8 +18,8 @@ pub(crate) fn reset_sequence_stmt(
     }
     let sql = dialect.reset_sequence_sql(schema.table, pk.column)?;
     let binds = vec![
-        crate::core::SqlValue::String(dialect.quote_ident(schema.table)),
-        crate::core::SqlValue::String(pk.column.to_owned()),
+        SqlValue::String(dialect.quote_ident(schema.table)),
+        SqlValue::String(pk.column.to_owned()),
     ];
     Some((sql, binds))
 }
@@ -33,18 +37,14 @@ pub(crate) fn reset_sequence_stmt(
 ///
 /// Object / Array JSON nodes always land as `SqlValue::Json`.
 pub(crate) fn json_to_sql_value(
-    v: &serde_json::Value,
+    v: &Value,
     field: &crate::core::FieldSchema,
-) -> Result<crate::core::SqlValue, String> {
+) -> Result<SqlValue, String> {
     json_to_sql_value_of(v, field.ty)
 }
 
 /// [`json_to_sql_value`] for a bare column type.
-pub(crate) fn json_to_sql_value_of(
-    v: &serde_json::Value,
-    ty: crate::core::FieldType,
-) -> Result<crate::core::SqlValue, String> {
-    use crate::core::{FieldType, SqlValue};
+pub(crate) fn json_to_sql_value_of(v: &Value, ty: FieldType) -> Result<SqlValue, String> {
     if v.is_null() {
         return Ok(SqlValue::Null);
     }
@@ -106,8 +106,8 @@ pub(crate) fn json_to_sql_value_of(
                 .as_str()
                 .ok_or_else(|| format!("expected string for Time, got {v}"))?;
             // `%.f` too: dumpdata writes `12:34:56.789`.
-            chrono::NaiveTime::parse_from_str(s, "%H:%M:%S%.f")
-                .or_else(|_| chrono::NaiveTime::parse_from_str(s, "%H:%M"))
+            NaiveTime::parse_from_str(s, "%H:%M:%S%.f")
+                .or_else(|_| NaiveTime::parse_from_str(s, "%H:%M"))
                 .map(SqlValue::Time)
                 .map_err(|e| format!("Time parse: {e}"))
         }
@@ -124,8 +124,10 @@ pub(crate) fn json_to_sql_value_of(
             let s = v
                 .as_str()
                 .map(str::to_owned)
-                .or_else(|| v.as_f64().map(|n| n.to_string()))
+                // A whole number loses digits in an f64.
                 .or_else(|| v.as_i64().map(|n| n.to_string()))
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+                .or_else(|| v.as_f64().map(|n| n.to_string()))
                 .ok_or_else(|| format!("expected number/string for Decimal, got {v}"))?;
             s.parse::<rust_decimal::Decimal>()
                 .map(SqlValue::Decimal)
@@ -157,16 +159,16 @@ pub(crate) fn json_to_sql_value_of(
             let items = arr
                 .iter()
                 .map(|el| match elem {
-                    crate::core::ArrayElem::Text => el
+                    ArrayElem::Text => el
                         .as_str()
                         .map(|s| SqlValue::String(s.to_owned()))
                         .ok_or_else(|| format!("expected string array element, got {el}")),
-                    crate::core::ArrayElem::Int => el
+                    ArrayElem::Int => el
                         .as_i64()
                         .and_then(|n| i32::try_from(n).ok())
                         .map(SqlValue::I32)
                         .ok_or_else(|| format!("expected i32 array element, got {el}")),
-                    crate::core::ArrayElem::BigInt => el
+                    ArrayElem::BigInt => el
                         .as_i64()
                         .map(SqlValue::I64)
                         .ok_or_else(|| format!("expected i64 array element, got {el}")),
@@ -189,8 +191,8 @@ pub(crate) fn json_to_sql_value_of(
             let pairs = obj
                 .iter()
                 .map(|(k, val)| match val {
-                    serde_json::Value::String(s) => Ok((k.clone(), Some(s.clone()))),
-                    serde_json::Value::Null => Ok((k.clone(), None)),
+                    Value::String(s) => Ok((k.clone(), Some(s.clone()))),
+                    Value::Null => Ok((k.clone(), None)),
                     other => Err(format!("hstore value must be string or null, got {other}")),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -218,5 +220,28 @@ pub(crate) fn json_to_sql_value_of(
                 .map_err(|e| format!("expected JSON {{x, y, srid?}} for geometry column: {e}"))?;
             Ok(p.into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::json_to_sql_value_of;
+    use crate::core::{FieldType, SqlValue};
+    use serde_json::json;
+
+    /// A whole number past 2^53 keeps every digit.
+    #[test]
+    fn a_whole_decimal_keeps_its_digits() {
+        for n in [
+            "9007199254740993",
+            "-9007199254740993",
+            "18446744073709551615",
+        ] {
+            let v: serde_json::Value = serde_json::from_str(n).unwrap();
+            let got = json_to_sql_value_of(&v, FieldType::Decimal).unwrap();
+            assert_eq!(got, SqlValue::Decimal(n.parse().unwrap()), "{n}");
+        }
+        let got = json_to_sql_value_of(&json!(1.5), FieldType::Decimal).unwrap();
+        assert_eq!(got, SqlValue::Decimal("1.5".parse().unwrap()));
     }
 }

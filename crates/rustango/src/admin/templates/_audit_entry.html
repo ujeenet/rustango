@@ -1,0 +1,10 @@
+{# One audit entry `e`: what, where, who and when. #}
+{% if e.action_name %}
+<span class="audit-op audit-op-action">action: {{ e.action_name }}</span>
+{% else %}
+<span class="audit-op audit-op-{{ e.operation }}">{{ e.operation }}</span>
+{% endif %}
+{% if e.detail_url is defined %}<a href="{{ e.detail_url }}"><strong>{{ e.entity_table }}#{{ e.entity_pk }}</strong></a>{% endif %}
+by <strong>{{ e.source }}</strong>
+<small>at {{ e.occurred_at }}</small>
+{% include "_audit_changes.html" %}

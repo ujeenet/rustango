@@ -51,11 +51,13 @@
 //!
 //! [`ProblemDetails::with_extension`]: crate::http::problem_details::ProblemDetails::with_extension
 
+use crate::http::api_errors::ApiError;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use indexmap::IndexMap;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
+use std::fmt;
 
 /// One RFC 7807 problem document. It implements `IntoResponse`, so a
 /// handler can return `Result<T, ProblemDetails>`.
@@ -210,8 +212,8 @@ impl IntoResponse for ProblemDetails {
     }
 }
 
-impl std::fmt::Display for ProblemDetails {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ProblemDetails {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "{} {}{}",
@@ -229,8 +231,8 @@ impl std::error::Error for ProblemDetails {}
 
 // -------- bridge from ApiError
 
-impl From<crate::http::api_errors::ApiError> for ProblemDetails {
-    fn from(e: crate::http::api_errors::ApiError) -> Self {
+impl From<ApiError> for ProblemDetails {
+    fn from(e: ApiError) -> Self {
         let mut p = ProblemDetails::new(e.status(), e.message());
         // Keep the ApiError slug ("validation_failed") visible by using it
         // as the title instead of the status reason phrase.
@@ -275,8 +277,7 @@ mod tests {
         let p = ProblemDetails::not_found("nope")
             .with_instance("/errors/req-1")
             .with_extension("trace_id", "abc-123");
-        let v: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        let v: Value = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(v["type"], "about:blank");
         assert_eq!(v["title"], "Not Found");
         assert_eq!(v["status"], 404);
@@ -320,7 +321,7 @@ mod tests {
             "application/problem+json"
         );
         let bytes = to_bytes(resp.into_body(), 1 << 16).await.unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["status"], 404);
         assert_eq!(v["detail"], "missing");
     }
@@ -357,7 +358,6 @@ mod tests {
 
     #[test]
     fn from_api_error_promotes_slug_to_title() {
-        use crate::http::api_errors::ApiError;
         let e = ApiError::validation("title cannot be empty").with_field("title");
         let p: ProblemDetails = e.into();
         assert_eq!(p.status, 422);

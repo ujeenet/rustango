@@ -19,6 +19,7 @@
 //! </form>
 //! ```
 
+use crate::http::Form;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -82,7 +83,7 @@ struct Choice {
 async fn set_language(
     State(languages): State<Arc<[Locale]>>,
     middleware: Option<Extension<LocaleMiddleware>>,
-    crate::http::Form(choice): crate::http::Form<Choice>,
+    Form(choice): Form<Choice>,
 ) -> Response {
     let lang = Locale::new(choice.lang.trim());
     let middleware = middleware.map_or_else(|| LocaleMiddleware::new(&[]), |Extension(m)| m);
@@ -104,6 +105,6 @@ async fn set_language(
         "/",
         COOKIE_TTL_SECS,
     );
-    let next = crate::auth::decorators::safe_next(&choice.next).unwrap_or_else(|| "/".to_owned());
+    let next = crate::http::local_path::safe_next(&choice.next).unwrap_or_else(|| "/".to_owned());
     ([(header::SET_COOKIE, cookie)], Redirect::to(&next)).into_response()
 }

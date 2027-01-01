@@ -376,20 +376,28 @@ impl Scalars {
         &mut self,
         _executor: _E,
     ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
-        let _query = self.__rustango_insert_query();
-        if _query.returning.is_empty() {
-            return ::rustango::__rt::sql::__macro_internals::insert_owned_on(
+        let __rustango_prev_0 = ::core::clone::Clone::clone(&self.id);
+        let _saved: ::core::result::Result<(), ::rustango::__rt::sql::ExecError> = async {
+            let _query = self.__rustango_insert_query();
+            if _query.returning.is_empty() {
+                return ::rustango::__rt::sql::__macro_internals::insert_owned_on(
+                        _query,
+                        _executor,
+                    )
+                    .await;
+            }
+            let _row = ::rustango::__rt::sql::__macro_internals::insert_returning_on(
                     _query,
                     _executor,
                 )
-                .await;
+                .await?;
+            ::rustango::__rt::sql::apply_auto_pk(_row, self)
         }
-        let _row = ::rustango::__rt::sql::__macro_internals::insert_returning_on(
-                _query,
-                _executor,
-            )
-            .await?;
-        ::rustango::__rt::sql::apply_auto_pk(_row, self)
+            .await;
+        if !(_saved.is_ok()) {
+            self.id = __rustango_prev_0;
+        }
+        _saved
     }
     /// The INSERT for this row; fills Rust-side `Auto` values first.
     #[doc(hidden)]
@@ -465,36 +473,49 @@ impl Scalars {
         if rows.is_empty() {
             return ::core::result::Result::Ok(());
         }
-        for _row in rows.iter_mut() {}
-        let (_columns, _all_rows) = Self::__rustango_bulk_rows(rows)?;
-        let _query = ::rustango::__rt::core::BulkInsertQuery::new(
-                <Self as ::rustango::__rt::core::Model>::SCHEMA,
-                _columns,
-                _all_rows,
-            )
-            .returning(::std::vec!["id", "doubled"]);
-        let _returned = ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(
-                _query,
-                _executor,
-            )
-            .await?;
-        if _returned.is_empty() {
-            return ::core::result::Result::Ok(());
-        }
-        if _returned.len() != rows.len() {
-            return ::core::result::Result::Err(
-                ::rustango::__rt::sql::ExecError::Sql(
-                    ::rustango::__rt::sql::SqlError::__bulk_insert_returning_mismatch(
-                        rows.len(),
-                        _returned.len(),
+        let _prev: ::std::vec::Vec<_> = rows
+            .iter()
+            .map(|_row| (::core::clone::Clone::clone(&_row.id),))
+            .collect();
+        let _saved: ::core::result::Result<(), ::rustango::__rt::sql::ExecError> = async {
+            for _row in rows.iter_mut() {}
+            let (_columns, _all_rows) = Self::__rustango_bulk_rows(rows)?;
+            let _query = ::rustango::__rt::core::BulkInsertQuery::new(
+                    <Self as ::rustango::__rt::core::Model>::SCHEMA,
+                    _columns,
+                    _all_rows,
+                )
+                .returning(::std::vec!["id", "doubled"]);
+            let _returned = ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(
+                    _query,
+                    _executor,
+                )
+                .await?;
+            if _returned.is_empty() {
+                return ::core::result::Result::Ok(());
+            }
+            if _returned.len() != rows.len() {
+                return ::core::result::Result::Err(
+                    ::rustango::__rt::sql::ExecError::Sql(
+                        ::rustango::__rt::sql::SqlError::__bulk_insert_returning_mismatch(
+                            rows.len(),
+                            _returned.len(),
+                        ),
                     ),
-                ),
-            );
+                );
+            }
+            for (_row, _row_mut) in _returned.into_iter().zip(rows.iter_mut()) {
+                ::rustango::__rt::sql::apply_auto_pk(_row, _row_mut)?;
+            }
+            ::core::result::Result::Ok(())
         }
-        for (_row, _row_mut) in _returned.into_iter().zip(rows.iter_mut()) {
-            ::rustango::__rt::sql::apply_auto_pk(_row, _row_mut)?;
+            .await;
+        if _saved.is_err() {
+            for (_row, _prev) in rows.iter_mut().zip(_prev) {
+                (_row.id,) = _prev;
+            }
         }
-        ::core::result::Result::Ok(())
+        _saved
     }
     /// Columns and per-row values for every bulk write. A database-filled
     /// `Auto` is left out when every row leaves it `Unset`, written when
@@ -832,20 +853,28 @@ impl Scalars {
         &mut self,
         _executor: _E,
     ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
-        let _query = self.__rustango_upsert_query();
-        if _query.returning.is_empty() {
-            return ::rustango::__rt::sql::__macro_internals::insert_owned_on(
+        let __rustango_prev_0 = ::core::clone::Clone::clone(&self.id);
+        let _saved: ::core::result::Result<(), ::rustango::__rt::sql::ExecError> = async {
+            let _query = self.__rustango_upsert_query();
+            if _query.returning.is_empty() {
+                return ::rustango::__rt::sql::__macro_internals::insert_owned_on(
+                        _query,
+                        _executor,
+                    )
+                    .await;
+            }
+            let _row = ::rustango::__rt::sql::__macro_internals::insert_returning_on(
                     _query,
                     _executor,
                 )
-                .await;
+                .await?;
+            ::rustango::__rt::sql::apply_auto_pk(_row, self)
         }
-        let _row = ::rustango::__rt::sql::__macro_internals::insert_returning_on(
-                _query,
-                _executor,
-            )
-            .await?;
-        ::rustango::__rt::sql::apply_auto_pk(_row, self)
+            .await;
+        if !(_saved.is_ok()) {
+            self.id = __rustango_prev_0;
+        }
+        _saved
     }
     /// The upsert statement; stamps `auto_now` like `save`.
     #[doc(hidden)]
@@ -1161,120 +1190,55 @@ impl ::rustango::__rt::shortcuts::PkShortcuts for Scalars {
         if objs.is_empty() || fields.is_empty() {
             return ::core::result::Result::Ok(0);
         }
-        let _model_name = <Self as ::rustango::__rt::core::Model>::SCHEMA.name;
+        let _schema = <Self as ::rustango::__rt::core::Model>::SCHEMA;
         let mut _update_columns: ::std::vec::Vec<&'static str> = ::std::vec::Vec::with_capacity(
             fields.len(),
         );
         for &_f in fields {
-            let _col: &'static str = match _f {
-                "id" => {
-                    return ::core::result::Result::Err(
-                        ::core::convert::Into::into(
-                            ::rustango::__rt::core::QueryError::__bulk_update_primary_key(
-                                _model_name,
-                                ::std::string::ToString::to_string(_f),
-                            ),
+            let _name = ::std::string::ToString::to_string(_f);
+            let _field = _schema
+                .field_by_name_or_column(_f)
+                .ok_or_else(|| {
+                    ::rustango::__rt::core::QueryError::__unknown_field(
+                        _schema.name,
+                        _name.clone(),
+                    )
+                })?;
+            if _field.primary_key {
+                return ::core::result::Result::Err(
+                    ::core::convert::Into::into(
+                        ::rustango::__rt::core::QueryError::__bulk_update_primary_key(
+                            _schema.name,
+                            _name,
                         ),
-                    );
-                }
-                "full_name" => "full_name",
-                "age" => "age",
-                "code" => "code",
-                "email" => "email",
-                "token" => "token",
-                "doubled" => "doubled",
-                "slug" => "slug",
-                _ => {
-                    return ::core::result::Result::Err(
-                        ::core::convert::Into::into(
-                            ::rustango::__rt::core::QueryError::__unknown_field(
-                                _model_name,
-                                ::std::string::ToString::to_string(_f),
-                            ),
-                        ),
-                    );
-                }
-            };
-            #[allow(unreachable_code)] _update_columns.push(_col);
-        }
-        let mut _rows: ::std::vec::Vec<
-            ::std::vec::Vec<::rustango::__rt::core::SqlValue>,
-        > = ::std::vec::Vec::with_capacity(objs.len());
-        for _o in objs.iter() {
-            let mut _row_vals: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = ::std::vec::Vec::with_capacity(
-                fields.len() + 1,
-            );
-            _row_vals
-                .push(
-                    ::core::convert::Into::<
-                        ::rustango::__rt::core::SqlValue,
-                    >::into(::core::clone::Clone::clone(&_o.id)),
+                    ),
                 );
-            for &_f in fields {
-                match _f {
-                    "full_name" => {
-                        _row_vals
-                            .push(
-                                ::core::convert::Into::<
-                                    ::rustango::__rt::core::SqlValue,
-                                >::into(::core::clone::Clone::clone(&_o.name)),
-                            )
-                    }
-                    "age" => {
-                        _row_vals
-                            .push(
-                                ::core::convert::Into::<
-                                    ::rustango::__rt::core::SqlValue,
-                                >::into(::core::clone::Clone::clone(&_o.age)),
-                            )
-                    }
-                    "code" => {
-                        _row_vals
-                            .push(
-                                ::core::convert::Into::<
-                                    ::rustango::__rt::core::SqlValue,
-                                >::into(::core::clone::Clone::clone(&_o.code)),
-                            )
-                    }
-                    "email" => {
-                        _row_vals
-                            .push(
-                                ::core::convert::Into::<
-                                    ::rustango::__rt::core::SqlValue,
-                                >::into(::core::clone::Clone::clone(&_o.email)),
-                            )
-                    }
-                    "token" => {
-                        _row_vals
-                            .push(
-                                ::core::convert::Into::<
-                                    ::rustango::__rt::core::SqlValue,
-                                >::into(::core::clone::Clone::clone(&_o.token)),
-                            )
-                    }
-                    "doubled" => {
-                        _row_vals
-                            .push(
-                                ::core::convert::Into::<
-                                    ::rustango::__rt::core::SqlValue,
-                                >::into(::core::clone::Clone::clone(&_o.doubled)),
-                            )
-                    }
-                    "slug" => {
-                        _row_vals
-                            .push(
-                                ::core::convert::Into::<
-                                    ::rustango::__rt::core::SqlValue,
-                                >::into(::core::clone::Clone::clone(&_o.slug)),
-                            )
-                    }
-                    _ => {}
-                }
             }
-            _rows.push(_row_vals);
+            if !_update_columns.contains(&_field.column) {
+                _update_columns.push(_field.column);
+            }
         }
+        let _rows: ::std::vec::Vec<::std::vec::Vec<::rustango::__rt::core::SqlValue>> = objs
+            .iter()
+            .map(|_o| {
+                ::core::iter::once(
+                        ::rustango::__rt::sql::HasPkValue::__rustango_pk_value_impl(_o),
+                    )
+                    .chain(
+                        _update_columns
+                            .iter()
+                            .filter_map(|_c| {
+                                ::rustango::__rt::sql::HasPkValue::__rustango_column_value(
+                                    _o,
+                                    _c,
+                                )
+                            }),
+                    )
+                    .collect()
+            })
+            .collect();
         let _query = ::rustango::__rt::core::BulkUpdateQuery::new(
-            <Self as ::rustango::__rt::core::Model>::SCHEMA,
+            _schema,
             _update_columns,
             _rows,
         );
@@ -1298,7 +1262,7 @@ impl ::rustango::__rt::shortcuts::PkShortcuts for Scalars {
             fields.len(),
         );
         for f in fields {
-            match _schema.field(f) {
+            match _schema.field_by_name_or_column(f) {
                 ::core::option::Option::Some(fs) => {
                     _wanted_cols.insert(fs.column);
                 }
@@ -1426,7 +1390,7 @@ impl ::rustango::__rt::shortcuts::PkShortcuts for Scalars {
             Self,
         >::default()
             .without_global_scopes()
-            .filter(::core::stringify!(id), _pk_val)
+            .filter("id", _pk_val)
             .limit(1)
             .fetch(pool)
             .await?;
@@ -1455,7 +1419,7 @@ impl ::rustango::__rt::shortcuts::PkShortcuts for Scalars {
         );
         ::rustango::__rt::sql::model_shortcuts::increment_one_pool::<
             Self,
-        >(::core::stringify!(id), _pk_val, col, by, pool)
+        >("id", _pk_val, col, by, pool)
             .await
     }
     async fn increment_each(
@@ -1481,7 +1445,7 @@ impl ::rustango::__rt::shortcuts::PkShortcuts for Scalars {
                 ::rustango::__rt::query::QuerySet::<Self>::default().where_key(pk),
                 move |_pool: ::rustango::__rt::sql::Pool| async move {
                     let mut _new = fallback();
-                    Self::save(&mut _new, &_pool).await?;
+                    Self::insert(&mut _new, &_pool).await?;
                     ::core::result::Result::Ok(_new)
                 },
                 pool,
@@ -1516,7 +1480,7 @@ impl ::rustango::__rt::shortcuts::PkShortcuts for Scalars {
         Output = ::core::result::Result<u64, ::rustango::__rt::sql::ExecError>,
     > + ::core::marker::Send {
         let _query = ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter_op(where_col, ::rustango::__rt::core::Op::Eq, where_val)
+            .filter(where_col, where_val)
             .compile_delete();
         async move {
             let _query = _query?;
@@ -1683,9 +1647,7 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for Scalars {
             _columns,
             _values,
         );
-        let _result = ::rustango::__rt::sql::insert_or_ignore(&_query, pool).await;
-        if !matches!(_result, ::core::result::Result::Ok(true)) {}
-        _result
+        ::rustango::__rt::sql::insert_or_ignore(&_query, pool).await
     }
 }
 ::rustango::__rt::__impl_pg_aliased_row_decoder!(
@@ -1872,10 +1834,9 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Scalars {
         _returning_row: &::rustango::__rt::sql::SqliteReturningRow,
     ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
         self.id = ::rustango::__rt::sql::try_get_returning_sqlite(_returning_row, "id")?;
-        self.doubled = ::rustango::__rt::sql::try_get_returning_sqlite(
-            _returning_row,
-            "doubled",
-        )?;
+        self.doubled = ::rustango::__rt::sql::try_get_returning_sqlite::<
+            i32,
+        >(_returning_row, "doubled")?;
         ::core::result::Result::Ok(())
     }
 }

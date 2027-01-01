@@ -10,9 +10,11 @@
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use rustango::api::viewset::{ViewSet, ViewSetPerms};
+use rustango::auth::{AuthenticatedUser, UserId};
+use rustango::core::tenant::TenantSlug;
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto, Pool};
-use rustango::Model;
+use rustango::{testkit, Model};
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -81,7 +83,7 @@ async fn anonymous_request_gets_401() {
 async fn authenticated_but_unauthorised_gets_403() {
     let pool = pool().await;
     // A failed permission read is a 503; this one must succeed and miss.
-    rustango::testkit::migrate_framework(&pool)
+    testkit::migrate_framework(&pool)
         .await
         .expect("framework tables");
     let app = gated(pool);
@@ -93,10 +95,7 @@ async fn authenticated_but_unauthorised_gets_403() {
         .unwrap();
     // Present a principal the way the auth middleware does.
     req.extensions_mut()
-        .insert(rustango::auth::AuthenticatedUser::new(
-            rustango::auth::UserId::new(42),
-            "member".to_owned(),
-        ));
+        .insert(AuthenticatedUser::new(UserId::new(42), "member".to_owned()));
 
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(
@@ -116,10 +115,8 @@ async fn superuser_is_allowed() {
         .uri("/notes")
         .body(Body::empty())
         .unwrap();
-    req.extensions_mut().insert(
-        rustango::auth::AuthenticatedUser::new(rustango::auth::UserId::new(1), "root".to_owned())
-            .superuser(true),
-    );
+    req.extensions_mut()
+        .insert(AuthenticatedUser::new(UserId::new(1), "root".to_owned()).superuser(true));
 
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -151,7 +148,7 @@ async fn every_codename_is_required() {
     use rustango::auth::permissions::set_user_perm;
     use rustango::core::{InsertQuery, SqlValue};
     let pool = pool().await;
-    rustango::testkit::migrate_framework(&pool)
+    testkit::migrate_framework(&pool)
         .await
         .expect("framework tables");
     let user = InsertQuery::new(
@@ -190,10 +187,7 @@ async fn every_codename_is_required() {
             .body(Body::empty())
             .unwrap();
         req.extensions_mut()
-            .insert(rustango::auth::AuthenticatedUser::new(
-                rustango::auth::UserId::new(7),
-                "member".to_owned(),
-            ));
+            .insert(AuthenticatedUser::new(UserId::new(7), "member".to_owned()));
         req
     };
     let grant = |codename: &'static str, on: bool| {
@@ -240,12 +234,9 @@ async fn tenant_superuser_is_refused_on_a_fixed_pool() {
         .uri("/notes")
         .body(Body::empty())
         .unwrap();
-    req.extensions_mut().insert(
-        rustango::auth::AuthenticatedUser::new(rustango::auth::UserId::new(1), "root".to_owned())
-            .superuser(true),
-    );
     req.extensions_mut()
-        .insert(rustango::core::tenant::TenantSlug::new(1, "acme"));
+        .insert(AuthenticatedUser::new(UserId::new(1), "root".to_owned()).superuser(true));
+    req.extensions_mut().insert(TenantSlug::new(1, "acme"));
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 }
@@ -260,13 +251,11 @@ async fn a_tenant_routed_request_is_refused_on_a_fixed_pool() {
         .uri("/notes")
         .body(Body::empty())
         .unwrap();
-    req.extensions_mut().insert(
-        rustango::auth::AuthenticatedUser::new(rustango::auth::UserId::new(1), "root".to_owned())
-            .superuser(true),
-    );
+    req.extensions_mut()
+        .insert(AuthenticatedUser::new(UserId::new(1), "root".to_owned()).superuser(true));
     req.extensions_mut()
         .insert(rustango::core::tenant::RequestTenant::Tenant(
-            rustango::core::tenant::TenantSlug::new(1, "acme"),
+            TenantSlug::new(1, "acme"),
         ));
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);

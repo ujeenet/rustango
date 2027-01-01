@@ -1,6 +1,8 @@
 //! Migration errors.
 
-use crate::sql::sqlx;
+use crate::sql::{sqlx, UnsavedRow};
+use std::path::PathBuf;
+use std::time::Duration;
 
 /// Raised while building or applying DDL, or while reading/writing
 /// migration files on disk.
@@ -39,7 +41,7 @@ pub enum MigrateError {
     /// Another run held the migrate lock longer than
     /// [`with_lock_timeout`](super::with_lock_timeout) allowed.
     #[error("another run held the migrate lock for over {0:?}; nothing was applied")]
-    LockTimeout(std::time::Duration),
+    LockTimeout(Duration),
     /// The migrate lock's connection goes through a transaction-mode pooler
     /// (PgBouncer), where its session lock and settings do not hold.
     #[error(
@@ -209,9 +211,9 @@ pub enum MigrateError {
     #[non_exhaustive]
     MixedEngine {
         /// The v1 files.
-        v1: Vec<std::path::PathBuf>,
+        v1: Vec<PathBuf>,
         /// The v2 files.
-        v2: Vec<std::path::PathBuf>,
+        v2: Vec<PathBuf>,
     },
 
     /// An engine v2 file in the `system` folder, which stays engine v1.
@@ -223,7 +225,7 @@ pub enum MigrateError {
     #[non_exhaustive]
     SystemChainV2 {
         /// The v2 files found there.
-        files: Vec<std::path::PathBuf>,
+        files: Vec<PathBuf>,
     },
 
     /// The database was switched to engine v2: it holds the v2 ledger.
@@ -309,7 +311,7 @@ pub enum MigrateError {
     #[non_exhaustive]
     MigrationsDirMissing {
         /// The configured dir.
-        dir: std::path::PathBuf,
+        dir: PathBuf,
         /// What says engine v2.
         why: String,
     },
@@ -339,7 +341,7 @@ pub enum MigrateError {
         /// The table it waited for, when the run knows it.
         table: Option<String>,
         /// The timeout it ran with.
-        waited: std::time::Duration,
+        waited: Duration,
     },
 
     /// Two models declare an index, CHECK or EXCLUDE under one name with
@@ -359,6 +361,16 @@ pub enum MigrateError {
         /// The other model.
         second: String,
     },
+    /// `source` with the step it stopped in its text. Its exit code is the
+    /// source's, so a lost database stays "try again".
+    #[error("{text}")]
+    #[non_exhaustive]
+    Context {
+        /// The whole message, the source's included.
+        text: String,
+        /// What went wrong.
+        source: Box<MigrateError>,
+    },
 }
 crate::sql::from_driver!(MigrateError, Driver);
 crate::sql::retry_error!(MigrateError, [Exec], driver Driver);
@@ -371,13 +383,27 @@ fn place(schema: &Option<String>) -> String {
     )
 }
 
-impl From<crate::sql::UnsavedRow> for MigrateError {
-    fn from(e: crate::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for MigrateError {
+    fn from(e: UnsavedRow) -> Self {
         Self::Exec(e.into())
     }
 }
 
 impl MigrateError {
+    /// `source` told as `{during}: {source}`, its class kept.
+    pub(crate) fn during(during: impl std::fmt::Display, source: impl Into<Self>) -> Self {
+        let source = source.into();
+        Self::told(format!("{during}: {source}"), source)
+    }
+
+    /// `source` told as `text`, its class kept.
+    pub(crate) fn told(text: String, source: impl Into<Self>) -> Self {
+        Self::Context {
+            text,
+            source: Box::new(source.into()),
+        }
+    }
+
     /// `self` with `text` (built from it) as a [`Self::Validation`]. A partial
     /// run keeps its type, so its recovery stays matchable; `text` is logged.
     pub(crate) fn with_context(self, text: impl FnOnce(&Self) -> String) -> Self {

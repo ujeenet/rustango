@@ -16,12 +16,13 @@
 
 #[cfg(any(feature = "postgres", feature = "sqlite", feature = "mysql"))]
 mod scenarios {
+    use chrono::Utc;
     use rustango::core::funcs::{json_array_length, json_path, json_path_indexed};
     use rustango::core::{Expr, JsonAs, JsonPathStep, Op, SqlValue, WhereExpr, F};
     use rustango::query::{DateKind, DateTimeKind};
     use rustango::sql::{
-        fetch_dates_pool, fetch_datetimes_pool, raw_execute_pool, ExecError, FetcherPool as _,
-        Pool, SqlError,
+        fetch_dates_pool, fetch_datetimes_pool, raw_execute_pool, DialectKind, ExecError,
+        FetcherPool as _, Pool, SqlError,
     };
     use rustango::Model;
 
@@ -32,7 +33,7 @@ mod scenarios {
         #[rustango(primary_key)]
         pub id: i64,
         pub data: serde_json::Value,
-        pub created: chrono::DateTime<chrono::Utc>,
+        pub created: chrono::DateTime<Utc>,
     }
 
     pub async fn seed(pool: &Pool) {
@@ -95,7 +96,7 @@ mod scenarios {
         Doc {
             id: 4,
             data: serde_json::json!({"first-name": 1, "2fa": 2, "a": {"b": 3}, "q\"x": 4}),
-            created: chrono::Utc::now(),
+            created: Utc::now(),
         }
         .insert(pool)
         .await
@@ -176,7 +177,7 @@ mod scenarios {
         };
         if matches!(
             pool.dialect().kind(),
-            rustango::sql::DialectKind::Postgres | rustango::sql::DialectKind::Sqlite
+            DialectKind::Postgres | DialectKind::Sqlite
         ) {
             let rows: Vec<Doc> = qs()
                 .fetch(pool)

@@ -5,6 +5,7 @@
 //! cleanly from a bare column).
 
 use rustango::core::Column as _;
+use rustango::core::SqlValue;
 #[cfg(feature = "mysql")]
 use rustango::sql::MySql;
 #[cfg(feature = "sqlite")]
@@ -48,7 +49,7 @@ fn search_binds_query_as_single_string_param() {
     let stmt = Postgres.compile_select(&q).unwrap();
     assert_eq!(stmt.params().len(), 1, "one param");
     match &stmt.params()[0] {
-        rustango::core::SqlValue::String(s) => assert_eq!(s, "rust orm"),
+        SqlValue::String(s) => assert_eq!(s, "rust orm"),
         other => panic!("expected SqlValue::String, got {other:?}"),
     }
 }
@@ -112,7 +113,6 @@ fn search_lookup_via_filter_string_parser() {
 
 #[test]
 fn search_lookup_with_non_string_value_rejects_at_compile() {
-    use rustango::core::SqlValue;
     let r = Doc::objects()
         .filter("title__search", SqlValue::I64(42))
         .compile();

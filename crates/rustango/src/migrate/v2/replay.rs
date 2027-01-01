@@ -32,13 +32,10 @@ pub(crate) fn apply_file(
     if file.kind == Kind::Checkpoint {
         return apply_checkpoint(state, file, at);
     }
-    let mut created: Vec<&str> = Vec::new();
+    let mut created = Created::default();
     for (i, env) in file.operations.iter().enumerate() {
         let op_at = format!("{at}#/operations/{i}");
-        apply(state, &env.op, &op_at, ctx, &created)?;
-        if let Op::CreateTable { table, .. } = &env.op {
-            created.push(&table.name);
-        }
+        apply(state, &env.op, &op_at, ctx, &mut created)?;
     }
     Ok(())
 }
@@ -74,7 +71,33 @@ fn coded(code: Code, at: &str, msg: impl Into<String>) -> LoadError {
     LoadError::new(code, at, msg)
 }
 
-/// Replay one op.
+/// The tables one file made so far, under their present names: they hold no
+/// rows, so a required column added to one needs no `fill`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Created(std::collections::BTreeSet<String>);
+
+impl Created {
+    pub(crate) fn contains(&self, table: &str) -> bool {
+        self.0.contains(table)
+    }
+
+    fn note(&mut self, op: &Op) {
+        match op {
+            Op::CreateTable { table, .. } | Op::CreateAdopted { table, .. } => {
+                self.0.insert(table.name.clone());
+            }
+            Op::RenameTable { from, to } if self.0.remove(from) => {
+                self.0.insert(to.clone());
+            }
+            Op::DropTable { table, .. } => {
+                self.0.remove(table);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Replay one op of a file; `created` carries over from op to op.
 ///
 /// # Errors
 /// Any broken precondition, or a `was`/`from` that differs from state.
@@ -83,7 +106,19 @@ pub(crate) fn apply(
     op: &Op,
     at: &str,
     ctx: &Ctx<'_>,
-    created_here: &[&str],
+    created: &mut Created,
+) -> Result<(), LoadError> {
+    apply_op(s, op, at, ctx, created)?;
+    created.note(op);
+    Ok(())
+}
+
+fn apply_op(
+    s: &mut State,
+    op: &Op,
+    at: &str,
+    ctx: &Ctx<'_>,
+    created_here: &Created,
 ) -> Result<(), LoadError> {
     match op {
         Op::CreateTable {
@@ -267,7 +302,7 @@ pub(crate) fn apply(
                 None => add_column(s, at, table, column, None, created_here)?,
             }
             for index in indexes {
-                apply(
+                apply_op(
                     s,
                     &Op::AddIndex {
                         table: table.clone(),
@@ -426,7 +461,7 @@ pub(crate) fn apply(
         Op::ArchiveRestore { .. } | Op::ArchiveDrop { .. } => {}
         Op::RawSql { .. } | Op::StateOnly { .. } => {
             for (i, nested) in op.nested(at)?.iter().enumerate() {
-                apply(s, nested, &format!("{at}/state/{i}"), ctx, created_here)?;
+                apply_op(s, nested, &format!("{at}/state/{i}"), ctx, created_here)?;
             }
         }
         Op::CreateExtension { name, .. } => {
@@ -609,7 +644,7 @@ fn add_column(
     table: &str,
     field: &Field,
     fill: Option<&str>,
-    created_here: &[&str],
+    created_here: &Created,
 ) -> Result<(), LoadError> {
     let c = &field.column;
     ident(at, &c.column)?;
@@ -631,7 +666,7 @@ fn add_column(
             "add_column cannot carry an FK: add the column, an index on it, then add_fk",
         ));
     }
-    if c.required() && fill.is_none() && !created_here.contains(&table) {
+    if c.required() && fill.is_none() && !created_here.contains(table) {
         return Err(coded(
             Code::Fill,
             at,
@@ -849,7 +884,7 @@ fn fks_using<'s>(s: &'s State, t: &str, col: &str) -> Option<&'s FkDef> {
 /// `ix` leads with exactly `cols` (an FK's covering index), unconditionally.
 /// An index skipped on any backend covers nothing: the FK exists on all of
 /// them, and MySQL would add a hidden index state does not know (1553).
-fn covers(ix: &IndexDef, cols: &[String]) -> bool {
+pub(crate) fn covers(ix: &IndexDef, cols: &[String]) -> bool {
     ix.predicate.is_none()
         && ix.skipped_on.is_empty()
         && ix.columns.len() >= cols.len()
@@ -857,7 +892,7 @@ fn covers(ix: &IndexDef, cols: &[String]) -> bool {
 }
 
 /// `cols` lead the primary key or an index of `t`, `except` the named one.
-fn covered(t: &TableState, cols: &[String], except: Option<&str>) -> bool {
+pub(crate) fn covered(t: &TableState, cols: &[String], except: Option<&str>) -> bool {
     let pk: Vec<&str> = t.primary_key().collect();
     let by_pk = pk.len() >= cols.len() && pk.iter().zip(cols).all(|(a, b)| *a == b);
     by_pk

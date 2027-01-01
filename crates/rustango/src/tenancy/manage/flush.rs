@@ -7,7 +7,7 @@ use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
-use super::args::next_value;
+use super::args::take_valued_flag;
 
 const USAGE: &str = "flush --tenant <slug> [--yes] [--app <label>] [--model <name>]";
 
@@ -16,24 +16,16 @@ pub(super) async fn flush_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let mut slug: Option<String> = None;
-    let mut rest: Vec<String> = Vec::new();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--tenant" => slug = Some(next_value(&mut iter, "--tenant")?),
-            "--help" | "-h" => {
-                writeln!(w, "{USAGE}")?;
-                writeln!(w)?;
-                writeln!(
-                    w,
-                    "  Wipe one tenant's tables. The registry is never flushed."
-                )?;
-                return Ok(());
-            }
-            _ => rest.push(arg.clone()),
-        }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        writeln!(w, "{USAGE}")?;
+        writeln!(w)?;
+        writeln!(
+            w,
+            "  Wipe one tenant's tables. The registry is never flushed."
+        )?;
+        return Ok(());
     }
+    let (slug, rest) = take_valued_flag(args, "--tenant")?;
     // A plain flush ran on the registry pool and wiped orgs, operators and hosts.
     let slug = slug.ok_or_else(|| {
         super::args::usage_error(format!(

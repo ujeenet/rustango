@@ -565,7 +565,7 @@ Zeilen werden als schlichte, nach Spaltennamen indizierte Maps bereitgestellt (`
 wobei SQL-`NULL` als `null` erscheint, das als leerer Text gerendert wird. Verwende `.context_object_name("posts" / "post")`, um
 neben `object_list` / `object` einen freundlicheren Alias hinzuzufügen.
 
-Jeder Eintrag in `form.fields` trägt `name`, `column`, `ty`, `required`, `max_length` und
+Jeder Eintrag in `form.fields` trägt `name`, `column`, `ty`, `required`, `nullable`, `max_length` und
 `value`. `form.errors` ist nach Feldnamen indiziert und enthält eine Meldung pro Feld, keine
 Liste. Jeder View stempelt zusätzlich `csrf_token` und `csrf_input` ein, und jeder
 View-Router weist einen POST ohne passendes Token ab.

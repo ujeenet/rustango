@@ -10,16 +10,24 @@ mod field_text;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use rustango::auth::passwords;
+use rustango::migrate::{file, DataOp, Migration, Operation};
+use rustango::tenancy::provision_store::ProvisioningRun;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+use std::{env, fs};
+use tokio::sync::{Notify, RwLock};
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use rustango::core::tenant::Org;
-use rustango::sql::{sqlx, FetcherPool as _};
+use rustango::core::tenant::{BackendKind, Org};
+use rustango::sql::{sqlx, FetcherPool as _, SqlitePool};
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
-use rustango::tenancy::provision::{Provisioner, TenantProvisioner};
-use rustango::tenancy::TenantPools;
+use rustango::tenancy::provision::{
+    BoxFuture, ProvisionOutcome, ProvisionRequest, Provisioner, TenantProvisioner,
+};
+use rustango::tenancy::{manage, Operator, TenantPools};
 use tower::ServiceExt;
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);
@@ -40,7 +48,7 @@ fn unique(prefix: &str) -> String {
 
 /// `RUSTANGO_PROVISION_FAIL_AT` is process-global: every booted test reads
 /// it, so they share this lock and the one test that sets it takes it alone.
-static FAIL_AT: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+static FAIL_AT: RwLock<()> = RwLock::const_new(());
 
 type Wrap = Box<dyn FnOnce(Arc<dyn TenantProvisioner>) -> Arc<dyn TenantProvisioner>>;
 
@@ -68,15 +76,13 @@ async fn boot_wrapped(provisioner_url: Option<&str>, wrap: Wrap) -> Booted {
     let env = Some(FAIL_AT.read().await);
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = rustango::sql::SqlitePool::connect(&url)
-        .await
-        .expect("connect");
+    let pool = SqlitePool::connect(&url).await.expect("connect");
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(pool));
     let migrations = tempfile::tempdir().expect("migrations dir");
 
     // Registry tables through the generated chain, as production does.
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
+    manage::run_with_writer(
         pools.as_ref(),
         &url,
         migrations.path(),
@@ -89,10 +95,7 @@ async fn boot_wrapped(provisioner_url: Option<&str>, wrap: Wrap) -> Booted {
     let registry = pools.registry_pool();
     let username = unique("op");
     let password = &secrets::password("letmein");
-    let mut op = rustango::tenancy::Operator::new(
-        username.clone(),
-        rustango::auth::passwords::hash(password).unwrap(),
-    );
+    let mut op = Operator::new(username.clone(), passwords::hash(password).unwrap());
     op.insert(&registry).await.expect("seed operator");
 
     let told = provisioner_url.map_or_else(|| url.clone(), ToOwned::to_owned);
@@ -225,13 +228,11 @@ async fn the_org_list_links_to_the_create_page() {
 async fn the_org_list_hides_the_link_without_a_provisioner() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = rustango::sql::SqlitePool::connect(&url)
-        .await
-        .expect("connect");
+    let pool = SqlitePool::connect(&url).await.expect("connect");
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(pool));
     let migrations = tempfile::tempdir().expect("migrations dir");
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
+    manage::run_with_writer(
         pools.as_ref(),
         &url,
         migrations.path(),
@@ -243,9 +244,9 @@ async fn the_org_list_hides_the_link_without_a_provisioner() {
 
     let registry = pools.registry_pool();
     let username = unique("op");
-    let mut op = rustango::tenancy::Operator::new(
+    let mut op = Operator::new(
         username.clone(),
-        rustango::auth::passwords::hash(&secrets::password("letmein")).unwrap(),
+        passwords::hash(&secrets::password("letmein")).unwrap(),
     );
     op.insert(&registry).await.expect("seed operator");
 
@@ -329,7 +330,7 @@ async fn the_create_routes_require_a_session() {
 #[tokio::test]
 async fn test_connection_never_echoes_a_resolved_secret() {
     let b = boot().await;
-    std::env::set_var("RUSTANGO_OC_PROBE_LEAK", "hunter2-leak");
+    env::set_var("RUSTANGO_OC_PROBE_LEAK", "hunter2-leak");
     let resp = b
         .app
         .clone()
@@ -354,6 +355,58 @@ async fn test_connection_never_echoes_a_resolved_secret() {
         !html.contains(&secrets::password("hunter2")),
         "resolved secret echoed: {html}"
     );
+}
+
+/// A reason the operator can act on is shown for a typed URL too.
+#[tokio::test]
+async fn test_connection_says_the_name_is_taken() {
+    let b = boot().await;
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = "taken".into();
+        o.path_prefix = Some("/taken".into());
+    });
+    org.insert(&b.pools.registry_pool()).await.unwrap();
+    let url = format!("sqlite://{}/new.db?mode=rwc", b._tmp.path().display());
+    let form = format!(
+        "slug=fresh&display_name=Fresh&path_prefix=%2Ftaken&database_url={}",
+        form_encode(&url)
+    );
+    let resp = b
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .header("cookie", "rustango_csrf=t")
+                .header("x-csrf-token", "t")
+                .uri("/orgs/test-connection")
+                .header("cookie", &b.cookie)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(form))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let html = body_of(resp).await;
+    assert!(html.contains("path prefix `/taken`"), "{html}");
+}
+
+/// A bare GET of a form's route lands on the page the form is on.
+#[tokio::test]
+async fn a_get_of_a_form_route_lands_on_its_page() {
+    let b = boot().await;
+    for (route, page) in [
+        ("/orgs/migrate", "/orgs"),
+        ("/orgs/provision/7/resume", "/orgs/provision/7"),
+        ("/orgs/acme/hosts/add", "/orgs/acme/hosts"),
+        ("/orgs/acme/migrate", "/orgs/acme/edit"),
+        ("/operators/3/active", "/operators"),
+    ] {
+        let req = Request::builder().uri(route).header("cookie", &b.cookie);
+        let resp = b.app.clone().oneshot(req.body(Body::empty()).unwrap());
+        let resp = resp.await.unwrap();
+        assert_eq!(resp.headers()["location"], page, "{route}");
+    }
 }
 
 /// The probe reports the taxonomy, writes nothing, and does not leak
@@ -565,12 +618,12 @@ async fn submitting_the_form_provisions_a_tenant_and_redirects_to_its_run() {
 /// lead to its run.
 #[tokio::test]
 async fn one_form_sent_twice_makes_one_tenant() {
-    std::env::set_var("RUSTANGO_APEX_DOMAIN", "localhost");
+    env::set_var("RUSTANGO_APEX_DOMAIN", "localhost");
     let b = boot().await;
     let registry = b.pools.registry_pool();
     let spec = rustango::tenancy::DbServerSpec::default()
         .with_name("files".into())
-        .with_backend(rustango::core::tenant::BackendKind::Sqlite)
+        .with_backend(BackendKind::Sqlite)
         .with_active(true)
         .with_sqlite_dir(Some(b._tmp.path().display().to_string()));
     rustango::tenancy::db_server::add(&registry, &spec, None)
@@ -719,7 +772,7 @@ async fn the_stream_replays_a_finished_run_and_then_ends() {
 
     // Collecting the body to completion only returns if the stream
     // actually ends — which is the assertion.
-    let body = tokio::time::timeout(std::time::Duration::from_secs(20), body_of(resp))
+    let body = tokio::time::timeout(Duration::from_secs(20), body_of(resp))
         .await
         .expect("the stream must terminate on a finished run");
 
@@ -778,7 +831,7 @@ async fn the_stream_resumes_from_a_given_seq() {
         )
         .await
         .unwrap();
-    let body = tokio::time::timeout(std::time::Duration::from_secs(20), body_of(resp))
+    let body = tokio::time::timeout(Duration::from_secs(20), body_of(resp))
         .await
         .expect("stream terminates");
 
@@ -1047,9 +1100,7 @@ async fn the_org_list_links_to_the_run_index() {
 async fn the_routes_do_not_exist_without_a_provisioner() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = rustango::sql::SqlitePool::connect(&url)
-        .await
-        .expect("connect");
+    let pool = SqlitePool::connect(&url).await.expect("connect");
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(pool));
     let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random()).router();
 
@@ -1083,14 +1134,14 @@ mod through_the_builder {
     use super::{body_of, unique};
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
+    use rustango::server::Builder;
+    use rustango::sql::SqlitePool;
     use tower::ServiceExt;
 
-    async fn registry() -> (rustango::sql::SqlitePool, String, tempfile::TempDir) {
+    async fn registry() -> (SqlitePool, String, tempfile::TempDir) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = rustango::sql::SqlitePool::connect(&url)
-            .await
-            .expect("connect");
+        let pool = SqlitePool::connect(&url).await.expect("connect");
         // A readable registry: an unread one answers 503 on every unserved path.
         let pools = rustango::tenancy::TenantPools::<sqlx::Sqlite>::new(pool.clone());
         let migrations = tempfile::tempdir().expect("migrations dir");
@@ -1128,7 +1179,7 @@ mod through_the_builder {
     async fn with_tenant_provisioning_mounts_the_create_routes() {
         let (pool, url, tmp) = registry().await;
         let migrations = tempfile::tempdir().expect("migrations");
-        let app = rustango::server::Builder::from_pool(pool, url, "localhost")
+        let app = Builder::from_pool(pool, url, "localhost")
             .with_tenant_provisioning(migrations.path())
             .into_router()
             .await
@@ -1146,7 +1197,7 @@ mod through_the_builder {
     #[tokio::test]
     async fn without_it_the_create_routes_are_absent() {
         let (pool, url, tmp) = registry().await;
-        let app = rustango::server::Builder::from_pool(pool, url, "localhost")
+        let app = Builder::from_pool(pool, url, "localhost")
             .into_router()
             .await
             .expect("assemble");
@@ -1167,7 +1218,7 @@ mod through_the_builder {
     async fn the_builders_console_links_to_the_create_page() {
         let (pool, url, tmp) = registry().await;
         let migrations = tempfile::tempdir().expect("migrations");
-        let app = rustango::server::Builder::from_pool(pool, url, "localhost")
+        let app = Builder::from_pool(pool, url, "localhost")
             .with_tenant_provisioning(migrations.path())
             .into_router()
             .await
@@ -1194,9 +1245,7 @@ mod through_the_builder {
 
 /// Drop a registry table under the console, so its queries fail in the driver.
 async fn drop_registry_table(b: &Booted, table: &str) {
-    let raw = rustango::sql::SqlitePool::connect(&b.registry_url)
-        .await
-        .unwrap();
+    let raw = SqlitePool::connect(&b.registry_url).await.unwrap();
     rustango::testkit::sql::query(&format!("DROP TABLE {table}"))
         .execute(&raw)
         .await
@@ -1252,7 +1301,7 @@ async fn a_failed_create_withholds_the_driver_text() {
             )
             .await
             .unwrap();
-        let body = tokio::time::timeout(std::time::Duration::from_secs(20), body_of(resp))
+        let body = tokio::time::timeout(Duration::from_secs(20), body_of(resp))
             .await
             .expect("the run is finished");
         assert!(!body.contains("no such table"), "{uri} leaked: {body}");
@@ -1277,7 +1326,7 @@ async fn a_failed_stream_read_withholds_the_driver_text() {
         )
         .await
         .unwrap();
-    let body = tokio::time::timeout(std::time::Duration::from_secs(20), body_of(resp))
+    let body = tokio::time::timeout(Duration::from_secs(20), body_of(resp))
         .await
         .expect("the stream ends on an error");
     assert!(body.contains("event: error"), "{body}");
@@ -1292,7 +1341,6 @@ async fn a_failed_stream_read_withholds_the_driver_text() {
 /// the run log, on the run page or in the stream.
 #[tokio::test]
 async fn a_failed_migration_withholds_the_driver_text() {
-    use rustango::migrate::{file, DataOp, Migration, Operation};
     let b = boot().await;
     let boom = Migration {
         name: "0001_boom".into(),
@@ -1357,7 +1405,7 @@ async fn a_failed_migration_withholds_the_driver_text() {
             )
             .await
             .unwrap();
-        let body = tokio::time::timeout(std::time::Duration::from_secs(20), body_of(resp))
+        let body = tokio::time::timeout(Duration::from_secs(20), body_of(resp))
             .await
             .expect("the run is finished");
         assert!(body.contains("0001_boom failed"), "{uri}: {body}");
@@ -1461,7 +1509,7 @@ async fn the_stream_ends_when_the_session_does() {
         .unwrap();
     assert!(logout.status().is_redirection(), "{}", logout.status());
 
-    let body = tokio::time::timeout(std::time::Duration::from_secs(10), body_of(resp))
+    let body = tokio::time::timeout(Duration::from_secs(10), body_of(resp))
         .await
         .expect("the stream must end with the session");
     assert!(body.contains("session ended"), "{body}");
@@ -1508,7 +1556,7 @@ async fn a_registry_blip_does_not_end_the_stream() {
     .await
     .unwrap();
     let body = tokio::spawn(body_of(resp));
-    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     finish_run_text(&registry, id, RunState::Succeeded, None)
         .await
         .unwrap();
@@ -1519,7 +1567,7 @@ async fn a_registry_blip_does_not_end_the_stream() {
     )
     .await
     .unwrap();
-    let body = tokio::time::timeout(std::time::Duration::from_secs(10), body)
+    let body = tokio::time::timeout(Duration::from_secs(10), body)
         .await
         .expect("the stream must end with the run")
         .unwrap();
@@ -1613,7 +1661,6 @@ async fn the_probe_tests_what_create_would_use() {
 /// A create whose migrations failed can be finished from the console.
 #[tokio::test]
 async fn a_failed_create_resumes_from_its_run() {
-    use rustango::migrate::{file, DataOp, Migration, Operation};
     let b = boot().await;
     let boom = Migration {
         name: "0001_boom".into(),
@@ -1669,7 +1716,7 @@ async fn a_failed_create_resumes_from_its_run() {
     assert!(html.contains("resume-hint"), "the run was unlinked: {html}");
 
     // Submitting again says the tenant is resumable.
-    std::fs::remove_file(&boom_file).unwrap();
+    fs::remove_file(&boom_file).unwrap();
     let (status, _, html) = send(&b, "POST", "/orgs/new", &form).await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("already exists"), "{html}");
@@ -1703,9 +1750,9 @@ async fn a_failure_after_the_row_redirects_to_the_run() {
             b._tmp.path().join("late.db").display()
         ))
     );
-    std::env::set_var("RUSTANGO_PROVISION_FAIL_AT", "activate");
+    env::set_var("RUSTANGO_PROVISION_FAIL_AT", "activate");
     let (status, location, html) = send(&b, "POST", "/orgs/new", &form).await;
-    std::env::remove_var("RUSTANGO_PROVISION_FAIL_AT");
+    env::remove_var("RUSTANGO_PROVISION_FAIL_AT");
     assert!(status.is_redirection(), "{status}: {html}");
     assert!(location.starts_with("provision/"), "{location}");
     let (_, _, html) = send(&b, "GET", &format!("/orgs/{location}"), "").await;
@@ -1717,8 +1764,8 @@ async fn a_failure_after_the_row_redirects_to_the_run() {
 /// one is, so it outlives the request that started it.
 struct SlowResume {
     inner: Arc<dyn TenantProvisioner>,
-    started: Arc<tokio::sync::Notify>,
-    gate: Arc<tokio::sync::Notify>,
+    started: Arc<Notify>,
+    gate: Arc<Notify>,
     calls: AtomicU64,
 }
 
@@ -1728,39 +1775,26 @@ impl rustango::tenancy::__sealed::Sealed for SlowResume {}
 impl TenantProvisioner for SlowResume {
     fn provision<'a>(
         &'a self,
-        request: &'a rustango::tenancy::provision::ProvisionRequest,
+        request: &'a ProvisionRequest,
         requested_by: Option<&'a str>,
         idempotency_key: Option<&'a str>,
-    ) -> rustango::tenancy::provision::BoxFuture<
-        'a,
-        (
-            rustango::tenancy::provision_store::ProvisioningRun,
-            rustango::tenancy::provision::ProvisionOutcome,
-        ),
-    > {
+    ) -> BoxFuture<'a, (ProvisioningRun, ProvisionOutcome)> {
         self.inner.provision(request, requested_by, idempotency_key)
     }
 
     fn provision_in_run<'a>(
         &'a self,
         run_id: i64,
-        request: &'a rustango::tenancy::provision::ProvisionRequest,
-    ) -> rustango::tenancy::provision::BoxFuture<'a, rustango::tenancy::provision::ProvisionOutcome>
-    {
+        request: &'a ProvisionRequest,
+    ) -> BoxFuture<'a, ProvisionOutcome> {
         self.inner.provision_in_run(run_id, request)
     }
 
     fn resume<'a>(
         &'a self,
-        request: &'a rustango::tenancy::provision::ProvisionRequest,
+        request: &'a ProvisionRequest,
         requested_by: Option<&'a str>,
-    ) -> rustango::tenancy::provision::BoxFuture<
-        'a,
-        (
-            rustango::tenancy::provision_store::ProvisioningRun,
-            rustango::tenancy::provision::ProvisionOutcome,
-        ),
-    > {
+    ) -> BoxFuture<'a, (ProvisioningRun, ProvisionOutcome)> {
         let first = self.calls.fetch_add(1, Ordering::SeqCst) == 0;
         let (inner, started, gate) = (self.inner.clone(), self.started.clone(), self.gate.clone());
         let (request, by) = (request.clone(), requested_by.map(ToOwned::to_owned));
@@ -1777,11 +1811,7 @@ impl TenantProvisioner for SlowResume {
         })
     }
 
-    fn migrate_in_run<'a>(
-        &'a self,
-        run_id: i64,
-        slug: Option<&'a str>,
-    ) -> rustango::tenancy::provision::BoxFuture<'a, ()> {
+    fn migrate_in_run<'a>(&'a self, run_id: i64, slug: Option<&'a str>) -> BoxFuture<'a, ()> {
         self.inner.migrate_in_run(run_id, slug)
     }
 
@@ -1798,9 +1828,8 @@ impl TenantProvisioner for SlowResume {
 /// click is refused until the first resume ends.
 #[tokio::test]
 async fn a_dropped_resume_request_still_blocks_a_second_resume() {
-    use rustango::migrate::{file, DataOp, Migration, Operation};
-    let started = Arc::new(tokio::sync::Notify::new());
-    let gate = Arc::new(tokio::sync::Notify::new());
+    let started = Arc::new(Notify::new());
+    let gate = Arc::new(Notify::new());
     let (s, g) = (started.clone(), gate.clone());
     let b = boot_wrapped(
         None,
@@ -1841,7 +1870,7 @@ async fn a_dropped_resume_request_still_blocks_a_second_resume() {
     );
     let (_, location, _) = send(&b, "POST", "/orgs/new", &form).await;
     let resume_uri = format!("/orgs/{location}/resume");
-    std::fs::remove_file(&boom_file).unwrap();
+    fs::remove_file(&boom_file).unwrap();
 
     // The first request is dropped once its resume is under way.
     tokio::select! {
@@ -1857,7 +1886,36 @@ async fn a_dropped_resume_request_still_blocks_a_second_resume() {
         if org(&b, &slug).await.is_some_and(|o| o.active) {
             return;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!("the detached resume never finished");
+}
+
+/// Testing a tenant's connection logs in with its password: an audit row.
+#[tokio::test]
+async fn a_tenant_connection_test_is_audited() {
+    let b = boot().await;
+    let registry = b.pools.registry_pool();
+    let slug = unique("probed");
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = slug.clone();
+        o.backend_kind = BackendKind::Sqlite;
+        o.database_url = Some(format!(
+            "sqlite://{}?mode=rwc",
+            b._tmp.path().join("p.db").display()
+        ));
+    });
+    org.insert(&registry).await.unwrap();
+    for (slug, rows) in [(slug.as_str(), 1), ("no-such-tenant", 0)] {
+        let (status, _, body) =
+            send(&b, "POST", &format!("/orgs/{slug}/test-connection"), "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let trail = rustango::orm::audit::fetch_for_entity(&registry, "rustango_orgs", slug)
+            .await
+            .unwrap();
+        let tests = trail
+            .iter()
+            .filter(|e| e.source.ends_with(":test_connection"));
+        assert_eq!(tests.count(), rows, "{slug}");
+    }
 }

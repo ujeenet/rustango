@@ -25,6 +25,13 @@
 //! }
 //! ```
 
+#[cfg(feature = "_axum")]
+use std::io;
+#[cfg(feature = "_axum")]
+use std::net::SocketAddr;
+#[cfg(feature = "_axum")]
+use tokio::net::{TcpListener, TcpSocket};
+
 #[cfg(feature = "runserver")]
 mod app;
 // `server::Builder` is generic over `DB: TenantDb` — the
@@ -64,6 +71,9 @@ pub(crate) use docs_link::VERSION_DOCS_URL;
 ))]
 pub use docs_link::{DocsLink, DocsLinkError};
 
+#[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
+pub(crate) mod pool_fit;
+
 /// Graceful-shutdown signal handling — SIGINT **and** SIGTERM in one place,
 /// so no serve path handles only half of them. See
 /// [`shutdown::shutdown_signal`].
@@ -74,15 +84,50 @@ pub mod shutdown;
 pub(crate) async fn bind(
     addr: &str,
     from: shutdown::AddrFrom,
-) -> Result<(tokio::net::TcpListener, std::net::SocketAddr), shutdown::BindError> {
+) -> Result<(TcpListener, SocketAddr), shutdown::BindError> {
     let fail = |source| shutdown::BindError {
         addr: addr.to_owned(),
         from,
         source,
     };
-    let listener = tokio::net::TcpListener::bind(addr).await.map_err(fail)?;
+    let listener = listen(addr).await.map_err(fail)?;
     let bound = listener.local_addr().map_err(fail)?;
     Ok((listener, bound))
+}
+
+/// Clients that may wait to be accepted; the system may allow fewer.
+#[cfg(feature = "_axum")]
+const BACKLOG: u32 = 4096;
+
+/// `TcpListener::bind` with room for [`BACKLOG`] clients. Its own 128 are full
+/// when many connect at once, and a client turned away waits a second.
+#[cfg(feature = "_axum")]
+async fn listen(addr: &str) -> io::Result<TcpListener> {
+    let open = |addr: SocketAddr| {
+        let socket = if addr.is_ipv4() {
+            TcpSocket::new_v4()?
+        } else {
+            TcpSocket::new_v6()?
+        };
+        // On Windows it would let another program take the port.
+        #[cfg(not(windows))]
+        socket.set_reuseaddr(true)?;
+        socket.bind(addr)?;
+        socket.listen(BACKLOG)
+    };
+    let mut failed = None;
+    for addr in tokio::net::lookup_host(addr).await? {
+        match open(addr) {
+            Ok(listener) => return Ok(listener),
+            Err(e) => failed = Some(e),
+        }
+    }
+    Err(failed.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "could not resolve to any address",
+        )
+    }))
 }
 
 /// Bind `addr` and log where the server listens: every serve path binds
@@ -96,7 +141,7 @@ pub(crate) async fn bind_announced(
     addr: &str,
     apex: Option<&str>,
     from: shutdown::AddrFrom,
-) -> Result<tokio::net::TcpListener, shutdown::BindError> {
+) -> Result<TcpListener, shutdown::BindError> {
     let (listener, bound) = bind(addr, from).await?;
     match apex {
         Some(apex) => tracing::info!(
@@ -121,3 +166,14 @@ pub(crate) async fn bind_announced(
 /// See [`welcome::welcome_router`].
 #[cfg(feature = "_http_layers")]
 pub mod welcome;
+
+/// Refuse to start with a sealed field and no key: its first write would
+/// panic. Every server and worker start calls it.
+#[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
+pub(crate) fn refuse_unsealed_key() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "casts")]
+    if let Some(problem) = crate::orm::casts::sealed_key_problem() {
+        return Err(problem.into());
+    }
+    Ok(())
+}

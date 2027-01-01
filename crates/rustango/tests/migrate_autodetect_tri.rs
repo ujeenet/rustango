@@ -8,13 +8,18 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::core::ModelScope;
+use rustango::manage::migrate;
+use rustango::migrate::make::make_migrations_scoped;
 use rustango::migrate::{
-    make_migrations_from, migrate_with_ledger, Migration, Operation, SchemaChange, SchemaSnapshot,
+    applied_set_with_ledger, ddl, file, make_migrations_from, migrate_with_ledger, Builder, DataOp,
+    DropAndAdd, Migration, MigrationScope, Operation, SchemaChange, SchemaSnapshot,
 };
-use rustango::sql::{raw_execute_pool, Pool};
+use rustango::sql::{raw_execute_pool, DialectKind, Pool};
 use rustango::testkit::matrix::drop_table;
-use rustango::{by_dialect, tri_dialect_test};
+use rustango::{by_dialect, sql, testkit, tri_dialect_test};
 use serde_json::{json, Value};
+use std::fs;
 
 async fn no_setup(_pool: &Pool) {}
 
@@ -124,12 +129,12 @@ impl Chain {
     /// Write `mig` into the chain, as a hand edit would.
     fn write(&self, mig: &Migration) {
         let path = self.dir.path().join(format!("{}.json", mig.name));
-        rustango::migrate::file::write(&path, mig).expect("write migration");
+        file::write(&path, mig).expect("write migration");
     }
 
     /// The chain's newest migration.
     fn head(&self) -> Migration {
-        rustango::migrate::file::list_dir(self.dir.path())
+        file::list_dir(self.dir.path())
             .expect("list")
             .pop()
             .expect("a migration")
@@ -145,7 +150,7 @@ impl Chain {
     /// `migrate` back past the head migration `name`; a drop comes back empty.
     async fn undo(&self, pool: &Pool, name: &str) -> Result<(), String> {
         let ledger: &'static str = Box::leak(self.ledger.clone().into_boxed_str());
-        rustango::migrate::Builder::default()
+        Builder::default()
             .ledger(ledger)
             .accept_data_loss(true)
             .unapply(pool, self.dir.path(), name)
@@ -362,9 +367,7 @@ async fn now_column_adds(pool: &Pool, t: &str, atomic: bool) {
         "SELECT COUNT(*) FROM {} WHERE {} IS NULL",
         &[t, "created_at"],
     );
-    let nulls: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let nulls: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(nulls, vec![(0,)], "every row has a timestamp");
 }
 
@@ -399,7 +402,7 @@ async fn uuid_column_adds_to_a_filled_table(pool: &Pool) {
             &["token", t],
         )
     };
-    let full_ids: Vec<(i64, i64)> = rustango::sql::raw_query_pool(&count(full), Vec::new(), pool)
+    let full_ids: Vec<(i64, i64)> = sql::raw_query_pool(&count(full), Vec::new(), pool)
         .await
         .unwrap();
     let filled = by_dialect! { pool,
@@ -408,7 +411,7 @@ async fn uuid_column_adds_to_a_filled_table(pool: &Pool) {
         sqlite => 2, because "rows backfilled; no DEFAULT can be added to a filled table",
     };
     assert_eq!(full_ids, vec![(filled.value, 3)], "{}", filled.why);
-    let empty_ids: Vec<(i64, i64)> = rustango::sql::raw_query_pool(&count(empty), Vec::new(), pool)
+    let empty_ids: Vec<(i64, i64)> = sql::raw_query_pool(&count(empty), Vec::new(), pool)
         .await
         .unwrap();
     assert_eq!(empty_ids, vec![(1, 1)], "the DEFAULT fills an insert");
@@ -454,8 +457,8 @@ async fn long_named_fk_column_drops(pool: &Pool) {
         .step(pool, with(vec![id(), col(&long, "i64", fk(a))]))
         .await
         .expect("initial");
-    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
-        let short = rustango::migrate::ddl::fk_constraint_name(b, &long);
+    if pool.dialect().kind() == DialectKind::Mysql {
+        let short = ddl::fk_constraint_name(b, &long);
         let full = format!("{b}_{long}_fkey");
         assert_eq!(full.len(), 64);
         for sql in [
@@ -790,9 +793,7 @@ async fn type_change_is_not_undone_by_max_length(pool: &Pool) {
     .await
     .unwrap();
     let sql = q(pool, "SELECT {} FROM {}", &["c", t]);
-    let got: Vec<(i32,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(i32,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(got == [(42,)], ints.value, "{}", ints.why);
 }
 
@@ -1068,9 +1069,7 @@ async fn not_null_with_default_backfills(pool: &Pool) {
         .await;
     alter.expect("the NULL row is backfilled first");
     let sql = q(pool, "SELECT {} FROM {}", &["n", t]);
-    let got: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(got, [(0,)], "the NULL became the default");
     assert!(
         exec(
@@ -1090,9 +1089,7 @@ async fn not_null_with_default_backfills(pool: &Pool) {
 /// `SELECT COUNT(*)` of `t`.
 async fn rows(pool: &Pool, t: &str) -> i64 {
     let sql = q(pool, "SELECT COUNT(*) FROM {}", &[t]);
-    let n: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let n: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     n[0].0
 }
 
@@ -1168,9 +1165,7 @@ async fn set_default_is_enforced_or_refused(pool: &Pool) {
         .await
         .expect(refused.why);
     let sql = q(pool, "SELECT {} FROM {}", &["author_id", b]);
-    let got: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(got, [(0,)], "{}", refused.why);
 }
 
@@ -1178,10 +1173,10 @@ async fn set_default_is_enforced_or_refused(pool: &Pool) {
 async fn set_default_is_refused_by_create_tables(pool: &Pool) {
     drop_table(pool, "mad_sdm_child").await;
     drop_table(pool, "mad_sdm_parent").await;
-    rustango::testkit::create_tables_for::<SdParent>(pool)
+    testkit::create_tables_for::<SdParent>(pool)
         .await
         .expect("parent");
-    let r = rustango::testkit::create_tables_for::<SdChild>(pool).await;
+    let r = testkit::create_tables_for::<SdChild>(pool).await;
     let refused = by_dialect! { pool,
         postgres => false, because "PG enforces SET DEFAULT",
         mysql => true, because "InnoDB records SET DEFAULT but refuses the parent delete",
@@ -1434,9 +1429,7 @@ async fn unique_column_drops(pool: &Pool) {
         "SELECT {}, {} FROM {} ORDER BY {}",
         &["id", "n", t, "id"],
     );
-    let got: Vec<(i64, i64)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(i64, i64)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(got, [(1, 1), (2, 2), (4, 4)], "rows kept, id 3 not reused");
 }
 
@@ -1456,13 +1449,13 @@ impl Chain {
             self.dir.path(),
             &snap(after),
             None,
-            rustango::migrate::DropAndAdd::Allow,
+            DropAndAdd::Allow,
         )
         .map_err(|e| e.to_string())?
         .expect("the snapshot changed");
         mig.forward = forward.into_iter().map(Operation::Schema).collect();
         if let Some(sql) = data {
-            mig.forward.push(Operation::Data(rustango::migrate::DataOp {
+            mig.forward.push(Operation::Data(DataOp {
                 sql: sql.to_owned(),
                 reverse_sql: Some(sql.to_owned()),
                 reversible: true,
@@ -1492,7 +1485,7 @@ impl Chain {
 
     fn discard_head(&self) {
         let path = self.dir.path().join(format!("{}.json", self.head().name));
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 }
 
@@ -1529,12 +1522,12 @@ async fn hand_named_and_composite_fks_survive(pool: &Pool) {
     if renamed.value {
         let fk = format!("{b}_author_id_fkey");
         let rename = match pool.dialect().kind() {
-            rustango::sql::DialectKind::Postgres => vec![q(
+            DialectKind::Postgres => vec![q(
                 pool,
                 "ALTER TABLE {} RENAME CONSTRAINT {} TO {}",
                 &[b, &fk, "hand_fk"],
             )],
-            rustango::sql::DialectKind::Mysql | rustango::sql::DialectKind::Sqlite => vec![
+            DialectKind::Mysql | DialectKind::Sqlite => vec![
                 q(pool, "ALTER TABLE {} DROP FOREIGN KEY {}", &[b, &fk]),
                 q(
                     pool,
@@ -1628,9 +1621,7 @@ async fn rebuild_uses_the_shape_at_its_op(pool: &Pool) {
         .await
         .expect("unapply drops c, then renames b back");
     let sql = q(pool, "SELECT {} FROM {}", &["a", t]);
-    let got: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(got, [(7,)]);
 }
 
@@ -1851,9 +1842,7 @@ async fn on_delete_change_before_rename(pool: &Pool) {
         .await
         .unwrap();
     let sql = q(pool, "SELECT {} FROM {}", &["author_id", u]);
-    let got: Vec<(Option<i64>,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(Option<i64>,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(got, [(None,)], "SET NULL on {}", pool.dialect().name());
 }
 
@@ -2157,7 +2146,7 @@ async fn run_sql_beside_a_rebuild_round_trips(pool: &Pool) {
     .await
     .unwrap();
     let data = |sql: String, reverse: &str| {
-        Operation::Data(rustango::migrate::DataOp {
+        Operation::Data(DataOp {
             sql,
             reverse_sql: Some(reverse.to_owned()),
             reversible: true,
@@ -2188,9 +2177,7 @@ async fn run_sql_beside_a_rebuild_round_trips(pool: &Pool) {
     );
     chain.migrate(pool).await.expect("RunSQL beside a rebuild");
     let sql = q(pool, "SELECT {}, {} FROM {}", &["id", "x", b]);
-    let got: Vec<(i64, i64)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(i64, i64)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(got, [(2, 7)], "the DELETE cascaded to child 1");
     chain
         .undo(pool, &chain.head().name)
@@ -2235,7 +2222,7 @@ async fn split_sqlite_migration_fails_partially(pool: &Pool) {
         .await
         .expect("initial");
     let data = |sql: String| {
-        Operation::Data(rustango::migrate::DataOp {
+        Operation::Data(DataOp {
             sql,
             reverse_sql: None,
             reversible: false,
@@ -2267,7 +2254,7 @@ async fn split_sqlite_migration_fails_partially(pool: &Pool) {
         .await
         .is_ok();
     match pool.dialect().kind() {
-        rustango::sql::DialectKind::Sqlite => {
+        DialectKind::Sqlite => {
             assert!(
                 matches!(
                     err,
@@ -2282,8 +2269,8 @@ async fn split_sqlite_migration_fails_partially(pool: &Pool) {
             );
             assert!(has_x, "the first range committed");
         }
-        rustango::sql::DialectKind::Postgres => assert!(!has_x, "rolled back: {err:?}"),
-        rustango::sql::DialectKind::Mysql => {}
+        DialectKind::Postgres => assert!(!has_x, "rolled back: {err:?}"),
+        DialectKind::Mysql => {}
         _ => unreachable!("unhandled variant"),
     }
 }
@@ -2309,7 +2296,7 @@ async fn legacy_pg_runner_body(pool: &Pool, pg: &rustango::sql::PgPool, why: &st
     let (a, b) = ("mad_lg_author", "mad_lg_book");
     let chain = Chain::new(pool, "lg", &[b, a]).await;
     drop_table(pool, "mad_ledger_legacy").await;
-    let runner = rustango::migrate::Builder::new().ledger("mad_ledger_legacy");
+    let runner = Builder::new().ledger("mad_ledger_legacy");
     let with = |rel: Value| {
         json!({"tables": [table(a, vec![id()]),
             table(b, vec![id(), col("author_id", "i64", json!({"fk": rel}))])]})
@@ -2456,7 +2443,7 @@ async fn unique_drop_finds_the_live_name(pool: &Pool) {
         sqlite => false, because "SQLite rebuilds the table",
     };
     if renamed.value {
-        let name = rustango::migrate::ddl::unique_constraint_name(t, "c");
+        let name = ddl::unique_constraint_name(t, "c");
         exec(
             pool,
             "ALTER TABLE {} RENAME INDEX {} TO {}",
@@ -2502,9 +2489,7 @@ async fn alter_then_add_on_one_table(pool: &Pool) {
         .await
         .expect("alter and add apply");
     let sql = q(pool, "SELECT {}, {} FROM {}", &["n", "m", t]);
-    let got: Vec<(i64, Option<i64>)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(i64, Option<i64>)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(got, [(3, None)]);
 }
 
@@ -2541,7 +2526,7 @@ async fn cross_ledger_squash_already_applied_fakes(pool: &Pool) {
             dst_table: other.into(),
             dst_col: "other_id".into(),
         }),
-        Operation::Data(rustango::migrate::DataOp {
+        Operation::Data(DataOp {
             sql: q(pool, "DELETE FROM {}", &[a]),
             reverse_sql: Some("SELECT 1".into()),
             reversible: true,
@@ -2595,9 +2580,7 @@ async fn not_null_before_default_still_fills(pool: &Pool) {
         .await
         .expect("the NULL is filled with the later default");
     let sql = q(pool, "SELECT {} FROM {}", &["n", t]);
-    let got: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(got, [(4,)]);
 }
 
@@ -2733,7 +2716,7 @@ async fn alter_column_unapplies(pool: &Pool) {
 
 /// A new PG database, which has no `citext` yet; `None` elsewhere.
 async fn fresh_pg(pool: &Pool, tag: &str) -> Option<(Pool, String)> {
-    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() != DialectKind::Postgres {
         return None;
     }
     let nanos = std::time::SystemTime::now()
@@ -2863,9 +2846,7 @@ async fn assert_ci_equal(pool: &Pool, t: &str, column: &str) {
         "SELECT {} FROM {} WHERE {} = 'abc'",
         &["id", t, column],
     );
-    let got: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(
         got,
         [(1,)],
@@ -2926,21 +2907,19 @@ async fn case_insensitive_change_applies(pool: &Pool) {
 /// The column comment the catalog holds; `None` on SQLite.
 async fn column_comment(pool: &Pool, t: &str, column: &str) -> Option<String> {
     let sql = match pool.dialect().kind() {
-        rustango::sql::DialectKind::Postgres => format!(
+        DialectKind::Postgres => format!(
             "SELECT COALESCE(col_description('{t}'::regclass, ordinal_position::int), '') \
              FROM information_schema.columns WHERE table_name = '{t}' AND column_name = '{column}' \
              AND table_schema = current_schema()"
         ),
-        rustango::sql::DialectKind::Mysql => format!(
+        DialectKind::Mysql => format!(
             "SELECT CAST(COLUMN_COMMENT AS CHAR) FROM information_schema.COLUMNS \
              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{t}' AND COLUMN_NAME = '{column}'"
         ),
-        rustango::sql::DialectKind::Sqlite => return None,
+        DialectKind::Sqlite => return None,
         _ => unreachable!("unhandled variant"),
     };
-    let got: Vec<(String,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(String,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     Some(got[0].0.clone())
 }
 
@@ -2949,9 +2928,7 @@ async fn db_comment_change_applies(pool: &Pool) {
     let t = "mad_cm_item";
     let chain = Chain::new(pool, "cm", &[t]).await;
     let with = |comment: Option<&str>| json!({"tables": [table(t, vec![id(), col("c", "i64", json!({"db_comment": comment}))])]});
-    let expect = |s: &str| {
-        (pool.dialect().kind() != rustango::sql::DialectKind::Sqlite).then(|| s.to_owned())
-    };
+    let expect = |s: &str| (pool.dialect().kind() != DialectKind::Sqlite).then(|| s.to_owned());
     chain.step(pool, with(None)).await.expect("initial");
     chain.step(pool, with(Some("first"))).await.expect("added");
     assert_eq!(column_comment(pool, t, "c").await, expect("first"));
@@ -2978,19 +2955,17 @@ pub struct TcNote {
 /// The table comment the catalog holds; `None` on SQLite.
 async fn table_comment(pool: &Pool, t: &str) -> Option<String> {
     let sql = match pool.dialect().kind() {
-        rustango::sql::DialectKind::Postgres => {
+        DialectKind::Postgres => {
             format!("SELECT COALESCE(obj_description('{t}'::regclass, 'pg_class'), '')")
         }
-        rustango::sql::DialectKind::Mysql => format!(
+        DialectKind::Mysql => format!(
             "SELECT CAST(TABLE_COMMENT AS CHAR) FROM information_schema.TABLES \
              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{t}'"
         ),
-        rustango::sql::DialectKind::Sqlite => return None,
+        DialectKind::Sqlite => return None,
         _ => unreachable!("unhandled variant"),
     };
-    let got: Vec<(String,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(String,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     Some(got[0].0.clone())
 }
 
@@ -3004,9 +2979,7 @@ async fn db_table_comment_applies(pool: &Pool) {
         v["db_table_comment"] = json!(comment);
         json!({ "tables": [v] })
     };
-    let expect = |s: &str| {
-        (pool.dialect().kind() != rustango::sql::DialectKind::Sqlite).then(|| s.to_owned())
-    };
+    let expect = |s: &str| (pool.dialect().kind() != DialectKind::Sqlite).then(|| s.to_owned());
     let model = serde_json::to_value(SchemaSnapshot::from_models(&[TcNote::SCHEMA])).unwrap();
     chain.step(pool, model).await.expect("created");
     assert_eq!(table_comment(pool, t).await, expect("first"));
@@ -3037,8 +3010,8 @@ async fn fk_index_drops(pool: &Pool) {
     // A failed run left the FK dropped; the step still brings it back.
     let (a, b) = ("mad_fk_author", "mad_fk_book");
     let chain = fk_index_chain(pool, "fk", a, b, false).await;
-    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
-        let fk_name = rustango::migrate::ddl::fk_constraint_name(b, "author_id");
+    if pool.dialect().kind() == DialectKind::Mysql {
+        let fk_name = ddl::fk_constraint_name(b, "author_id");
         exec(pool, "ALTER TABLE {} DROP FOREIGN KEY {}", &[b, &fk_name])
             .await
             .unwrap();
@@ -3161,7 +3134,7 @@ async fn fk_index_drop_then_rename(pool: &Pool) {
 /// A shape the runner cannot rebuild at the DropIndex is an error, not a
 /// reason to drop the FK for good.
 async fn fk_index_drop_refuses_an_unknown_shape(pool: &Pool) {
-    if pool.dialect().kind() != rustango::sql::DialectKind::Mysql {
+    if pool.dialect().kind() != DialectKind::Mysql {
         return; // Only MySQL takes FKs off for an index drop.
     }
     let (a, b) = ("mad_fu_author", "mad_fu_book");
@@ -3189,13 +3162,13 @@ async fn fk_index_drop_refuses_an_unknown_shape(pool: &Pool) {
 /// `None` elsewhere.
 async fn composite_fks_needing(pool: &Pool, t: &str, index: &str) -> Option<Vec<(String,)>> {
     use rustango::sql::Dialect as _;
-    if pool.dialect().kind() != rustango::sql::DialectKind::Mysql {
+    if pool.dialect().kind() != DialectKind::Mysql {
         return None;
     }
     let sql = rustango::sql::MySql.composite_fks_needing_index_sql()?;
     let s = |v: &str| rustango::core::SqlValue::String(v.to_owned());
     Some(
-        rustango::sql::raw_query_pool(sql, vec![s(t), s(index), s(index)], pool)
+        sql::raw_query_pool(sql, vec![s(t), s(index), s(index)], pool)
             .await
             .unwrap(),
     )
@@ -3238,7 +3211,7 @@ async fn composite_fk_index_drops(pool: &Pool) {
     };
     let needing = |index: &'static str| composite_fks_needing(pool, b, index);
     let mysql = |names: &[&str]| {
-        (pool.dialect().kind() == rustango::sql::DialectKind::Mysql)
+        (pool.dialect().kind() == DialectKind::Mysql)
             .then(|| names.iter().map(|n| ((*n).to_owned(),)).collect::<Vec<_>>())
     };
     chain.step(pool, with(true, true)).await.expect("initial");
@@ -3350,9 +3323,7 @@ async fn auto_pk_widens_its_sequence(pool: &Pool) {
         .await
         .expect("an id past 2^31");
     let sql = q(pool, "SELECT MAX({}) FROM {}", &["id", t]);
-    let got: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(got, [(3_000_000_001,)]);
 }
 
@@ -3413,15 +3384,11 @@ async fn m2m_column_rename_keeps_rows(pool: &Pool) {
         .await
         .expect("the rename applies");
     let sql = q(pool, "SELECT {} FROM {}", &["label_id", through]);
-    let got: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(got, [(7,)], "the row survived the rename");
     chain.undo(pool, &name).await.expect("unapply");
     let sql = q(pool, "SELECT {} FROM {}", &["tag_id", through]);
-    let got: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(got, [(7,)], "and the unapply");
 }
 
@@ -3429,24 +3396,20 @@ async fn m2m_column_rename_keeps_rows(pool: &Pool) {
 /// whose names are never looked up.
 async fn fk_names(pool: &Pool, t: &str) -> Option<Vec<(String, String)>> {
     let sql = match pool.dialect().kind() {
-        rustango::sql::DialectKind::Postgres => format!(
+        DialectKind::Postgres => format!(
             "SELECT a.attname::text, c.conname::text FROM pg_constraint c \
              JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] \
              WHERE c.conrelid = '{t}'::regclass AND c.contype = 'f' ORDER BY 1"
         ),
-        rustango::sql::DialectKind::Mysql => format!(
+        DialectKind::Mysql => format!(
             "SELECT CAST(COLUMN_NAME AS CHAR), CAST(CONSTRAINT_NAME AS CHAR) \
              FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = DATABASE() \
              AND TABLE_NAME = '{t}' AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY 1"
         ),
-        rustango::sql::DialectKind::Sqlite => return None,
+        DialectKind::Sqlite => return None,
         _ => unreachable!("unhandled variant"),
     };
-    Some(
-        rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-            .await
-            .unwrap(),
-    )
+    Some(sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap())
 }
 
 /// What [`fk_names`] reads when each of `cols` has the FK migrate names.
@@ -3454,12 +3417,12 @@ fn fks_named(pool: &Pool, t: &str, cols: &[&str]) -> Option<Vec<(String, String)
     let mut v: Vec<(String, String)> = cols
         .iter()
         .map(|c| {
-            let name = rustango::migrate::ddl::fk_constraint_name(t, c);
+            let name = ddl::fk_constraint_name(t, c);
             ((*c).to_owned(), name)
         })
         .collect();
     v.sort();
-    (pool.dialect().kind() != rustango::sql::DialectKind::Sqlite).then_some(v)
+    (pool.dialect().kind() != DialectKind::Sqlite).then_some(v)
 }
 
 /// A renamed junction column's FK takes the new column's name, through a
@@ -3611,9 +3574,7 @@ async fn db_comment_on_create_and_add_column(pool: &Pool) {
     let chain = Chain::new(pool, "cc", &[t]).await;
     let a = col("a", "i64", json!({"db_comment": "on create"}));
     let b = col("b", "i64", json!({"db_comment": "on add"}));
-    let expect = |s: &str| {
-        (pool.dialect().kind() != rustango::sql::DialectKind::Sqlite).then(|| s.to_owned())
-    };
+    let expect = |s: &str| (pool.dialect().kind() != DialectKind::Sqlite).then(|| s.to_owned());
     chain
         .step(pool, json!({"tables": [table(t, vec![id(), a.clone()])]}))
         .await
@@ -3659,7 +3620,7 @@ async fn dropped_exclude_unapplies(pool: &Pool) {
     chain.step(pool, with(true)).await.expect("initial");
     let name = chain.step(pool, with(false)).await.expect("dropped");
     chain.undo(pool, &name).await.expect("unapply");
-    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() != DialectKind::Postgres {
         return;
     }
     for id in [1, 2] {
@@ -3711,9 +3672,7 @@ async fn type_change_with_a_default(pool: &Pool) {
         .await
         .unwrap();
     let sql = q(pool, "SELECT {} FROM {} ORDER BY {}", &["flag", t, "id"]);
-    let got: Vec<(i32,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(i32,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(got, [(1,), (7,)], "the old value cast, the new default set");
 
     // Undo: the old type comes back with its old default.
@@ -3729,9 +3688,7 @@ async fn type_change_with_a_default(pool: &Pool) {
         &format!("SELECT {{}} FROM {{}} WHERE {{}} = {f} ORDER BY {{}}"),
         &["id", t, "flag", "id"],
     );
-    let got: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(got, [(3,)], "the old default is back");
 }
 
@@ -3801,8 +3758,7 @@ async fn empty_migration_renames_reach_the_snapshot(pool: &Pool) {
         )
         .await
         .expect("initial");
-    let mut mig =
-        rustango::manage::migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
+    let mut mig = migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
     mig.forward = vec![
         Operation::Schema(SchemaChange::RenameColumn {
             table: old_t.into(),
@@ -3868,8 +3824,7 @@ async fn renamed_field_is_refused_and_keeps_its_rows(pool: &Pool) {
     }
     assert_eq!(chain.head().name, "0001_initial", "nothing was written");
 
-    let mut mig = rustango::manage::migrate::make_empty(chain.dir.path(), "rename_subtitle")
-        .expect("--empty");
+    let mut mig = migrate::make_empty(chain.dir.path(), "rename_subtitle").expect("--empty");
     mig.forward = vec![Operation::Schema(SchemaChange::RenameColumn {
         table: t.into(),
         old_column: "subtitle".into(),
@@ -3879,7 +3834,7 @@ async fn renamed_field_is_refused_and_keeps_its_rows(pool: &Pool) {
     let next = make_migrations_from(chain.dir.path(), &snap(with("tagline")), None).expect("diff");
     assert!(next.is_none(), "{:?}", next.map(|m| m.forward));
     chain.migrate(pool).await.expect("RenameColumn");
-    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(String,)> = sql::raw_query_pool(
         &q(pool, "SELECT {} FROM {} ORDER BY {}", &["tagline", t, "id"]),
         Vec::new(),
         pool,
@@ -3892,7 +3847,7 @@ async fn renamed_field_is_refused_and_keeps_its_rows(pool: &Pool) {
         chain.dir.path(),
         &snap(with("summary")),
         None,
-        rustango::migrate::DropAndAdd::Allow,
+        DropAndAdd::Allow,
     )
     .expect("allowed")
     .expect("written");
@@ -3939,8 +3894,7 @@ async fn renamed_table_is_refused_and_keeps_its_rows(pool: &Pool) {
     }
     assert_eq!(chain.head().name, "0001_initial", "nothing was written");
 
-    let mut mig = rustango::manage::migrate::make_empty(chain.dir.path(), "rename_mad_rt_post")
-        .expect("--empty");
+    let mut mig = migrate::make_empty(chain.dir.path(), "rename_mad_rt_post").expect("--empty");
     mig.forward = vec![Operation::Schema(SchemaChange::RenameTable {
         old_name: old.into(),
         new_name: new.into(),
@@ -3949,7 +3903,7 @@ async fn renamed_table_is_refused_and_keeps_its_rows(pool: &Pool) {
     let next = make_migrations_from(chain.dir.path(), &snap(named(new)), None).expect("diff");
     assert!(next.is_none(), "{:?}", next.map(|m| m.forward));
     chain.migrate(pool).await.expect("RenameTable");
-    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(String,)> = sql::raw_query_pool(
         &q(pool, "SELECT {} FROM {} ORDER BY {}", &["title", new, "id"]),
         Vec::new(),
         pool,
@@ -3962,7 +3916,7 @@ async fn renamed_table_is_refused_and_keeps_its_rows(pool: &Pool) {
         chain.dir.path(),
         &snap(named("mad_rt_other")),
         None,
-        rustango::migrate::DropAndAdd::Allow,
+        DropAndAdd::Allow,
     )
     .expect("allowed")
     .expect("written");
@@ -3983,8 +3937,7 @@ async fn renamed_table_is_refused_and_keeps_its_rows(pool: &Pool) {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn renamed_table_in_a_tenant_schema() {
-    use rustango::core::ModelScope;
-    use rustango::migrate::{make_migrations_scoped_with, DropAndAdd, MigrationScope};
+    use rustango::migrate::make_migrations_scoped_with;
     let _guard = rustango::testkit::matrix::live_lock().lock().await;
     let Some(Pool::Postgres(admin)) = rustango::testkit::matrix::Backend::Postgres.pool().await
     else {
@@ -4045,17 +3998,13 @@ async fn renamed_table_in_a_tenant_schema() {
         .expect_err("refused in a tenant chain")
         .to_string();
     assert!(err.contains("RenameTable"), "{err}");
-    let mut mig = rustango::manage::migrate::make_empty_in_scope(
-        dir.path(),
-        "rename",
-        MigrationScope::Tenant,
-    )
-    .unwrap();
+    let mut mig =
+        migrate::make_empty_in_scope(dir.path(), "rename", MigrationScope::Tenant).unwrap();
     mig.forward = vec![Operation::Schema(SchemaChange::RenameTable {
         old_name: old.into(),
         new_name: new.into(),
     })];
-    rustango::migrate::file::write(&dir.path().join(format!("{}.json", mig.name)), &mig).unwrap();
+    file::write(&dir.path().join(format!("{}.json", mig.name)), &mig).unwrap();
     assert!(make(new).unwrap().is_none());
     migrate_with_ledger(&tenant, dir.path(), ledger)
         .await
@@ -4137,7 +4086,7 @@ async fn migrate_to_applies_an_earlier_pending_file(pool: &Pool) {
 
 /// `0002_b` applied, `0002_a` and `0003_merge` pending; then `migrate <target>`.
 async fn migrate_to_with_an_earlier_pending_file(pool: &Pool, tag: &str, target: &str) {
-    use rustango::migrate::{applied_set_with_ledger, migrate_to_with_ledger};
+    use rustango::migrate::migrate_to_with_ledger;
     let t = format!("mad_{tag}_post");
     let t = t.as_str();
     let chain = Chain::new(pool, tag, &[t]).await;
@@ -4199,7 +4148,7 @@ rustango::register_migration_callback!("mad_cb_noop", noop_callback);
 /// An unregistered callback fails a non-atomic run before its first op,
 /// both ways, so the schema and the ledger still agree.
 async fn missing_callback_fails_before_any_op(pool: &Pool) {
-    use rustango::migrate::{applied_set_with_ledger, CallbackOp};
+    use rustango::migrate::CallbackOp;
     let t = "mad_cb_post";
     let chain = Chain::new(pool, "cb", &[t]).await;
     let with = |cols: &[&str]| {
@@ -4603,8 +4552,7 @@ async fn undo_after_an_empty_rename(pool: &Pool) {
         .step(pool, with(&["a", "keep"]))
         .await
         .expect("initial");
-    let mut mig =
-        rustango::manage::migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
+    let mut mig = migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
     mig.forward = vec![Operation::Schema(SchemaChange::RenameColumn {
         table: t.into(),
         old_column: "a".into(),
@@ -4626,9 +4574,6 @@ async fn undo_after_an_empty_rename(pool: &Pool) {
 /// `--empty` chains onto its own scope: a registry file last in the dir
 /// must not become its parent, or the next tenant diff drops a column.
 async fn empty_migration_keeps_its_scope(pool: &Pool) {
-    use rustango::core::ModelScope;
-    use rustango::migrate::make::make_migrations_scoped;
-    use rustango::migrate::MigrationScope;
     let (t, org) = ("mad_es_post", "mad_es_org");
     let chain = Chain::new(pool, "es", &[t, org]).await;
     let s = |name: &str| col(name, "string", json!({"max_length": 20}));
@@ -4660,8 +4605,7 @@ async fn empty_migration_keeps_its_scope(pool: &Pool) {
     .expect("registry 0002")
     .expect("a file");
     chain.migrate(pool).await.expect("both scopes");
-    let mut mig =
-        rustango::manage::migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
+    let mut mig = migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
     assert_eq!(mig.scope, MigrationScope::Tenant);
     assert_eq!(mig.prev, Some(first), "the tenant head");
     mig.forward = vec![Operation::Schema(SchemaChange::RenameColumn {
@@ -4687,9 +4631,6 @@ async fn empty_migration_keeps_its_scope(pool: &Pool) {
 /// `add-data-op` chains onto its own scope, as `--empty` does: a registry
 /// file last in the dir must not become its parent and lend its snapshot.
 async fn data_op_keeps_its_scope(pool: &Pool) {
-    use rustango::core::ModelScope;
-    use rustango::migrate::make::make_migrations_scoped;
-    use rustango::migrate::MigrationScope;
     let (t, org) = ("mad_ds_post", "mad_ds_org");
     let chain = Chain::new(pool, "ds", &[t, org]).await;
     let post = |cols: &[&str]| {
@@ -4715,9 +4656,7 @@ async fn data_op_keeps_its_scope(pool: &Pool) {
     let run = |args: &[&str]| {
         let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
         let dir = chain.dir.path().to_owned();
-        async move {
-            rustango::manage::migrate::run_with_writer(pool, &dir, args, &mut Vec::new()).await
-        }
+        async move { migrate::run_with_writer(pool, &dir, args, &mut Vec::new()).await }
     };
     let sql = format!("UPDATE {t} SET a = a");
     run(&["add-data-op", "--sql", &sql, "--name", "touch"])
@@ -4738,8 +4677,7 @@ async fn data_op_keeps_its_scope(pool: &Pool) {
         ModelScope::Tenant,
         MigrationScope::Tenant,
     );
-    let next = rustango::migrate::file::load(&chain.dir.path().join(format!("{next}.json")))
-        .expect("load");
+    let next = file::load(&chain.dir.path().join(format!("{next}.json"))).expect("load");
     assert_eq!(next.prev, Some(data.name), "after the data op");
     assert_eq!(
         next.forward,
@@ -4754,7 +4692,7 @@ async fn data_op_keeps_its_scope(pool: &Pool) {
 
 async fn manage(pool: &Pool, chain: &Chain, args: &[&str]) -> Result<(), String> {
     let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-    rustango::manage::migrate::run_with_writer(pool, chain.dir.path(), args, &mut Vec::new())
+    migrate::run_with_writer(pool, chain.dir.path(), args, &mut Vec::new())
         .await
         .map_err(|e| e.to_string())
 }
@@ -4779,9 +4717,7 @@ async fn data_op_runs_several_statements(pool: &Pool) {
     .expect("add-data-op");
     chain.migrate(pool).await.expect("both statements apply");
     let sql = q(pool, "SELECT {} FROM {}", &["n", t]);
-    let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let rows: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(rows, vec![(2,)]);
 }
 
@@ -4811,7 +4747,7 @@ async fn forget_pending_keeps_the_chain(pool: &Pool) {
         .await
         .expect_err("0003 builds on 0002");
     assert!(err.contains(&three), "{err}");
-    rustango::migrate::file::list_dir(chain.dir.path()).expect("the chain is whole");
+    file::list_dir(chain.dir.path()).expect("the chain is whole");
     manage(pool, &chain, &["forget-pending", &three])
         .await
         .expect("a leaf goes");
@@ -4828,7 +4764,7 @@ fn junction(through: &str, post: &str, tag: &str) -> Value {
 
 async fn junction_rows(pool: &Pool, through: &str) -> Result<Vec<(i64,)>, String> {
     let sql = q(pool, "SELECT {} FROM {}", &["tag_id", through]);
-    rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
+    sql::raw_query_pool(&sql, Vec::new(), pool)
         .await
         .map_err(|e| e.to_string())
 }
@@ -4910,8 +4846,7 @@ async fn m2m_through_rename_by_hand(pool: &Pool) {
     );
     let chain = Chain::new(pool, "th", &[old, new, post, tag]).await;
     seeded_junction(pool, &chain, post, tag, old).await;
-    let mut mig =
-        rustango::manage::migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
+    let mut mig = migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
     mig.forward = vec![Operation::Schema(SchemaChange::RenameTable {
         old_name: old.into(),
         new_name: new.into(),
@@ -4938,7 +4873,6 @@ async fn m2m_through_rename_by_hand(pool: &Pool) {
 #[tokio::test]
 async fn squash_refuses_models_ahead_of_the_files() {
     use rustango::manage::migrate as manage;
-    use rustango::migrate::file;
     let run = |pool: Pool, dir: std::path::PathBuf, args: &'static [&'static str]| async move {
         let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
         manage::run_with_writer(&pool, &dir, args, &mut Vec::new()).await
@@ -4974,7 +4908,7 @@ async fn squash_refuses_models_ahead_of_the_files() {
             );
         } else {
             out.expect("the files match the models");
-            let left: Vec<_> = std::fs::read_dir(&dir)
+            let left: Vec<_> = fs::read_dir(&dir)
                 .unwrap()
                 .map(|e| e.unwrap().path())
                 .filter(|p| p.extension().is_none_or(|x| x != "json"))
@@ -5073,9 +5007,7 @@ async fn generated_column_adds_to_a_filled_table(pool: &Pool) {
         .await
         .expect("update");
     let sql = q(pool, "SELECT {} FROM {}", &["total", t]);
-    let got: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let got: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     assert_eq!(got[0].0, 15, "computed from the row, not a plain column");
 }
 

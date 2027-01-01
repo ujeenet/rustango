@@ -12,6 +12,7 @@ use super::logins::{
 };
 use super::server::{DatabaseName, DbIdent, Login, LoginPassword, Rights, ServerAccount};
 use super::{CompiledStatement, Dialect as _, MySql};
+use std::iter;
 
 /// `name` as `GRANT … ON <name>.*` reads it. With `partial_revokes` off
 /// `_` is a wildcard there, so it is escaped; on, `_` and `\` are literal.
@@ -666,7 +667,7 @@ impl LoginEmitter for MySql {
             .collect();
         CompiledStatement::with_text(
             format!("{} ORDER BY 1, 2", blocks.join(" UNION ALL ")),
-            std::iter::repeat_n(definer_text(login), DEFINED.len()),
+            iter::repeat_n(definer_text(login), DEFINED.len()),
         )
     }
 
@@ -763,7 +764,7 @@ impl LoginEmitter for MySql {
         };
         let columns = if kind == Defined::View { 4 } else { 6 };
         Some(Source {
-            stmt: CompiledStatement::with_text(sql, std::iter::empty::<String>()),
+            stmt: CompiledStatement::with_text(sql, iter::empty::<String>()),
             columns,
         })
     }

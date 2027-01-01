@@ -64,11 +64,7 @@ pub async fn complete(ctx: &McpContext, params: Value) -> Result<Value, JsonRpcE
     // Candidates are the granted prompt codenames plus the resource
     // URIs, both granted and static.
     let mut candidates: Vec<String> = ctx.agent.skills.clone();
-
-    let resources = crate::tenancy::resources_for_skills(&ctx.pool, &ctx.agent.skills)
-        .await
-        .map_err(JsonRpcError::internal_logged)?;
-    candidates.extend(resources.into_iter().map(|r| r.resource_uri));
+    candidates.extend(super::resources::visible_uris(ctx).await?);
 
     let mut values: Vec<String> = candidates
         .into_iter()

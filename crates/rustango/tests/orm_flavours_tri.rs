@@ -7,10 +7,12 @@
 
 use rustango::core::aggregates::{count, sum};
 use rustango::core::window::row_number;
-use rustango::core::{Column as _, Model as _, NullsOrder, F};
+use rustango::core::{Column as _, Model as _, NullsOrder, SqlValue, F};
 use rustango::query::QuerySet;
 use rustango::sql::{fetch_aggregate_dict, Auto, FetcherPool as _, ForeignKey, Pool};
-use rustango::{tri_dialect_test, Model};
+use rustango::testkit::matrix;
+use rustango::{sql, tri_dialect_test, Model};
+use std::borrow::Cow;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "oflv_author", app = "oflv")]
@@ -51,10 +53,10 @@ pub struct Rank {
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Post::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Author>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Post>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Rank>(pool).await;
+    matrix::drop_table(pool, Post::SCHEMA.table).await;
+    matrix::fresh_table::<Author>(pool).await;
+    matrix::fresh_table::<Post>(pool).await;
+    matrix::fresh_table::<Rank>(pool).await;
 }
 
 /// Two authors; posts `(author, category, views, likes, score)`.
@@ -210,11 +212,11 @@ async fn typed_relations(pool: &Pool) {
     assert_eq!(names, ["ann", "bob", "ann", "bob", "bob"]);
 
     let strict: Vec<(Author, Vec<Post>)> =
-        rustango::sql::fetch_with_prefetch(Author::objects(), Post::author, pool)
+        sql::fetch_with_prefetch(Author::objects(), Post::author, pool)
             .await
             .expect("typed prefetch");
     let relaxed: Vec<(Author, Vec<Post>)> =
-        rustango::sql::fetch_with_prefetch(Author::objects(), "author", pool)
+        sql::fetch_with_prefetch(Author::objects(), "author", pool)
             .await
             .expect("relaxed prefetch");
     let shape = |rows: Vec<(Author, Vec<Post>)>| {
@@ -375,7 +377,7 @@ async fn typed_aggregate_order_nulls(pool: &Pool) {
             .expect("rows")
             .iter()
             .map(|r| match &r["score_n"] {
-                rustango::core::SqlValue::Null => None,
+                SqlValue::Null => None,
                 v => Some(int(v)),
             })
             .collect::<Vec<_>>()
@@ -394,7 +396,7 @@ async fn typed_aggregate_order_nulls(pool: &Pool) {
 async fn relaxed_runtime_names(pool: &Pool) {
     seed(pool).await;
     let name = String::from("views");
-    let cow = std::borrow::Cow::Borrowed("views");
+    let cow = Cow::Borrowed("views");
     let boxed: Box<str> = "views".into();
     assert_eq!(
         Post::objects().sum::<i64>(&name, pool).await.expect("sum"),
@@ -411,7 +413,7 @@ async fn relaxed_runtime_names(pool: &Pool) {
 
     let keys: &[(&str, bool)] = &[("views", true)];
     let boxed_keys: Box<[(&str, bool)]> = keys.into();
-    let cow_keys = std::borrow::Cow::Borrowed(keys);
+    let cow_keys = Cow::Borrowed(keys);
     let want = [50, 40, 30, 20, 10];
     assert_eq!(
         views_in_order(pool, Post::objects().order_by(&keys)).await,
@@ -445,8 +447,7 @@ async fn relaxed_runtime_names(pool: &Pool) {
     assert_eq!(rn, [5, 4, 3, 2, 1]);
 }
 
-fn int(v: &rustango::core::SqlValue) -> i64 {
-    use rustango::core::SqlValue;
+fn int(v: &SqlValue) -> i64 {
     match v {
         SqlValue::I64(n) => *n,
         SqlValue::I32(n) => i64::from(*n),

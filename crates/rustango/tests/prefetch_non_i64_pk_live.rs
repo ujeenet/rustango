@@ -10,7 +10,7 @@
 
 #![cfg(feature = "tenancy")]
 
-use rustango::sql::fetch_with_prefetch;
+use rustango::sql::{fetch_with_prefetch, PgPool};
 use rustango::sql::{sqlx, Auto, ForeignKey};
 
 #[derive(rustango::Model, Debug, Clone)]
@@ -33,16 +33,16 @@ pub struct StrDoc {
     pub title: String,
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn fresh(pool: &rustango::sql::PgPool) {
+async fn fresh(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "_pf_str_doc" CASCADE"#)
         .execute(pool)
         .await

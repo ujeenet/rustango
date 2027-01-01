@@ -1,6 +1,8 @@
 //! A ViewSet under one row of another model, `/posts/{post_id}/comments`:
 //! the parent is checked before any child query runs.
 
+#[cfg(feature = "openapi")]
+use crate::api::openapi::Parameter;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -233,7 +235,7 @@ impl ViewSet {
 
     /// The parent's path parameter, for the OpenAPI document.
     #[cfg(feature = "openapi")]
-    pub(super) fn parent_param(&self, prefix: &str) -> Option<crate::api::openapi::Parameter> {
+    pub(super) fn parent_param(&self, prefix: &str) -> Option<Parameter> {
         let n = self.nested.as_ref()?;
         let capture = prefix
             .split('/')
@@ -241,7 +243,7 @@ impl ViewSet {
         let pk = n.parent.primary_key()?;
         let schema = super::openapi::field_type_to_schema(pk.ty);
         Some(
-            crate::api::openapi::Parameter::path(capture, schema)
+            Parameter::path(capture, schema)
                 .description(format!("Primary key of the parent ({})", n.parent.table)),
         )
     }

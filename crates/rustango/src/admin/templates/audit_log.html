@@ -1,12 +1,5 @@
 {% extends "base.html" %}
 {% block title %}Activity — rustango admin{% endblock title %}
-{% block breadcrumbs %}
-<nav class="breadcrumb" aria-label="breadcrumb">
-  <ol>
-    <li><a href="{{ admin_home }}">{{ admin_title }}</a></li>
-  </ol>
-</nav>
-{% endblock breadcrumbs %}
 {% block page_title %}
 <h1>Activity</h1>
 <p class="meta">{{ total_label }} across every model. Newest first.</p>
@@ -48,44 +41,23 @@
 <ol>
   {% for e in entries %}
   <li>
-    {% if e.action_name %}
-      <span class="audit-op audit-op-action">action: {{ e.action_name }}</span>
-    {% else %}
-      <span class="audit-op audit-op-{{ e.operation }}">{{ e.operation }}</span>
-    {% endif %}
-    <a href="{{ e.detail_url }}"><strong>{{ e.entity_table }}#{{ e.entity_pk }}</strong></a>
-    by <strong>{{ e.source }}</strong>
-    <small>at {{ e.occurred_at }}</small>
-    {% include "_audit_changes.html" %}
+    {% include "_audit_entry.html" %}
   </li>
   {% endfor %}
 </ol>
 </section>
 {% endif %}
 
-{% if count_capped %}
+{% if count_capped or last_page > 1 %}
+{% if count_capped %}{% set more = has_next %}{% else %}{% set more = page < last_page %}{% endif %}
 <p class="pager">
   {% if page > 1 %}
     <a href="{{ admin_prefix }}{{ audit_url }}?page={{ page - 1 }}{{ pager_extras | safe }}">&larr; prev</a>
   {% else %}
     <span class="muted">&larr; prev</span>
   {% endif %}
-  &middot; Page {{ page }} &middot;
-  {% if has_next %}
-    <a href="{{ admin_prefix }}{{ audit_url }}?page={{ page + 1 }}{{ pager_extras | safe }}">next &rarr;</a>
-  {% else %}
-    <span class="muted">next &rarr;</span>
-  {% endif %}
-</p>
-{% elif last_page > 1 %}
-<p class="pager">
-  {% if page > 1 %}
-    <a href="{{ admin_prefix }}{{ audit_url }}?page={{ page - 1 }}{{ pager_extras | safe }}">&larr; prev</a>
-  {% else %}
-    <span class="muted">&larr; prev</span>
-  {% endif %}
-  &middot; Page {{ page }} of {{ last_page }} &middot;
-  {% if page < last_page %}
+  &middot; Page {{ page }}{% if not count_capped %} of {{ last_page }}{% endif %} &middot;
+  {% if more %}
     <a href="{{ admin_prefix }}{{ audit_url }}?page={{ page + 1 }}{{ pager_extras | safe }}">next &rarr;</a>
   {% else %}
     <span class="muted">next &rarr;</span>
@@ -99,16 +71,7 @@
   {% for facet in facets %}
   <section class="facet">
     <h4>{{ facet.title | default(value=facet.field) }}</h4>
-    <ul>
-    {% for v in facet.values %}
-      <li>
-        <a href="{{ v.toggle_url | safe }}"{% if v.active %} class="active" aria-current="true"{% endif %}>{{ v.display | safe }}{% if facet.counted %}<span class="count">{{ v.count }}</span>{% endif %}</a>
-      </li>
-    {% endfor %}
-    {% if facet.more_count and facet.more_count > 0 %}
-      <li class="facet-more">{% if facet.show_all_url %}<a href="{{ facet.show_all_url | safe }}">+{{ facet.more_count }} more&hellip;</a>{% else %}+{{ facet.more_count }} more&hellip;{% endif %}</li>
-    {% endif %}
-    </ul>
+    {% include "_facet_values.html" %}
   </section>
   {% endfor %}
 </aside>

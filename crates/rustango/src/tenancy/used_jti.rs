@@ -4,8 +4,12 @@
 //! [`JtiStore`]: crate::auth::jti_store::JtiStore
 
 use crate::auth::jti_store::{JtiFuture, JtiStore, JtiStoreError};
-use crate::core::{Column, DeleteQuery, InsertQuery, Model as _};
+use crate::core::{clock, Column, DeleteQuery, InsertQuery, Model as _};
+use crate::sql;
 use crate::sql::{ExistsPool as _, Pool};
+use std::collections::HashMap;
+use std::sync::atomic::AtomicI64;
+use std::sync::{Arc, Mutex};
 
 /// One spent id; the row can go once `exp` has passed.
 #[derive(crate::Model, Debug, Clone)]
@@ -39,8 +43,8 @@ impl UsedJti {
 }
 
 /// The framework's default spent-token store: [`DbJtiStore`] on `registry`.
-pub(crate) fn default_store(registry: Pool) -> std::sync::Arc<dyn JtiStore> {
-    std::sync::Arc::new(DbJtiStore::new(registry))
+pub(crate) fn default_store(registry: Pool) -> Arc<dyn JtiStore> {
+    Arc::new(DbJtiStore::new(registry))
 }
 
 /// Longest id the column holds; a longer one is refused, not truncated.
@@ -56,19 +60,19 @@ fn column<C: Column>(_: C) -> &'static str {
 pub struct DbJtiStore {
     pool: Pool,
     /// Unix second of this store's last prune.
-    last_prune: std::sync::Arc<std::sync::atomic::AtomicI64>,
-    spent: Option<std::sync::Arc<SpentCache>>,
+    last_prune: Arc<AtomicI64>,
+    spent: Option<Arc<SpentCache>>,
 }
 
 /// Spent ids this store has read, each until its row may be pruned. Only
 /// "spent" is kept: a cached answer can refuse a token, never pass a revoked one.
 struct SpentCache {
     capacity: usize,
-    until: std::sync::Mutex<std::collections::HashMap<String, i64>>,
+    until: Mutex<HashMap<String, i64>>,
 }
 
 impl SpentCache {
-    fn map(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, i64>> {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, i64>> {
         self.until
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -109,7 +113,7 @@ impl DbJtiStore {
     pub fn new(pool: Pool) -> Self {
         Self {
             pool,
-            last_prune: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(i64::MIN)),
+            last_prune: Arc::new(AtomicI64::new(i64::MIN)),
             spent: None,
         }
     }
@@ -118,9 +122,9 @@ impl DbJtiStore {
     /// presented again costs no query. A live answer is never cached.
     #[must_use]
     pub fn with_spent_cache(mut self, capacity: usize) -> Self {
-        self.spent = Some(std::sync::Arc::new(SpentCache {
+        self.spent = Some(Arc::new(SpentCache {
             capacity,
-            until: std::sync::Mutex::default(),
+            until: Mutex::default(),
         }));
         self
     }
@@ -134,10 +138,7 @@ impl DbJtiStore {
         }
         let qs =
             UsedJti::objects().where_(UsedJti::jti.is_in(keys.iter().map(|k| (*k).to_owned())));
-        let cache = self
-            .spent
-            .as_deref()
-            .zip(crate::core::clock::unix_now_i64().ok());
+        let cache = self.spent.as_deref().zip(clock::unix_now_i64().ok());
         let found = match cache {
             None => qs.exists(&self.pool).await,
             Some((c, now)) if c.any(keys, now) => Ok(true),
@@ -153,7 +154,7 @@ impl DbJtiStore {
     /// per [`PRUNE_EVERY_SECS`]. Pruning never decides whether an id is spent.
     async fn prune(&self) {
         use std::sync::atomic::Ordering;
-        let Ok(now) = crate::core::clock::unix_now_i64() else {
+        let Ok(now) = clock::unix_now_i64() else {
             return;
         };
         let last = self.last_prune.load(Ordering::Relaxed);
@@ -169,7 +170,7 @@ impl DbJtiStore {
             model: UsedJti::SCHEMA,
             where_clause: UsedJti::exp.lt(now - PRUNE_MARGIN_SECS).into(),
         };
-        if let Err(e) = crate::sql::delete_pool(&query, &self.pool).await {
+        if let Err(e) = sql::delete_pool(&query, &self.pool).await {
             tracing::warn!(target: "rustango::tenancy", error = %e, "could not prune spent token ids");
         }
     }
@@ -203,7 +204,7 @@ impl JtiStore for DbJtiStore {
                 vec![column(UsedJti::jti), column(UsedJti::exp)],
                 vec![jti.to_owned().into(), exp_unix.into()],
             );
-            crate::sql::insert_or_ignore(&insert, &self.pool)
+            sql::insert_or_ignore(&insert, &self.pool)
                 .await
                 .map_err(JtiStoreError::new)
         })

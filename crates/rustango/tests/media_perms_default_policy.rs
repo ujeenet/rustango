@@ -20,6 +20,9 @@
 //! worth reaching for — and what stops it quietly granting more than it
 //! reads like.
 
+use axum::middleware::Next;
+use axum::{middleware, Router};
+use serde_json::json;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -29,7 +32,7 @@ use rustango::auth::AuthenticatedUser;
 use rustango::media::router::{media_router_with, MediaPerms};
 use rustango::media::{MediaManager, SaveOpts};
 use rustango::sql::{sqlx, Auto, Pool};
-use rustango::storage::{InMemoryStorage, StorageRegistry};
+use rustango::storage::{InMemoryStorage, StorageError, StorageRegistry};
 use tower::ServiceExt as _;
 
 /// A manager and the pool `MediaPerms` reads grants from — the same
@@ -90,7 +93,7 @@ async fn seed_media(mgr: &MediaManager) -> i64 {
                 .with_key_prefix("t/".into())
                 .with_uploaded_by_id(Some(1))
                 .with_collection_id(None)
-                .with_metadata(serde_json::json!({})),
+                .with_metadata(json!({})),
         )
         .await
         .expect("seed media");
@@ -102,11 +105,11 @@ async fn seed_media(mgr: &MediaManager) -> i64 {
 
 /// The router under `MediaPerms`, with `user` injected the way
 /// `require_auth` injects it. `None` is an anonymous request.
-fn app(mgr: MediaManager, _pool: Pool, user: Option<AuthenticatedUser>) -> axum::Router {
+fn app(mgr: MediaManager, _pool: Pool, user: Option<AuthenticatedUser>) -> Router {
     let perms = MediaPerms::from_manager(&mgr);
     let router = media_router_with(mgr, perms);
-    router.layer(axum::middleware::from_fn(
-        move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+    router.layer(middleware::from_fn(
+        move |mut req: axum::extract::Request, next: Next| {
             let user = user.clone();
             async move {
                 if let Some(u) = user {
@@ -275,7 +278,7 @@ async fn collection_with_media(mgr: &MediaManager) -> (i64, i64) {
                 .with_key_prefix("t/".into())
                 .with_uploaded_by_id(Some(1))
                 .with_collection_id(Some(cid))
-                .with_metadata(serde_json::json!({})),
+                .with_metadata(json!({})),
         )
         .await
         .expect("seed media");
@@ -577,7 +580,7 @@ async fn an_upload_grant_does_not_reach_every_disk() {
                 "original_filename":"x.txt","size_bytes":1}}"#
         )
     };
-    let begin = |app: axum::Router, body: String| async move {
+    let begin = |app: Router, body: String| async move {
         app.oneshot(
             Request::builder()
                 .method("POST")
@@ -593,18 +596,17 @@ async fn an_upload_grant_does_not_reach_every_disk() {
 
     // Unrestricted: the documented default, and the reason
     // `allow_disks` exists.
-    let open = media_router_with(mgr.clone(), MediaPerms::new(pool.clone())).layer(
-        axum::middleware::from_fn({
+    let open =
+        media_router_with(mgr.clone(), MediaPerms::new(pool.clone())).layer(middleware::from_fn({
             let u = principal(uid, false);
-            move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+            move |mut req: axum::extract::Request, next: Next| {
                 let u = u.clone();
                 async move {
                     req.extensions_mut().insert(u);
                     next.run(req).await
                 }
             }
-        }),
-    );
+        }));
     assert_ne!(
         begin(open, ticket("other-tenants-bucket")).await,
         StatusCode::FORBIDDEN,
@@ -613,9 +615,9 @@ async fn an_upload_grant_does_not_reach_every_disk() {
     );
 
     let scoped = media_router_with(mgr, MediaPerms::new(pool).allow_disks(["default"])).layer(
-        axum::middleware::from_fn({
+        middleware::from_fn({
             let u = principal(uid, false);
-            move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+            move |mut req: axum::extract::Request, next: Next| {
                 let u = u.clone();
                 async move {
                     req.extensions_mut().insert(u);
@@ -664,7 +666,7 @@ async fn a_tenant_superuser_is_still_held_to_the_disk_allow_list() {
                 "original_filename":"x.txt","size_bytes":1}}"#
         )
     };
-    let begin = |app: axum::Router, body: String| async move {
+    let begin = |app: Router, body: String| async move {
         app.oneshot(
             Request::builder()
                 .method("POST")
@@ -678,9 +680,9 @@ async fn a_tenant_superuser_is_still_held_to_the_disk_allow_list() {
         .status()
     };
     let with_perms = |perms: MediaPerms| {
-        media_router_with(mgr.clone(), perms).layer(axum::middleware::from_fn({
+        media_router_with(mgr.clone(), perms).layer(middleware::from_fn({
             let u = principal(uid, true);
-            move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+            move |mut req: axum::extract::Request, next: Next| {
                 let u = u.clone();
                 async move {
                     req.extensions_mut().insert(u);
@@ -730,7 +732,7 @@ async fn a_tenant_superuser_is_still_held_to_the_disk_allow_list() {
     );
 }
 
-async fn begin_upload(app: axum::Router, extra: &str) -> StatusCode {
+async fn begin_upload(app: Router, extra: &str) -> StatusCode {
     let body = format!(
         r#"{{"disk":"default","key_prefix":"t/","mime":"text/plain",
             "original_filename":"x.txt","size_bytes":1{extra}}}"#
@@ -794,16 +796,16 @@ struct Presigning(InMemoryStorage);
 
 #[rustango::storage::async_trait]
 impl rustango::storage::Storage for Presigning {
-    async fn save(&self, key: &str, data: &[u8]) -> Result<(), rustango::storage::StorageError> {
+    async fn save(&self, key: &str, data: &[u8]) -> Result<(), StorageError> {
         self.0.save(key, data).await
     }
-    async fn load(&self, key: &str) -> Result<Vec<u8>, rustango::storage::StorageError> {
+    async fn load(&self, key: &str) -> Result<Vec<u8>, StorageError> {
         self.0.load(key).await
     }
-    async fn delete(&self, key: &str) -> Result<(), rustango::storage::StorageError> {
+    async fn delete(&self, key: &str) -> Result<(), StorageError> {
         self.0.delete(key).await
     }
-    async fn exists(&self, key: &str) -> Result<bool, rustango::storage::StorageError> {
+    async fn exists(&self, key: &str) -> Result<bool, StorageError> {
         self.0.exists(key).await
     }
     fn url(&self, _key: &str) -> Option<String> {
@@ -883,7 +885,7 @@ async fn a_superuser_may_attribute_an_upload_to_someone_else() {
     );
 }
 
-async fn post_json(app: axum::Router, uri: &str, body: String) -> StatusCode {
+async fn post_json(app: Router, uri: &str, body: String) -> StatusCode {
     app.oneshot(
         Request::builder()
             .method("POST")

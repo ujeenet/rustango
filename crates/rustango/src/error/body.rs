@@ -2,6 +2,7 @@
 //! deployment opted in to disclosing the real cause. Reads env vars only,
 //! so every layer can use it.
 
+use crate::env;
 use std::fmt;
 
 /// Fixed body text for a 5xx whose real cause must stay private.
@@ -29,7 +30,7 @@ pub(crate) const DISCLOSE_ENV: &str = "RUSTANGO_DISCLOSE_ERRORS";
 /// unauthenticated client receives.
 #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
 pub(crate) fn disclose_server_errors() -> bool {
-    std::env::var(DISCLOSE_ENV).is_ok_and(|raw| crate::env::parse_flag(&raw) == Some(true))
+    std::env::var(DISCLOSE_ENV).is_ok_and(|raw| env::parse_flag(&raw) == Some(true))
 }
 
 /// `true` when this process should serve the dev template-error
@@ -47,11 +48,11 @@ pub(crate) fn debug_details_enabled() -> bool {
     // Any other value falls through to `RUSTANGO_ENV`.
     if let Some(flag) = std::env::var("RUSTANGO_TEMPLATE_DEBUG")
         .ok()
-        .and_then(|raw| crate::env::parse_flag(&raw))
+        .and_then(|raw| env::parse_flag(&raw))
     {
         return flag;
     }
-    !crate::env::is_prod_tier(&crate::env::tier_from_env())
+    !env::is_prod_tier(&env::tier_from_env())
 }
 
 /// Body text for a 5xx. It always logs `e`, and returns the text to

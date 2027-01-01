@@ -4,7 +4,11 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+#[cfg(feature = "sqlite")]
+use rustango::sql::SqlitePoolOptions;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::task;
 
 use rustango::sql::{sqlx, DbPool, DbPoolOptions, Pool};
 use rustango::tri_dialect_test;
@@ -242,14 +246,14 @@ async fn a_slow_connect_keeps_the_top_up_under_the_max(pool: &Pool) {
     typed!(pool, |p, _slow| {
         // Only this task's first connect is slow: the checkout's, never
         // the top-up's, which runs on a task of its own.
-        let first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let me = tokio::task::try_id();
+        let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let me = task::try_id();
         let small = options(p)
             .max_connections(2)
             .min_connections(2)
             .after_connect(move |_conn| {
-                let slow = tokio::task::try_id() == me
-                    && first.swap(false, std::sync::atomic::Ordering::SeqCst);
+                let slow =
+                    task::try_id() == me && first.swap(false, std::sync::atomic::Ordering::SeqCst);
                 Box::pin(async move {
                     if slow {
                         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -279,7 +283,7 @@ async fn close_returns_while_connections_come_back(pool: &Pool) {
             for _ in 0..6 {
                 held.push(small.acquire().await.unwrap());
             }
-            let go = std::sync::Arc::new(std::sync::Barrier::new(held.len() + 1));
+            let go = Arc::new(std::sync::Barrier::new(held.len() + 1));
             let threads: Vec<_> = held
                 .into_iter()
                 .map(|c| {
@@ -538,7 +542,7 @@ tri_dialect_test! {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn an_in_memory_database_outlives_a_discarded_connection() {
-    let small = rustango::sql::SqlitePoolOptions::new()
+    let small = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
@@ -564,7 +568,7 @@ async fn an_in_memory_database_outlives_a_discarded_connection() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn an_attached_memory_database_outlives_a_dropped_transaction() {
-    let small = rustango::sql::SqlitePoolOptions::new()
+    let small = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

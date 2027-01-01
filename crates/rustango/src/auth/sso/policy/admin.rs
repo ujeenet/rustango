@@ -1,8 +1,20 @@
 //! Admin hooks for invites and links: every write here is superuser-only.
 
 use crate::admin::derived_fields::{text, DeriveContext, DeriveFuture};
-use crate::core::SqlValue;
-use crate::sql::Pool;
+use crate::admin::{session, AdminCrumb, AdminError, AdminHtml, AdminPage, AdminViewCtx, Builder};
+use crate::auth::object_permissions;
+#[cfg(feature = "tenancy")]
+use crate::auth::sso::LinkSource;
+use crate::auth::sso::SsoLink;
+use crate::core::{Model as _, SqlValue};
+use crate::http::api_errors::ApiError;
+use crate::sql;
+use crate::sql::{Auto, Pool, PoolTx};
+use axum::body::Body;
+use axum::http::request::Parts;
+use axum::http::{Method, Request, StatusCode};
+use axum::response::{IntoResponse, Response};
+use chrono::{TimeDelta, Utc};
 
 use super::signup::{InviteTarget, RoleNames};
 use super::SsoInvite;
@@ -13,7 +25,7 @@ const RELINK_DAYS: i64 = 7;
 
 /// The signed-in admin user, if a real one (not an impersonating operator).
 fn current_user_id() -> Option<i64> {
-    crate::admin::session::current().and_then(|s| s.user_id)
+    session::current().and_then(|s| s.user_id)
 }
 
 /// Admin hook: store the target and roles in canonical form, refuse what does
@@ -83,6 +95,13 @@ inventory::submit! {
     crate::admin::derived_fields::AdminDerivedField::new("rustango_sso_invites", admin_invite)
 }
 
+/// The posted value of `name`, as typed.
+fn posted<'f>(form: &'f [(String, String)], name: &str) -> Option<&'f str> {
+    form.iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
+}
+
 /// The invites a bulk form asks for, one per target.
 ///
 /// # Errors
@@ -91,12 +110,7 @@ pub(crate) fn bulk_invites(
     form: &[(String, String)],
     invited_by: Option<i64>,
 ) -> Result<Vec<SsoInvite>, String> {
-    let field = |name: &str| {
-        form.iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.trim())
-            .filter(|v| !v.is_empty())
-    };
+    let field = |name: &str| posted(form, name).map(str::trim).filter(|v| !v.is_empty());
     let roles: Option<RoleNames> = field("roles")
         .map(str::parse)
         .transpose()
@@ -130,14 +144,14 @@ pub(crate) fn bulk_invites(
             continue;
         }
         out.push(SsoInvite {
-            id: crate::sql::Auto::Unset,
+            id: Auto::Unset,
             provider_slug: provider.clone(),
             target,
             roles: roles
                 .as_ref()
                 .filter(|r| !r.is_empty())
                 .map(ToString::to_string),
-            expires_at: days.map(|d| chrono::Utc::now() + chrono::TimeDelta::days(d)),
+            expires_at: days.map(|d| Utc::now() + TimeDelta::days(d)),
             max_uses,
             uses: 0,
             used_at: None,
@@ -145,7 +159,7 @@ pub(crate) fn bulk_invites(
             invited_by,
             link_user_id: None,
             link_key: None,
-            created_at: crate::sql::Auto::Unset,
+            created_at: Auto::Unset,
         });
     }
     if out.is_empty() {
@@ -154,72 +168,130 @@ pub(crate) fn bulk_invites(
     Ok(out)
 }
 
-fn bulk_page(error: Option<&str>) -> String {
-    let esc = crate::text::html_escape;
-    let error = error
-        .map(|e| format!("<p class=\"error\">{}</p>", esc(e)))
-        .unwrap_or_default();
-    format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Add invites</title></head><body>\
-         <h1>Add invites</h1>{error}<form method=\"post\">{csrf}\
-         <p><label>Emails or domains (paste, or a CSV column)<br>\
-         <textarea name=\"targets\" rows=\"12\" cols=\"60\"></textarea></label></p>\
-         <p><label>Roles <input name=\"roles\"></label></p>\
-         <p><label>Provider slug (empty: any) <input name=\"provider_slug\"></label></p>\
-         <p><label>Max uses each (empty: unlimited) <input name=\"max_uses\" inputmode=\"numeric\"></label></p>\
-         <p><label>Expires in days (empty: never) <input name=\"expires_in_days\" inputmode=\"numeric\"></label></p>\
-         <p><button type=\"submit\">Add invites</button></p></form></body></html>",
-        csrf = crate::admin::current_csrf_input(),
+/// The bulk form's inputs after the targets: name, label, note, `inputmode`.
+const BULK_INPUTS: [(&str, &str, &str, &str); 4] = [
+    ("roles", "Roles", "Optional", "text"),
+    ("provider_slug", "Provider slug", "Empty: any", "text"),
+    ("max_uses", "Max uses each", "Empty: unlimited", "numeric"),
+    (
+        "expires_in_days",
+        "Expires in days",
+        "Empty: never",
+        "numeric",
+    ),
+];
+
+/// The bulk form in the admin's frame. After a refusal it says why and holds
+/// what was `typed`.
+fn bulk_page(ctx: &AdminViewCtx, refused: Option<&str>, typed: &[(String, String)]) -> Response {
+    let (text, html) = (AdminHtml::text, |h: &str| AdminHtml::trusted(h));
+    let value = |name: &str| text(posted(typed, name).unwrap_or_default());
+    let field = |name: &str, label: &str, note: &str, input: AdminHtml| {
+        html(r#"<div class="field"><div class="field-head"><label for=""#)
+            .push(text(name))
+            .push(html(r#"">"#))
+            .push(text(label))
+            .push(html(r#"</label><span class="field-note">"#))
+            .push(text(note))
+            .push(html("</span></div>"))
+            .push(input)
+            .push(html("</div>"))
+    };
+    let mut body = html(r#"<form method="post" class="change-form">"#).push(ctx.csrf_input());
+    if let Some(why) = refused {
+        body = body
+            .push(html(
+                r#"<div class="error error-summary" role="alert"><div><strong>No invite was added.</strong> "#,
+            ))
+            .push(text(why))
+            .push(html("</div></div>"));
+    }
+    // A textarea drops its first line break.
+    let targets = html(r#"<textarea name="targets" id="targets" rows="12" required>"#)
+        .push(html("\n"))
+        .push(value("targets"))
+        .push(html("</textarea>"));
+    body = body
+        .push(html(
+            r#"<fieldset class="form-fieldset"><div class="form-grid">"#,
+        ))
+        .push(field(
+            "targets",
+            "Emails or domains",
+            "Paste, or a CSV column",
+            targets,
+        ));
+    for (name, label, note, mode) in BULK_INPUTS {
+        let input = html(r#"<input type="text" name=""#)
+            .push(text(name))
+            .push(html(r#"" id=""#))
+            .push(text(name))
+            .push(html(r#"" inputmode=""#))
+            .push(text(mode))
+            .push(html(r#"" value=""#))
+            .push(value(name))
+            .push(html(r#"">"#));
+        body = body.push(field(name, label, note, input));
+    }
+    body = body.push(html(
+        r#"</div></fieldset><div class="action-row form-submit-row"><button type="submit" class="btn btn-primary">Add invites</button></div></form>"#,
+    ));
+    let schema = SsoInvite::SCHEMA;
+    let list = AdminCrumb::new(
+        schema.display_label_plural(),
+        ctx.url(&format!("/{}", schema.table)),
+    );
+    let status = match refused {
+        Some(_) => StatusCode::BAD_REQUEST,
+        None => StatusCode::OK,
+    };
+    ctx.render(
+        AdminPage::new("Add invites", body)
+            .with_crumbs(vec![list])
+            .with_status(status),
     )
 }
 
-/// Only a superuser adds invites; an admin mounted without auth is open, as elsewhere.
-fn may_invite(req: &axum::http::Request<axum::body::Body>) -> bool {
-    match crate::admin::session::from_extensions(req.extensions()) {
-        Some(s) => s.is_superuser,
-        None => true,
+/// The request's admin context, when it may add invites.
+fn inviting(parts: &Parts) -> Result<AdminViewCtx, Response> {
+    AdminViewCtx::from_extensions(&parts.extensions)
+        .filter(|_| session::superuser_or_open(parts))
+        .ok_or_else(|| ApiError::forbidden("permission denied").into_response())
+}
+
+async fn bulk_get(_pool: Pool, req: Request<Body>) -> Response {
+    let (parts, _) = req.into_parts();
+    match inviting(&parts) {
+        Ok(ctx) => bulk_page(&ctx, None, &[]),
+        Err(refused) => refused,
     }
 }
 
-async fn bulk_get(
-    _pool: Pool,
-    req: axum::http::Request<axum::body::Body>,
-) -> axum::response::Response {
-    use axum::response::{Html, IntoResponse};
-    if !may_invite(&req) {
-        return crate::http::api_errors::ApiError::forbidden("permission denied").into_response();
-    }
-    Html(bulk_page(None)).into_response()
-}
-
-async fn bulk_post(
-    pool: Pool,
-    req: axum::http::Request<axum::body::Body>,
-) -> axum::response::Response {
-    use axum::http::StatusCode;
-    use axum::response::{Html, IntoResponse, Redirect};
-    if !may_invite(&req) {
-        return crate::http::api_errors::ApiError::forbidden("permission denied").into_response();
-    }
-    let invited_by =
-        crate::admin::session::from_extensions(req.extensions()).and_then(|s| s.user_id);
-    let Ok(body) = axum::body::to_bytes(req.into_body(), 1 << 20).await else {
+async fn bulk_post(pool: Pool, req: Request<Body>) -> Response {
+    use axum::response::Redirect;
+    let (parts, body) = req.into_parts();
+    let ctx = match inviting(&parts) {
+        Ok(ctx) => ctx,
+        Err(refused) => return refused,
+    };
+    let invited_by = session::from_extensions(&parts.extensions).and_then(|s| s.user_id);
+    let Ok(body) = axum::body::to_bytes(body, 1 << 20).await else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let form: Vec<(String, String)> = serde_urlencoded::from_bytes(&body).unwrap_or_default();
     let invites = match bulk_invites(&form, invited_by) {
         Ok(i) => i,
-        Err(e) => return (StatusCode::BAD_REQUEST, Html(bulk_page(Some(&e)))).into_response(),
+        Err(e) => return bulk_page(&ctx, Some(&e), &form),
     };
     if let Err(e) = insert_all(&pool, invites).await {
-        return crate::http::api_errors::ApiError::page_fault("add invites", &e);
+        return ApiError::page_fault("add invites", &e);
     }
     Redirect::to(".").into_response()
 }
 
 /// Insert every invite, or none.
 async fn insert_all(pool: &Pool, invites: Vec<SsoInvite>) -> Result<(), crate::sql::ExecError> {
-    let mut tx = crate::sql::write_tx(pool).await?;
+    let mut tx = sql::write_tx(pool).await?;
     for mut i in invites {
         i.insert_tx(&mut tx).await?;
     }
@@ -229,7 +301,7 @@ async fn insert_all(pool: &Pool, invites: Vec<SsoInvite>) -> Result<(), crate::s
 crate::register_admin_view!(
     "rustango_sso_invites",
     "bulk",
-    axum::http::Method::GET,
+    Method::GET,
     "Add invites in bulk",
     bulk_get,
     perm = "add",
@@ -238,7 +310,7 @@ crate::register_admin_view!(
 crate::register_admin_view!(
     "rustango_sso_invites",
     "bulk",
-    axum::http::Method::POST,
+    Method::POST,
     "",
     bulk_post,
     perm = "add",
@@ -247,16 +319,16 @@ crate::register_admin_view!(
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_links",
     "unlink",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_links",
     "relink",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 
 /// The `SsoLink` admin actions: unlink, and re-link on the next sign-in.
-pub(crate) fn register_link_actions(b: crate::admin::Builder) -> crate::admin::Builder {
+pub(crate) fn register_link_actions(b: Builder) -> Builder {
     use crate::admin::ActionPerm;
     let pool = b.pool().clone();
     b.register_action(
@@ -266,9 +338,7 @@ pub(crate) fn register_link_actions(b: crate::admin::Builder) -> crate::admin::B
         |mut ctx| {
             Box::pin(async move {
                 let pks = ctx.pks();
-                unlink(ctx.tx(), pks)
-                    .await
-                    .map_err(crate::admin::AdminError::Internal)
+                unlink(ctx.tx(), pks).await.map_err(AdminError::Internal)
             })
         },
     )
@@ -282,7 +352,7 @@ pub(crate) fn register_link_actions(b: crate::admin::Builder) -> crate::admin::B
                 let pks = ctx.pks();
                 relink(&pool, ctx.tx(), pks)
                     .await
-                    .map_err(crate::admin::AdminError::Internal)
+                    .map_err(AdminError::Internal)
             })
         },
     )
@@ -292,13 +362,13 @@ pub(crate) fn register_link_actions(b: crate::admin::Builder) -> crate::admin::B
 ///
 /// # Errors
 /// The failed delete; the caller rolls `tx` back.
-pub async fn unlink(tx: &mut crate::sql::PoolTx<'_>, pks: &[SqlValue]) -> Result<(), String> {
+pub async fn unlink(tx: &mut PoolTx<'_>, pks: &[SqlValue]) -> Result<(), String> {
     for pk in pks {
-        let query = crate::auth::sso::SsoLink::objects()
+        let query = SsoLink::objects()
             .filter("id", pk.clone())
             .compile_delete()
             .map_err(|e| e.to_string())?;
-        crate::sql::delete_tx(&query, tx)
+        sql::delete_tx(&query, tx)
             .await
             .map_err(|e| format!("unlink: {e}"))?;
     }
@@ -313,11 +383,7 @@ pub async fn unlink(tx: &mut crate::sql::PoolTx<'_>, pks: &[SqlValue]) -> Result
 ///
 /// # Errors
 /// The first link that cannot be re-linked, naming why; nothing written.
-pub async fn relink(
-    pool: &Pool,
-    tx: &mut crate::sql::PoolTx<'_>,
-    pks: &[SqlValue],
-) -> Result<(), String> {
+pub async fn relink(pool: &Pool, tx: &mut PoolTx<'_>, pks: &[SqlValue]) -> Result<(), String> {
     #[cfg(feature = "tenancy")]
     {
         use crate::auth::sso::link::AccountLookup as _;
@@ -327,7 +393,7 @@ pub async fn relink(
         // account and provider readers have no transaction form.
         let mut planned = Vec::new();
         for pk in pks {
-            let Some(link) = crate::auth::sso::SsoLink::objects()
+            let Some(link) = SsoLink::objects()
                 .filter("id", pk.clone())
                 .fetch(pool)
                 .await
@@ -338,7 +404,7 @@ pub async fn relink(
                 continue;
             };
             let who = format!("link {}", link.subject);
-            if link.provider_source == crate::auth::sso::LinkSource::Admin.as_str() {
+            if link.provider_source == LinkSource::Admin.as_str() {
                 return Err(format!(
                     "{who}: admin links are never re-linked; unlink and add a link instead"
                 ));
@@ -372,11 +438,11 @@ pub async fn relink(
             let key = crate::auth::sso::ProviderKey::of_link(&link)
                 .ok_or_else(|| format!("{who}: the link names an unknown provider source"))?;
             let invite = SsoInvite {
-                id: crate::sql::Auto::Unset,
+                id: Auto::Unset,
                 provider_slug: None,
                 target: email.as_str().to_owned(),
                 roles: None,
-                expires_at: Some(chrono::Utc::now() + chrono::TimeDelta::days(RELINK_DAYS)),
+                expires_at: Some(Utc::now() + TimeDelta::days(RELINK_DAYS)),
                 max_uses: Some(1),
                 uses: 0,
                 used_at: None,
@@ -384,16 +450,16 @@ pub async fn relink(
                 invited_by,
                 link_user_id: Some(link.user_id),
                 link_key: Some(key.fingerprint()),
-                created_at: crate::sql::Auto::Unset,
+                created_at: Auto::Unset,
             };
             planned.push((pk.clone(), invite));
         }
         for (pk, mut invite) in planned {
-            let query = crate::auth::sso::SsoLink::objects()
+            let query = SsoLink::objects()
                 .filter("id", pk)
                 .compile_delete()
                 .map_err(|e| e.to_string())?;
-            crate::sql::delete_tx(&query, tx)
+            sql::delete_tx(&query, tx)
                 .await
                 .map_err(|e| format!("unlink: {e}"))?;
             invite
@@ -414,8 +480,8 @@ pub async fn relink(
 /// sign-in reads it. A shared provider's row is in the registry, out of
 /// reach here: no.
 #[cfg(feature = "tenancy")]
-async fn links_staff(pool: &Pool, link: &crate::auth::sso::SsoLink) -> bool {
-    if link.provider_source != crate::auth::sso::LinkSource::Tenant.as_str() {
+async fn links_staff(pool: &Pool, link: &SsoLink) -> bool {
+    if link.provider_source != LinkSource::Tenant.as_str() {
         return false;
     }
     crate::auth::sso::provider::read_rules::<crate::auth::sso::SsoProvider>(pool, link.provider_id)

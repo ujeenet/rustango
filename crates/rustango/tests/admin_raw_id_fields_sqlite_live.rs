@@ -10,7 +10,7 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::Model as _;
 use rustango::sql::{ForeignKey, Pool};
-use rustango::Model;
+use rustango::{sql, Auto, Model};
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -18,7 +18,7 @@ use tower::ServiceExt;
 #[allow(dead_code)]
 pub struct RidAuthor {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     name: String,
 }
@@ -31,7 +31,7 @@ pub struct RidAuthor {
 #[allow(dead_code)]
 pub struct RidPost {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
     author_id: ForeignKey<RidAuthor, i64>,
@@ -50,7 +50,7 @@ async fn build_pool() -> Pool {
             "author_id"  INTEGER NOT NULL REFERENCES "rid_author"("id")
         )"#,
     ] {
-        rustango::sql::raw_execute_pool(ddl, Vec::new(), &pool)
+        sql::raw_execute_pool(ddl, Vec::new(), &pool)
             .await
             .expect("create");
     }
@@ -99,7 +99,7 @@ async fn create_form_skips_lookup_for_non_listed_fk() {
     // render the lookup link.
     let pool = build_pool().await;
     // Seed one author so the form has something to point at.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"INSERT INTO "rid_author" ("name") VALUES (?)"#,
         vec![rustango::core::SqlValue::String("Asimov".into())],
         &pool,

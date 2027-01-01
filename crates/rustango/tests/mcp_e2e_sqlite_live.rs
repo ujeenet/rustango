@@ -10,6 +10,8 @@
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "testkit"))]
 #![allow(irrefutable_let_patterns)]
 
+use rustango::api::openapi::Schema;
+use rustango::core::tenant::TenantSlug;
 use std::sync::Arc;
 
 use rustango::core::Column as _;
@@ -40,9 +42,9 @@ struct EchoInput {
 }
 
 impl rustango::api::openapi::OpenApiSchema for EchoInput {
-    fn openapi_schema() -> rustango::api::openapi::Schema {
-        rustango::api::openapi::Schema::object()
-            .property("message", rustango::api::openapi::Schema::string())
+    fn openapi_schema() -> Schema {
+        Schema::object()
+            .property("message", Schema::string())
             .required(["message"])
     }
 }
@@ -93,14 +95,9 @@ async fn full_agent_loop() {
     .expect("resource");
 
     // 3. Grant the skill to the agent.
-    grant_skill(
-        &pool,
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
-        "e2e-bot",
-        "greeter",
-    )
-    .await
-    .expect("grant");
+    grant_skill(&pool, &TenantSlug::new(1, "acme"), "e2e-bot", "greeter")
+        .await
+        .expect("grant");
 
     // 4. Credential → identity (what the `/token` endpoint does).
     let agent_row = authenticate_agent(&pool, "e2e-bot", &issued.token)
@@ -134,7 +131,7 @@ async fn full_agent_loop() {
     let token = issue_agent_token(
         &jwt,
         rustango::auth::AgentId::new(agent_id),
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+        &TenantSlug::new(1, "acme"),
         &skills,
         &tools,
         None,
@@ -143,13 +140,9 @@ async fn full_agent_loop() {
     .expect("issue");
 
     // 6. Verify the token (what the guarded endpoint does each request).
-    let agent = verify_agent_token(
-        &jwt,
-        &token,
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
-    )
-    .await
-    .expect("verify");
+    let agent = verify_agent_token(&jwt, &token, &TenantSlug::new(1, "acme"))
+        .await
+        .expect("verify");
     assert_eq!(agent.tools, vec!["echo"]);
 
     // 7. tools/list shows only the granted tool.

@@ -1,7 +1,7 @@
 //! `save` / `save_on`, partial saves and the `&Pool` save.
 
 use crate::model::fields::ColumnEntry;
-use crate::model::methods::{require_pk_tokens, restore_auto_now_unless, ModelCtx, Parts};
+use crate::model::methods::{require_pk_tokens, restore_unless, ModelCtx, Parts};
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 
@@ -21,7 +21,7 @@ pub(crate) fn save_partial_methods(
     // Pushed in step with `update_assignments`: one column each.
     let assignment_cols = &fields.upsert_update_columns;
     let require_pk = require_pk_tokens(root, pk_ident, fields.pk_is_auto);
-    let write = restore_auto_now_unless(
+    let write = restore_unless(
         &fields.auto_now_idents,
         save_ret,
         save_keep,
@@ -82,7 +82,7 @@ pub(crate) fn save_partial_methods(
             let mut _wanted_cols: ::std::collections::HashSet<&'static str> =
                 ::std::collections::HashSet::with_capacity(fields.len());
             for f in fields {
-                match _schema.field(f) {
+                match _schema.field_by_name_or_column(f) {
                     ::core::option::Option::Some(fs) => {
                         _wanted_cols.insert(fs.column);
                     }
@@ -206,32 +206,24 @@ pub(crate) fn emit_pool_save(cx: &ModelCtx) -> Parts {
                 pk_ident,
                 pk_column_lit,
                 &quote! {
-                    self.__rustango_save_with_diff(
-                        pool,
-                        &_query,
-                        ::core::option::Option::Some(&_wanted_cols),
-                    )
-                    .await
+                    self.__rustango_save_with_diff(pool, &_query).await
                 },
             );
             // Per-tracked-column BEFORE-pair token list. Each entry
-            // is `(col_lit, try_get_returning<value_ty>(row, col_lit) → Json)`.
+            // is `(col_lit, read::<value_ty>(row, col_lit) → Json)`.
             // The Row alias resolves to PgRow / MySqlRow per call site,
             // so the same template generates both the PG and MySQL bodies.
             let mk_before_pairs =
-                |getter: &dyn Fn(&ColumnEntry) -> TokenStream2| -> Vec<TokenStream2> {
+                |read: &dyn Fn(&ColumnEntry) -> TokenStream2| -> Vec<TokenStream2> {
                     tracked
                         .iter()
                         .map(|c| {
-                            let getter = getter(c);
+                            let read = read(c);
                             let column_lit = c.column.as_str();
-                            let value_ty = &c.value_ty;
                             quote! {
                                 (
                                     #column_lit,
-                                    match #getter::<#value_ty>(
-                                        _audit_before_row, #column_lit,
-                                    ) {
+                                    match #read {
                                         ::core::result::Result::Ok(v) => {
                                             #root::__rt::core::__json_value(&v)
                                         }
@@ -242,16 +234,20 @@ pub(crate) fn emit_pool_save(cx: &ModelCtx) -> Parts {
                         })
                         .collect()
                 };
-            let before_pairs_pg = mk_before_pairs(&|_| quote!(#root::__rt::sql::try_get_returning));
+            let row = quote!(_audit_before_row);
+            let before_pairs_pg = mk_before_pairs(&|c| {
+                let (column, ty) = (&c.column, &c.value_ty);
+                quote!(#root::__rt::sql::try_get_returning::<#ty>(#row, #column))
+            });
             let before_pairs_my = mk_before_pairs(&|c| {
+                let (column, ty) = (&c.column, &c.value_ty);
                 if c.uuid_column {
-                    quote!(#root::__rt::sql::try_get_flat_my)
+                    quote!(#root::__rt::sql::try_get_flat_my::<#ty>(#row, #column))
                 } else {
-                    quote!(#root::__rt::sql::try_get_returning_my)
+                    quote!(#root::__rt::sql::try_get_returning_my::<#ty>(#row, #column))
                 }
             });
-            let before_pairs_sqlite =
-                mk_before_pairs(&|_| quote!(#root::__rt::sql::try_get_returning_sqlite));
+            let before_pairs_sqlite = mk_before_pairs(&|c| c.sqlite_read(root, &row));
             let tracked_cols: Vec<&str> = tracked.iter().map(|c| c.column.as_str()).collect();
             let pk_value_for_bind = if fields.pk_is_auto {
                 quote!(self.#pk_ident.require()?)
@@ -268,7 +264,7 @@ pub(crate) fn emit_pool_save(cx: &ModelCtx) -> Parts {
             } else {
                 quote!()
             };
-            let write = restore_auto_now_unless(
+            let write = restore_unless(
                 &fields.auto_now_idents,
                 save_ret,
                 save_keep,
@@ -284,18 +280,18 @@ pub(crate) fn emit_pool_save(cx: &ModelCtx) -> Parts {
                             ),
                         )),
                     );
-                    self.__rustango_save_with_diff(pool, &_query, ::core::option::Option::None)
+                    self.__rustango_save_with_diff(pool, &_query)
                         .await
                         .and_then(#root::__rt::sql::__macro_internals::row_saved)
                 },
             );
-            let write_if_audited = restore_auto_now_unless(
+            let write_if_audited = restore_unless(
                 &fields.auto_now_idents,
                 save_ret,
                 save_keep,
                 &quote! {
                     let _query = self.__rustango_save_if_query(column, #expected_value)?;
-                    self.__rustango_save_with_diff(pool, &_query, ::core::option::Option::None)
+                    self.__rustango_save_with_diff(pool, &_query)
                         .await
                 },
             );
@@ -340,18 +336,15 @@ pub(crate) fn emit_pool_save(cx: &ModelCtx) -> Parts {
                     _rows.map(#root::__rt::sql::__macro_internals::save_if_outcome)
                 }
 
-                /// Run `query` and write its diff entry, limited to `only` columns.
+                /// Run `query` and write its diff entry, for the columns it sets.
                 #[doc(hidden)]
                 async fn __rustango_save_with_diff(
                     &self,
                     pool: &#root::__rt::sql::Pool,
                     query: &#root::__rt::core::UpdateQuery,
-                    only: ::core::option::Option<&::std::collections::HashSet<&'static str>>,
                 ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                     let mut _after_pairs = self.__rustango_audit_pairs();
-                    if let ::core::option::Option::Some(only) = only {
-                        _after_pairs.retain(|(col, _)| only.contains(col));
-                    }
+                    _after_pairs.retain(|(_col, _)| query.set.iter().any(|_a| _a.column == *_col));
                     let _before_query = #root::__rt::audit::before_image_query(
                         <Self as #root::__rt::core::Model>::SCHEMA,
                         #pk_column_lit,
@@ -410,7 +403,7 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<Parts> {
         } else {
             quote!()
         };
-        let write = restore_auto_now_unless(
+        let write = restore_unless(
             &fields.auto_now_idents,
             save_ret,
             save_keep,
@@ -456,17 +449,6 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<Parts> {
             } else {
                 quote!()
             };
-            let readback_assign = if pk_readback {
-                quote! {
-                    self.#pk_ident = #root::__rt::sql::Auto::Set(
-                        #root::__rt::sql::__macro_internals::returned_uuid(
-                            <Self as #root::__rt::core::Model>::SCHEMA, &_row,
-                        )?,
-                    );
-                }
-            } else {
-                quote!()
-            };
             let auto_now_idents = &fields.auto_now_idents;
             // Prefer the first `unique_together`: a server-assigned PK never
             // collides, so a PK-only target would always insert.
@@ -486,8 +468,9 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<Parts> {
             };
             let unit_ret = quote!(::core::result::Result<(), #root::__rt::sql::ExecError>);
             let unit_keep = quote!(_saved.is_ok());
-            let exec_body = restore_auto_now_unless(
-                auto_now_idents,
+            let auto_idents = fields.auto_idents();
+            let exec_body = restore_unless(
+                &auto_idents,
                 &unit_ret,
                 &unit_keep,
                 &quote! {
@@ -500,17 +483,20 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<Parts> {
                     #readback_guard
                     let _row = #root::__rt::sql::__macro_internals::insert_returning_on(_query, _executor)
                     .await?;
-                    #readback_assign
                     #root::__rt::sql::apply_auto_pk(_row, self)
                 },
             );
+            // The audit row needs the PK even when Rust filled it.
+            let key_for_the_audit = upsert_returning
+                .is_empty()
+                .then(|| quote!(.returning(::std::vec![ #pk_column ])));
             let pool_body = if audited_fields.is_some() {
-                restore_auto_now_unless(
-                    auto_now_idents,
+                restore_unless(
+                    &auto_idents,
                     &unit_ret,
                     &unit_keep,
                     &quote! {
-                        let _query = self.__rustango_upsert_query();
+                        let _query = self.__rustango_upsert_query()#key_for_the_audit;
                         #root::__rt::audit::insert_one_with_audit(pool, &_query, self, |_m: &Self, _op| {
                             _m.__rustango_audit_entry(_op)
                         })
@@ -622,7 +608,7 @@ fn emit_save_if(cx: &ModelCtx, pk_ident: &syn::Ident, pk_column_lit: &str) -> To
     let save_ret = &cx.save_ret;
     let save_keep = &cx.save_keep;
     let assignments = &fields.update_assignments;
-    let write_if = restore_auto_now_unless(
+    let write_if = restore_unless(
         &fields.auto_now_idents,
         save_ret,
         save_keep,

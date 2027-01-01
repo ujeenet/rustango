@@ -34,10 +34,13 @@
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
+use std::convert::Infallible;
 
 use crate::tenancy::auth::{Operator, User};
 use crate::tenancy::middleware::{request_org, request_pool, session_keys};
-use crate::tenancy::{operator_console, tenant_console};
+use crate::tenancy::{operator_console, session, tenant_console};
+
+const LOG: &str = "rustango::tenancy::session";
 
 // ------------------------------------------------------------------ SessionUser
 
@@ -54,10 +57,15 @@ use crate::tenancy::{operator_console, tenant_console};
 pub struct SessionUser(pub Option<User>);
 
 impl<S: Send + Sync> FromRequestParts<S> for SessionUser {
-    type Rejection = std::convert::Infallible;
+    type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        Ok(SessionUser(Self::read(parts).await.unwrap_or(None)))
+        let user = Self::read(parts).await.unwrap_or_else(|e| {
+            // Never a rejection, so the log is where an outage shows.
+            tracing::error!(target: LOG, error = %e, "session user not read; the visitor counts as signed out");
+            None
+        });
+        Ok(SessionUser(user))
     }
 }
 
@@ -119,7 +127,7 @@ impl SessionUser {
         // Reject a session minted before the user's last password
         // change or logout, as `tenancy::admin::validate_session` does.
         let user = user.filter(|u| {
-            crate::tenancy::session::session_survives(
+            session::session_survives(
                 keys.session,
                 &payload.pwf,
                 payload.iat,
@@ -143,7 +151,7 @@ impl SessionUser {
 pub struct SessionOperator(pub Option<Operator>);
 
 impl<S: Send + Sync> FromRequestParts<S> for SessionOperator {
-    type Rejection = std::convert::Infallible;
+    type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         let Some(keys) = session_keys(&parts.extensions) else {
@@ -166,11 +174,14 @@ impl<S: Send + Sync> FromRequestParts<S> for SessionOperator {
             .where_(Operator::id.eq(payload.oid))
             .fetch(&keys.registry)
             .await
-            .unwrap_or_default();
+            .unwrap_or_else(|e| {
+                tracing::error!(target: LOG, error = %e, "session operator not read; the visitor counts as signed out");
+                Vec::new()
+            });
 
         let op = ops.into_iter().next().filter(|o| {
             o.active
-                && crate::tenancy::session::session_survives(
+                && session::session_survives(
                     keys.operator,
                     &payload.pwf,
                     payload.iat,

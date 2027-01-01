@@ -1,13 +1,17 @@
 //! One change, from the ask to the record. All of it runs under the migrate
 //! lock: the row says `pending` before the first DDL, and `ready` after the last.
 
+use chrono::Utc;
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
+use std::time::{Duration, Instant};
 
 use rustango::__dynmodels::{
     apply_change, is_lock_wait, server_version, ChangeError, Changer, Found, LiveTable,
     TableChange, ViewChange,
 };
 use rustango::core::{Column as _, FieldType, SqlValue};
+use rustango::orm::shortcuts::PkShortcuts as _;
 use rustango::sql::{atomic, CounterPool as _, DialectKind, FetcherPool as _, Pool};
 use rustango::Auto;
 use serde_json::Value;
@@ -28,7 +32,7 @@ use crate::{
 };
 
 /// How long a change waits for a refresh of its table to end.
-const REFRESH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const REFRESH_WAIT: Duration = Duration::from_secs(5);
 
 /// What the caller wants.
 pub(super) enum Ask {
@@ -452,6 +456,11 @@ impl Changer for Run<'_> {
             .take()
             .unwrap_or_else(|| DynTable::blank(self.table.as_str()));
         if let (Some(label), Some(spec)) = (label, &pending.new) {
+            // Only here: `store` leaves the label of a row alone.
+            if claimed.id.get().is_some() {
+                claimed.label.clone_from(&label);
+                claimed.save_partial(&["label"], self.pool()).await?;
+            }
             claimed.label = label;
             claimed.spec = json(spec);
             kind_of(spec).clone_into(&mut claimed.kind);
@@ -978,7 +987,7 @@ impl Run<'_> {
         old: Option<&DynModelSpec>,
         new: &DynModelSpec,
     ) -> Result<(), DynModelError> {
-        fn used(s: &DynModelSpec) -> Vec<&crate::DynFormula> {
+        fn used(s: &DynModelSpec) -> Vec<&DynFormula> {
             functions::used(|see| s.each(see))
         }
         let before = old.map(used).unwrap_or_default();
@@ -1274,6 +1283,16 @@ impl Run<'_> {
             let there = there.filter(|r| r.table_spec().is_ok_and(keeps));
             by.extend(there.map(|r| format!("the old rows of {}", r.name)));
         }
+        if drops || renames {
+            // A newer version wrote them, so only their text can tell.
+            let unread = rows.iter().filter(|r| r.table_spec().is_err());
+            let named_there = unread.filter(|r| {
+                r.state != DynState::Dropped
+                    && r.name != self.table.as_str()
+                    && names(&r.spec, self.table.as_str())
+            });
+            by.extend(named_there.map(named));
+        }
         for r in pointing_to(rows, self.table) {
             // Its old rows stay when it goes.
             if drops && r.kind != KINDS[3] {
@@ -1367,7 +1386,7 @@ impl Run<'_> {
         let source = |s: &Option<DynModelSpec>| s.as_ref().and_then(|s| s.source.clone());
         // The answer of another query says nothing about this one.
         let forget = source(&p.old).is_some() && source(&p.old) != source(&p.new);
-        let readers = std::mem::take(&mut self.readers);
+        let readers = mem::take(&mut self.readers);
         let name = p.new.as_ref().or(p.old.as_ref()).expect("a spec");
         let name = name.table.to_string();
         let change = DynChange {
@@ -1375,7 +1394,7 @@ impl Run<'_> {
             kind: row.kind.clone(),
             name: name.clone(),
             who,
-            at: chrono::Utc::now(),
+            at: Utc::now(),
             before: p.old.as_ref().map(json),
             after: p.new.as_ref().map(json),
             steps: json(&p.steps),
@@ -1391,7 +1410,7 @@ impl Run<'_> {
             Box::pin(async move {
                 let pool = &on;
                 if let Some(to) = moved {
-                    let from = std::mem::replace(&mut row.name, to);
+                    let from = mem::replace(&mut row.name, to);
                     move_name(&from, &mut row, pool).await?;
                     held.rename(&from, &row.name, pool).await?;
                 }
@@ -1428,7 +1447,7 @@ pub(super) async fn may_change(
     more: u64,
     pool: &Pool,
 ) -> Result<(), DynModelError> {
-    let day_ago = chrono::Utc::now() - chrono::Duration::days(1);
+    let day_ago = Utc::now() - chrono::Duration::days(1);
     let changes = DynChange::objects()
         .where_(DynChange::at.gt(day_ago))
         .count(pool)
@@ -1463,14 +1482,14 @@ fn busy(table: &DynIdent, e: DynModelError) -> DynModelError {
 /// Wait for a refresh of `table` to end, before the change takes the migrate
 /// lock that others need.
 async fn not_refreshing(table: &DynIdent, pool: &Pool) -> Result<(), DynModelError> {
-    let until = std::time::Instant::now() + REFRESH_WAIT;
+    let until = Instant::now() + REFRESH_WAIT;
     loop {
         match lock_now(table.as_str(), pool)
             .await
             .map_err(|e| busy(table, e))
         {
-            Err(DynModelError::Busy { .. }) if std::time::Instant::now() < until => {
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            Err(DynModelError::Busy { .. }) if Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(200)).await;
             }
             done => return done,
         }
@@ -1594,6 +1613,16 @@ pub(super) fn named(row: &DynTable) -> String {
     format!("{what} {}", row.name)
 }
 
+/// `v` has the text `name` somewhere.
+fn names(v: &Value, name: &str) -> bool {
+    match v {
+        Value::String(s) => s == name,
+        Value::Array(all) => all.iter().any(|v| names(v, name)),
+        Value::Object(all) => all.values().any(|v| names(v, name)),
+        _ => false,
+    }
+}
+
 /// The other tables with a relation to `table`, by their stored specs, and that
 /// of its old rows.
 fn pointing_to<'r>(
@@ -1669,10 +1698,26 @@ pub(super) fn json(v: &impl serde::Serialize) -> Value {
     serde_json::to_value(v).expect("specs and steps serialise")
 }
 
-async fn store(row: &mut DynTable, pool: &Pool) -> Result<(), DynModelError> {
+/// What a change writes. Not the label: people may set it meanwhile.
+const OWN: [&str; 9] = [
+    "name",
+    "kind",
+    "format",
+    "state",
+    "version",
+    "spec",
+    "formulas",
+    "pending",
+    "updated_at",
+];
+
+pub(super) async fn store(row: &mut DynTable, pool: &Pool) -> Result<(), DynModelError> {
     let deep = depth(&row.spec).max(row.pending.as_ref().map_or(0, depth));
-    let saved = row.save(pool).await;
-    saved.map(drop).map_err(|e| match deep > MARIADB_JSON {
+    let saved = match row.id.get() {
+        Some(_) => row.save_partial(&OWN, pool).await.map(drop),
+        None => row.insert(pool).await.map(drop),
+    };
+    saved.map_err(|e| match deep > MARIADB_JSON {
         true => DynModelError::InvalidSpec {
             table: row.name.clone(),
             why: "a formula is nested deeper than this database stores: put a part of it in a \
@@ -1687,10 +1732,10 @@ async fn store(row: &mut DynTable, pool: &Pool) -> Result<(), DynModelError> {
 const MARIADB_JSON: usize = 31;
 
 /// How many lists and objects stand inside each other.
-fn depth(v: &serde_json::Value) -> usize {
+fn depth(v: &Value) -> usize {
     match v {
-        serde_json::Value::Array(all) => 1 + all.iter().map(depth).max().unwrap_or(0),
-        serde_json::Value::Object(all) => 1 + all.values().map(depth).max().unwrap_or(0),
+        Value::Array(all) => 1 + all.iter().map(depth).max().unwrap_or(0),
+        Value::Object(all) => 1 + all.values().map(depth).max().unwrap_or(0),
         _ => 0,
     }
 }

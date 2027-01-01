@@ -24,7 +24,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use super::OAuth2Provider;
+use super::{OAuth2Provider, OAuthError};
 
 /// In-memory registry, keyed by `(tenant_id, provider_name)`. `Arc`-wrapped
 /// internally so cheap to clone and pass into axum state.
@@ -113,7 +113,7 @@ pub trait ProviderLoader: Send + Sync + 'static {
         &self,
         tenant: &str,
         provider_name: &str,
-    ) -> impl std::future::Future<Output = Result<Option<OAuth2Provider>, super::OAuthError>> + Send;
+    ) -> impl std::future::Future<Output = Result<Option<OAuth2Provider>, OAuthError>> + Send;
 }
 
 /// Cache wrapper — checks the in-memory registry first, falls back to
@@ -139,7 +139,7 @@ impl<L: ProviderLoader> CachedRegistry<L> {
         &self,
         tenant: &str,
         name: &str,
-    ) -> Result<Option<Arc<OAuth2Provider>>, super::OAuthError> {
+    ) -> Result<Option<Arc<OAuth2Provider>>, OAuthError> {
         if let Some(p) = self.registry.get(tenant, name) {
             return Ok(Some(p));
         }
@@ -230,7 +230,7 @@ mod tests {
             &self,
             tenant: &str,
             name: &str,
-        ) -> Result<Option<OAuth2Provider>, super::super::OAuthError> {
+        ) -> Result<Option<OAuth2Provider>, OAuthError> {
             if tenant == "acme" && name == "google" {
                 // Re-build a fresh provider per call (loader contract)
                 Ok(Some(providers::google(

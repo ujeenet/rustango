@@ -6,14 +6,15 @@
 #![cfg(feature = "mysql")]
 
 use std::sync::OnceLock;
+use tokio::sync::Mutex;
 
 use rustango::orm::fixtures::{load_all, Fixture};
 use rustango::sql::{sqlx, Pool};
 use serde_json::json;
 
-fn serial_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+fn serial_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 async fn mysql_pool_with_table() -> Option<Pool> {

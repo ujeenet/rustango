@@ -1,5 +1,6 @@
 //! `Vector`: pgvector embedding column; see [`Vector`](crate::sql::Vector).
 
+use crate::core::SqlValue;
 use std::ops::{Deref, DerefMut};
 
 /// pgvector embedding column: a transparent newtype over `Vec<f32>`.
@@ -125,9 +126,9 @@ impl<'de> serde::Deserialize<'de> for Vector {
 
 // ---- `Vector` → `SqlValue` (INSERT / UPDATE bind, via SqlValue::Vector) ----
 
-impl From<Vector> for crate::core::SqlValue {
+impl From<Vector> for SqlValue {
     fn from(v: Vector) -> Self {
-        crate::core::SqlValue::Vector(v.0)
+        SqlValue::Vector(v.0)
     }
 }
 
@@ -271,9 +272,9 @@ mod tests {
 
     #[test]
     fn into_sqlvalue_vector() {
-        let sv: crate::core::SqlValue = Vector(vec![1.0, 2.0]).into();
+        let sv: SqlValue = Vector(vec![1.0, 2.0]).into();
         match sv {
-            crate::core::SqlValue::Vector(items) => assert_eq!(items, vec![1.0, 2.0]),
+            SqlValue::Vector(items) => assert_eq!(items, vec![1.0, 2.0]),
             _ => panic!("expected SqlValue::Vector"),
         }
     }

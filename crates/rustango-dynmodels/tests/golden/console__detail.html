@@ -101,7 +101,7 @@ p.card-body { margin: 0; }
       <tbody><tr>
         <td data-label="Columns"><code>state</code><br><small class="faint">Only rows where &lt;b&gt;</small></td>
         <td data-label="Rules">No two the same</td>
-        <td class="col-actions"><form method="post" action="/admin/dyn_table/1/index/ud_t_idx/drop"><button type="submit" class="btn-row-action" aria-label="Drop the index on state">Drop</button></form></td>
+        <td class="col-actions"><form method="post" action="/admin/dyn_table/1/index/ud_t_idx/drop" data-confirm="Drop this index?" data-confirm-label="Drop"><button type="submit" class="btn-row-action" aria-label="Drop the index on state">Drop</button></form></td>
       </tr></tbody>
     </table></div>
   </section>
@@ -115,7 +115,7 @@ p.card-body { margin: 0; }
       <tbody><tr>
         <td data-label="Rule">&lt;b&gt;</td>
         <td data-label="Name"><code>ud_t_ok</code></td>
-        <td class="col-actions"><form method="post" action="/admin/dyn_table/1/rule/ud_t_ok/drop"><button type="submit" class="btn-row-action" aria-label="Drop the rule ud_t_ok">Drop</button></form></td>
+        <td class="col-actions"><form method="post" action="/admin/dyn_table/1/rule/ud_t_ok/drop" data-confirm="Drop this rule? Rows that break it can then be saved." data-confirm-label="Drop"><button type="submit" class="btn-row-action" aria-label="Drop the rule ud_t_ok">Drop</button></form></td>
       </tr></tbody>
     </table></div>
   </section>

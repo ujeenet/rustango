@@ -1,5 +1,5 @@
 {% include "style.html" %}
-{% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
+{% include "error.html" %}
 {% if missing %}<div class="alert alert-warning" role="alert"><p>{{ missing }}</p></div>{% else %}
 <form method="post" action="{{ to }}" enctype="multipart/form-data" class="change-form">
 {{ csrf | safe }}

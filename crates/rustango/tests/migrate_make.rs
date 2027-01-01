@@ -4,12 +4,14 @@
 //! controlled `current` snapshot rather than walking the global
 //! inventory registry, which other tests in this binary populate.
 
+use serde_json::json;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use rustango::migrate::{
-    file, make_migrations_from, MigrateError, Operation, SchemaChange, SchemaSnapshot,
-    TableSnapshot,
+    file, make_migrations_from, MigrateError, Migration, MigrationScope, Operation, SchemaChange,
+    SchemaSnapshot, TableSnapshot,
 };
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -19,12 +21,12 @@ fn fresh_dir(label: &str) -> PathBuf {
     let pid = std::process::id();
     let mut p = std::env::temp_dir();
     p.push(format!("rustango_make_{label}_{pid}_{n}"));
-    let _ = std::fs::remove_dir_all(&p);
+    let _ = fs::remove_dir_all(&p);
     p
 }
 
 fn user_table() -> TableSnapshot {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "name": "snap_user",
         "model": "SnapUser",
         "fields": [
@@ -35,7 +37,7 @@ fn user_table() -> TableSnapshot {
 }
 
 fn post_table() -> TableSnapshot {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "name": "snap_post",
         "model": "SnapPost",
         "fields": [
@@ -71,7 +73,7 @@ fn empty_dir_first_run_writes_0001_initial() {
     assert!(path.exists(), "expected file at {}", path.display());
     let loaded = file::load(&path).unwrap();
     assert_eq!(loaded.name, "0001_initial");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -80,7 +82,7 @@ fn empty_dir_idempotent_when_no_models() {
     let current = snapshot_with(vec![]);
     let result = make_migrations_from(&dir, &current, None).unwrap();
     assert!(result.is_none(), "no models + no prior → no migration");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- second run, no diff → None ----------
@@ -92,7 +94,7 @@ fn second_run_with_no_changes_returns_none() {
     let _first = make_migrations_from(&dir, &current, None).unwrap().unwrap();
     let second = make_migrations_from(&dir, &current, None).unwrap();
     assert!(second.is_none(), "no diff → no second migration");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- auto-naming after the first migration ----------
@@ -107,7 +109,7 @@ fn second_run_with_added_table_picks_create_name() {
     let mig = make_migrations_from(&dir, &next, None).unwrap().unwrap();
     assert_eq!(mig.name, "0002_create_snap_post");
     assert_eq!(mig.prev.as_deref(), Some("0001_initial"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -118,7 +120,7 @@ fn second_run_with_added_column_picks_add_name() {
 
     let mut t = user_table();
     t.fields.push(
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value(json!({
             "name": "bio", "column": "bio", "ty": "string", "nullable": true, "primary_key": false
         }))
         .unwrap(),
@@ -128,7 +130,7 @@ fn second_run_with_added_column_picks_add_name() {
 
     let mig = make_migrations_from(&dir, &next, None).unwrap().unwrap();
     assert_eq!(mig.name, "0002_add_bio_to_snap_user");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -140,7 +142,7 @@ fn dropped_table_picks_drop_name() {
     let next = snapshot_with(vec![user_table()]);
     let mig = make_migrations_from(&dir, &next, None).unwrap().unwrap();
     assert_eq!(mig.name, "0002_drop_snap_post");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -157,7 +159,7 @@ fn mixed_changes_fall_back_to_auto() {
     let mig = make_migrations_from(&dir, &next, None).unwrap().unwrap();
     assert_eq!(mig.name, "0002_auto");
     assert!(mig.forward.len() >= 2);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- name override ----------
@@ -177,7 +179,7 @@ fn name_override_replaces_suffix_keeps_index() {
     assert_eq!(mig.name, "0002_introduce_posts");
     assert!(dir.join("0001_genesis.json").exists());
     assert!(dir.join("0002_introduce_posts.json").exists());
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- index continues past 9 ----------
@@ -208,7 +210,7 @@ fn next_index_is_one_more_than_max_existing() {
         .unwrap()
         .unwrap();
     assert!(m3.name.starts_with("0003_"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- list_dir ----------
@@ -225,16 +227,16 @@ fn list_dir_returns_empty_for_missing_directory() {
 fn list_dir_sorts_lexicographically() {
     let dir = fresh_dir("sort");
     // Drop in three migrations with non-sorted file system order.
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
     for s in ["0010", "0001", "0003"] {
         let snap = snapshot_with(vec![user_table()]);
         let path = dir.join(format!("{s}_x.json"));
-        let mig = rustango::migrate::Migration {
+        let mig = Migration {
             name: format!("{s}_x"),
             created_at: "now".into(),
             prev: None,
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snap,
@@ -246,20 +248,20 @@ fn list_dir_sorts_lexicographically() {
     let migs = file::list_dir(&dir).unwrap();
     let names: Vec<&str> = migs.iter().map(|m| m.name.as_str()).collect();
     assert_eq!(names, vec!["0001_x", "0003_x", "0010_x"]);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn list_dir_ignores_non_json_files() {
     let dir = fresh_dir("non_json");
-    let _ = std::fs::create_dir_all(&dir);
-    std::fs::write(dir.join("README.md"), "not a migration").unwrap();
-    let mig = rustango::migrate::Migration {
+    let _ = fs::create_dir_all(&dir);
+    fs::write(dir.join("README.md"), "not a migration").unwrap();
+    let mig = Migration {
         name: "0001_real".into(),
         created_at: "now".into(),
         prev: None,
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: snapshot_with(vec![]),
@@ -270,7 +272,7 @@ fn list_dir_ignores_non_json_files() {
     let migs = file::list_dir(&dir).unwrap();
     assert_eq!(migs.len(), 1);
     assert_eq!(migs[0].name, "0001_real");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- additional heuristic edge cases ----------
@@ -283,7 +285,7 @@ fn name_override_beats_heuristic_even_for_initial() {
         .unwrap()
         .unwrap();
     assert_eq!(mig.name, "0001_startup");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -299,7 +301,7 @@ fn multiple_create_tables_after_initial_names_after_tables() {
     make_migrations_from(&dir, &initial, None).unwrap().unwrap();
 
     // Add post AND a third table at once.
-    let extra: rustango::migrate::TableSnapshot = serde_json::from_value(serde_json::json!({
+    let extra: TableSnapshot = serde_json::from_value(json!({
         "name": "extra", "model": "Extra",
         "fields": [
             {"name": "id", "column": "id", "ty": "i64", "nullable": false, "primary_key": true}
@@ -314,7 +316,7 @@ fn multiple_create_tables_after_initial_names_after_tables() {
     // alphabetically.
     assert_eq!(mig.name, "0002_create_extra_and_snap_post");
     assert_eq!(mig.forward.len(), 2);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -326,7 +328,7 @@ fn multiple_add_columns_falls_back_to_auto() {
     let mut user = user_table();
     for col in ["bio", "score"] {
         user.fields.push(
-            serde_json::from_value(serde_json::json!({
+            serde_json::from_value(json!({
                 "name": col, "column": col, "ty": "string",
                 "nullable": true, "primary_key": false
             }))
@@ -339,7 +341,7 @@ fn multiple_add_columns_falls_back_to_auto() {
     let mig = make_migrations_from(&dir, &next, None).unwrap().unwrap();
     assert_eq!(mig.name, "0002_auto");
     assert_eq!(mig.forward.len(), 2);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -348,7 +350,7 @@ fn create_plus_drop_table_falls_back_to_auto() {
     let initial = snapshot_with(vec![user_table(), post_table()]);
     make_migrations_from(&dir, &initial, None).unwrap().unwrap();
 
-    let comment: rustango::migrate::TableSnapshot = serde_json::from_value(serde_json::json!({
+    let comment: TableSnapshot = serde_json::from_value(json!({
         "name": "comment", "model": "Comment",
         "fields": [
             {"name": "id", "column": "id", "ty": "i64", "nullable": false, "primary_key": true}
@@ -359,7 +361,7 @@ fn create_plus_drop_table_falls_back_to_auto() {
     let next = snapshot_with(vec![user_table(), comment]);
     let mig = make_migrations_from(&dir, &next, None).unwrap().unwrap();
     assert_eq!(mig.name, "0002_auto");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -372,7 +374,7 @@ fn generated_migration_has_rfc3339_timestamp() {
     let parsed = chrono::DateTime::parse_from_rfc3339(ts)
         .unwrap_or_else(|e| panic!("not RFC 3339: {ts}: {e}"));
     assert_eq!(parsed.offset().local_minus_utc(), 0, "expected UTC in {ts}");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -383,11 +385,11 @@ fn generated_migration_forward_is_only_schema_ops() {
         .unwrap();
     for op in &mig.forward {
         assert!(
-            matches!(op, rustango::migrate::Operation::Schema(_)),
+            matches!(op, Operation::Schema(_)),
             "make_migrations should never emit data ops automatically"
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -404,7 +406,7 @@ fn single_drop_column_picks_drop_from_name() {
 
     let mig = make_migrations_from(&dir, &next, None).unwrap().unwrap();
     assert_eq!(mig.name, "0002_drop_name_from_snap_user");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -423,13 +425,13 @@ fn prev_field_is_predecessor_name() {
         .unwrap()
         .unwrap();
     assert_eq!(m3.prev.as_deref(), Some(m2.name.as_str()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- v0.4: AlterField autogeneration (was v0.3.1 hard error) ----------
 
 fn user_table_with_age_i32() -> TableSnapshot {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "name": "snap_user",
         "model": "SnapUser",
         "fields": [
@@ -441,7 +443,7 @@ fn user_table_with_age_i32() -> TableSnapshot {
 }
 
 fn user_table_with_age_i64() -> TableSnapshot {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "name": "snap_user",
         "model": "SnapUser",
         "fields": [
@@ -478,7 +480,7 @@ fn type_change_emits_alter_column_type_op() {
         other => panic!("expected AlterColumnType, got {other:?}"),
     }
     assert_eq!(mig.name, "0002_alter_age_on_snap_user_i32_to_i64");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -511,7 +513,7 @@ fn nullability_flip_emits_alter_column_nullable_op() {
         other => panic!("expected AlterColumnNullable, got {other:?}"),
     }
     assert_eq!(mig.name, "0002_make_name_on_snap_user_nullable");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -545,7 +547,7 @@ fn max_length_change_emits_alter_column_max_length_op() {
         }
         other => panic!("expected AlterColumnMaxLength, got {other:?}"),
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -571,7 +573,7 @@ fn alter_combined_with_create_table_in_one_migration() {
         .collect();
     // CreateTable comes before AlterColumn* by detect_changes' order.
     assert_eq!(kinds, vec!["CreateTable", "AlterColumnType"]);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -604,7 +606,7 @@ fn primary_key_change_still_hits_the_hard_error() {
         other => panic!("expected Validation, got {other:?}"),
     };
     assert!(msg.contains("primary_key changed"), "{msg}");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -613,7 +615,7 @@ fn snapshot_in_generated_migration_matches_input() {
     let want = snapshot_with(vec![user_table(), post_table()]);
     let mig = make_migrations_from(&dir, &want, None).unwrap().unwrap();
     assert_eq!(mig.snapshot, want);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[cfg(all(feature = "runtime", feature = "testkit"))]
@@ -649,7 +651,7 @@ fn table_comment_is_tracked() {
             to: None,
         })]
     );
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// An unchanged model with a table comment writes no second migration.
@@ -663,7 +665,7 @@ fn unchanged_table_comment_writes_nothing() {
     assert!(make_migrations_from(&dir, &current, None)
         .unwrap()
         .is_none());
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Engine v1 does not move a table between databases: a changed `schema`
@@ -689,5 +691,5 @@ fn a_moved_table_is_refused_with_a_typed_error() {
     }
     assert!(err.to_string().contains("engine v2"), "{err}");
     assert_eq!(file::list_dir(&dir).unwrap().len(), 1);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }

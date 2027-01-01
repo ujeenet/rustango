@@ -145,6 +145,8 @@ fn function_type(kind: ScalarFn, args: &[Expr], column: FindColumn<'_>) -> Optio
             }
         }
         F::Length
+        | F::Position
+        | F::JsonArrayLength
         | F::ExtractYear
         | F::ExtractQuarter
         | F::ExtractMonth

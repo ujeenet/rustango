@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
-use rustango::sql::{AtomicTx, ExecError, FetcherPool as _, Pool};
-use rustango::{tri_dialect_test, Model};
+use rustango::sql::{AtomicTx, DialectKind, ExecError, FetcherPool as _, Pool, SqlError};
+use rustango::{sql, tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "goc_atomic_note")]
@@ -88,7 +88,7 @@ async fn loser_collided(waiting: &Waiting) {
 }
 
 fn sqlite(pool: &Pool) -> bool {
-    pool.dialect().kind() == rustango::sql::DialectKind::Sqlite
+    pool.dialect().kind() == DialectKind::Sqlite
 }
 
 async fn put(tx: &AtomicTx, id: i64) -> Result<(), ExecError> {
@@ -341,8 +341,8 @@ async fn get_or_create_tx_lost_race_returns_the_winner(pool: &Pool) {
         return;
     }
     let other = other_pool(pool).await;
-    let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
-    let (row, created) = rustango::sql::get_or_create_tx(
+    let mut tx = sql::transaction_pool(pool).await.unwrap();
+    let (row, created) = sql::get_or_create_tx(
         Note::objects().filter("id", 5_i64),
         |tx| {
             Box::pin(async move {
@@ -379,8 +379,8 @@ async fn update_or_create_tx_lost_race_updates_the_winner(pool: &Pool) {
         return;
     }
     let other = other_pool(pool).await;
-    let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
-    let (row, created) = rustango::sql::update_or_create_tx(
+    let mut tx = sql::transaction_pool(pool).await.unwrap();
+    let (row, created) = sql::update_or_create_tx(
         Note::objects().filter("id", 5_i64),
         |tx, mut row| {
             Box::pin(async move {
@@ -414,12 +414,12 @@ async fn update_or_create_tx_lost_race_updates_the_winner(pool: &Pool) {
 /// A `get_or_create_tx` inside another's `create_fn` gets its own
 /// savepoint: on MySQL a shared name would be replaced and released early.
 async fn nested_get_or_create_tx_keeps_both_savepoints(pool: &Pool) {
-    let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
-    let (_, created) = rustango::sql::get_or_create_tx(
+    let mut tx = sql::transaction_pool(pool).await.unwrap();
+    let (_, created) = sql::get_or_create_tx(
         Note::objects().filter("id", 5_i64),
         |tx| {
             Box::pin(async move {
-                let (_, inner) = rustango::sql::get_or_create_tx(
+                let (_, inner) = sql::get_or_create_tx(
                     Note::objects().filter("id", 7_i64),
                     |tx| {
                         Box::pin(async move {
@@ -456,24 +456,21 @@ async fn nested_get_or_create_tx_keeps_both_savepoints(pool: &Pool) {
 /// deadlock, a lost connection), its own error comes back, not the
 /// failed rollback's.
 async fn create_error_wins_over_a_failed_rollback(pool: &Pool) {
-    let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
-    let res = rustango::sql::get_or_create_tx(
+    let mut tx = sql::transaction_pool(pool).await.unwrap();
+    let res = sql::get_or_create_tx(
         Note::objects().filter("id", 5_i64),
         |tx| {
             Box::pin(async move {
                 // Stands in for the server rolling the transaction back.
-                rustango::sql::raw_execute_tx("ROLLBACK", vec![], tx).await?;
-                Err::<Note, _>(ExecError::Sql(rustango::sql::SqlError::EmptyInList))
+                sql::raw_execute_tx("ROLLBACK", vec![], tx).await?;
+                Err::<Note, _>(ExecError::Sql(SqlError::EmptyInList))
             })
         },
         &mut tx,
     )
     .await;
     assert!(
-        matches!(
-            res,
-            Err(ExecError::Sql(rustango::sql::SqlError::EmptyInList))
-        ),
+        matches!(res, Err(ExecError::Sql(SqlError::EmptyInList))),
         "got {res:?}"
     );
 }
@@ -481,20 +478,20 @@ async fn create_error_wins_over_a_failed_rollback(pool: &Pool) {
 /// PG repeatable read: no read sees the winner's row, so the unique
 /// violation is returned, as documented.
 async fn pg_repeatable_read_returns_the_unique_violation(pool: &Pool) {
-    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() != DialectKind::Postgres {
         eprintln!("skipped: the repeatable-read rule is PG's");
         return;
     }
     let other = other_pool(pool).await;
-    let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
-    rustango::sql::raw_execute_tx(
+    let mut tx = sql::transaction_pool(pool).await.unwrap();
+    sql::raw_execute_tx(
         "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
         vec![],
         &mut tx,
     )
     .await
     .unwrap();
-    let res = rustango::sql::get_or_create_tx(
+    let res = sql::get_or_create_tx(
         Note::objects().filter("id", 5_i64),
         |tx| {
             Box::pin(async move {

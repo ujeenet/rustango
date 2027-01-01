@@ -27,9 +27,29 @@ pub use models::{SsoInvite, SsoLandingRule, SsoSharedOverride, SsoTenantPolicy};
 pub use signup::{InviteTarget, RoleMap, RoleNames, SignupColumns, SignupPolicy};
 pub use tenant::{SharedOverride, TenantSettings};
 
+#[cfg(feature = "admin")]
+use crate::admin::derived_fields::{AdminDerivedField, DeriveContext, DeriveFuture};
+#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+use crate::auth::login_throttle::ClientIp;
 #[cfg(feature = "tenancy")]
 use crate::core::tenant::TenantSlug;
-use crate::sql::Pool;
+#[cfg(feature = "admin")]
+use crate::core::SqlValue;
+#[cfg(feature = "admin")]
+use crate::env;
+use crate::orm::audit;
+use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
+#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+use crate::orm::signals::auth::AuthRequestMeta;
+use crate::sql::{Pool, UnsavedRow};
+#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+use axum::http::{Extensions, HeaderMap};
+#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+use axum::response::Response;
+#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+use chrono::TimeDelta;
+use serde_json::{json, Value};
+use std::fmt;
 
 use super::link::{self, AccountLookup, EmailLookup, LinkRefusal, ProviderKey};
 
@@ -231,8 +251,8 @@ impl Refusal {
     }
 }
 
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DomainNotAllowed { domain } => write!(f, "domain_not_allowed ({domain})"),
             Self::DomainBlocked { rule } => write!(f, "domain_blocked ({rule})"),
@@ -257,8 +277,8 @@ impl From<Refusal> for Denied {
     }
 }
 
-impl std::fmt::Display for Denied {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Denied {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(r) => write!(f, "refused: {r}"),
             Self::Storage(e) => write!(f, "storage: {e}"),
@@ -285,7 +305,7 @@ pub struct SignInColumns<'a> {
     pub blocked_email_domains: Option<&'a str>,
     pub allowed_idp_tenants: Option<&'a str>,
     pub allowed_hosted_domains: Option<&'a str>,
-    pub required_claims: Option<&'a serde_json::Value>,
+    pub required_claims: Option<&'a Value>,
 }
 
 impl SignInPolicy {
@@ -972,7 +992,7 @@ async fn decide<A: AccountLookup>(req: AdmitRequest<'_>, accounts: &A) -> Result
             };
         }
     };
-    let locked = serde_json::json!({"password_locked": tenant_users, "revoked": revoked});
+    let locked = json!({"password_locked": tenant_users, "revoked": revoked});
     audit_success(&req, "sso_linked", found.user_id, locked).await;
     let synced = if tenant_users {
         after_sign_in(&req, signup, found.user_id, signup.sync_roles_on_login).await?
@@ -1011,17 +1031,17 @@ async fn link_by_email(
     subject: &str,
     user_id: i64,
     tenant_users: bool,
-) -> Result<serde_json::Value, String> {
+) -> Result<Value, String> {
     #[cfg(feature = "tenancy")]
     if tenant_users {
         return signup::link_by_email(pool, key, subject, user_id)
             .await
-            .map(|r| serde_json::json!(r))
+            .map(|r| json!(r))
             .map_err(|e| e.to_string());
     }
     link::create_link(pool, key, subject, user_id)
         .await
-        .map(|()| serde_json::Value::Null)
+        .map(|()| Value::Null)
         .map_err(|e| e.to_string())
 }
 
@@ -1041,7 +1061,7 @@ async fn after_sign_in(
             let sync = signup::sync_roles(req.pool, user_id, req.identity, signup).await?;
             signup::audit_unknown_roles(req.pool, req.provider, user_id, &sync.unknown).await;
             if !sync.added.is_empty() || !sync.removed.is_empty() {
-                let diff = serde_json::json!({"added": sync.added, "removed": sync.removed});
+                let diff = json!({"added": sync.added, "removed": sync.removed});
                 audit_success(req, "sso_roles_synced", user_id, diff).await;
             }
             synced = Synced {
@@ -1109,8 +1129,7 @@ async fn relink(
     }
     let revoked =
         signup::relink(req.pool, req.key, req.identity.subject(), &invite, user_id).await?;
-    let used =
-        serde_json::json!({"invite": invite.id(), "password_locked": true, "revoked": revoked});
+    let used = json!({"invite": invite.id(), "password_locked": true, "revoked": revoked});
     audit_success(req, "sso_relinked", user_id, used).await;
     Ok(Some(Admitted {
         user_id,
@@ -1151,7 +1170,7 @@ async fn sign_up(
         let made = signup::create_user(req, email, signup, invite.as_ref()).await?;
         signup::audit_unknown_roles(req.pool, req.provider, made.user_id, &made.unknown_roles)
             .await;
-        let used = serde_json::json!({
+        let used = json!({
             "invite": invite.as_ref().map(signup::Invite::id),
             "pending": made.pending,
         });
@@ -1185,38 +1204,33 @@ async fn audit_waiting(req: &AdmitRequest<'_>, user_id: i64) {
             return;
         }
     }
-    audit_success(req, "sso_signup_pending", user_id, serde_json::json!({})).await;
+    audit_success(req, "sso_signup_pending", user_id, json!({})).await;
 }
 
 /// Record an SSO account change in the audit log, in the shape of a refusal row.
-async fn audit_success(
-    req: &AdmitRequest<'_>,
-    event: &'static str,
-    user_id: i64,
-    extra: serde_json::Value,
-) {
+async fn audit_success(req: &AdmitRequest<'_>, event: &'static str, user_id: i64, extra: Value) {
     let subject = req.identity.subject();
-    let mut changes = serde_json::json!({
+    let mut changes = json!({
         "event": event,
         "provider": req.provider,
         "subject": subject,
         "email": req.identity.email().map(EmailAddr::as_str),
         "user_id": user_id,
     });
-    if let (Some(out), serde_json::Value::Object(more)) = (changes.as_object_mut(), extra) {
+    if let (Some(out), Value::Object(more)) = (changes.as_object_mut(), extra) {
         out.extend(more);
     }
-    let entry = crate::orm::audit::PendingEntry::new(
+    let entry = PendingEntry::new(
         "rustango_sso_links",
         format!("{}:{subject}", req.provider)
             .chars()
             .take(255)
             .collect(),
-        crate::orm::audit::AuditOp::Action,
-        crate::orm::audit::AuditSource::Custom(format!("sso:{}", req.surface.as_str())),
+        AuditOp::Action,
+        AuditSource::Custom(format!("sso:{}", req.surface.as_str())),
         changes,
     );
-    if let Err(e) = crate::orm::audit::emit_security(req.pool, &entry).await {
+    if let Err(e) = audit::emit_security(req.pool, &entry).await {
         tracing::error!(target: "rustango::sso", error = %e, event, "an SSO account change was NOT written to the audit log");
     }
 }
@@ -1298,11 +1312,8 @@ pub(crate) fn normalise_list(column: &str, raw: &str) -> Result<Option<String>, 
 /// Admin hook: rewrite the submitted policy lists in canonical form and
 /// refuse a value that does not parse, so a saved row always parses.
 #[cfg(feature = "admin")]
-pub(crate) fn admin_normalise<'a>(
-    ctx: crate::admin::derived_fields::DeriveContext<'a>,
-) -> crate::admin::derived_fields::DeriveFuture<'a> {
-    let crate::admin::derived_fields::DeriveContext { values, .. } = ctx;
-    use crate::core::SqlValue;
+pub(crate) fn admin_normalise<'a>(ctx: DeriveContext<'a>) -> DeriveFuture<'a> {
+    let DeriveContext { values, .. } = ctx;
     let out = (|| {
         for (col, v) in values.iter_mut() {
             if LIST_COLUMNS.iter().any(|(c, _)| c == col) {
@@ -1340,8 +1351,8 @@ pub(crate) fn admin_normalise<'a>(
             } else if *col == "role_map" {
                 let parsed = match v {
                     SqlValue::Json(j) => j.clone(),
-                    SqlValue::Null => serde_json::json!({}),
-                    SqlValue::String(s) if s.trim().is_empty() => serde_json::json!({}),
+                    SqlValue::Null => json!({}),
+                    SqlValue::String(s) if s.trim().is_empty() => json!({}),
                     SqlValue::String(s) => {
                         serde_json::from_str(s).map_err(|e| format!("role map: {e}"))?
                     }
@@ -1352,8 +1363,8 @@ pub(crate) fn admin_normalise<'a>(
             } else if *col == "required_claims" {
                 let parsed = match v {
                     SqlValue::Json(j) => j.clone(),
-                    SqlValue::Null => serde_json::json!({}),
-                    SqlValue::String(s) if s.trim().is_empty() => serde_json::json!({}),
+                    SqlValue::Null => json!({}),
+                    SqlValue::String(s) if s.trim().is_empty() => json!({}),
                     SqlValue::String(s) => {
                         serde_json::from_str(s).map_err(|e| format!("required claims: {e}"))?
                     }
@@ -1371,9 +1382,7 @@ pub(crate) fn admin_normalise<'a>(
 /// Role settings sync framework roles, which grant nothing while an app
 /// source replaces them: refused on save.
 #[cfg(feature = "admin")]
-fn refuse_roles_managed_elsewhere(
-    values: &[(&'static str, crate::core::SqlValue)],
-) -> Result<(), String> {
+fn refuse_roles_managed_elsewhere(values: &[(&'static str, SqlValue)]) -> Result<(), String> {
     #[cfg(feature = "tenancy")]
     let replaced = crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser);
     #[cfg(not(feature = "tenancy"))]
@@ -1381,9 +1390,9 @@ fn refuse_roles_managed_elsewhere(
     if !replaced {
         return Ok(());
     }
-    let set = values.iter().find(|(c, v)| {
-        ROLE_COLUMNS.contains(c) && !matches!(v, crate::core::SqlValue::Null) && !empty_map(v)
-    });
+    let set = values
+        .iter()
+        .find(|(c, v)| ROLE_COLUMNS.contains(c) && !matches!(v, SqlValue::Null) && !empty_map(v));
     match set {
         Some((col, _)) => Err(format!(
             "{}: grants come from the app's permission source; leave it empty",
@@ -1399,24 +1408,23 @@ pub(crate) const ROLE_COLUMNS: [&str; 4] =
     ["default_roles", "allowed_roles", "role_claims", "role_map"];
 
 #[cfg(feature = "admin")]
-fn empty_map(v: &crate::core::SqlValue) -> bool {
-    matches!(v, crate::core::SqlValue::Json(j) if j.as_object().is_some_and(serde_json::Map::is_empty))
+fn empty_map(v: &SqlValue) -> bool {
+    matches!(v, SqlValue::Json(j) if j.as_object().is_some_and(serde_json::Map::is_empty))
 }
 
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField::new("rustango_sso_providers", admin_normalise)
+    AdminDerivedField::new("rustango_sso_providers", admin_normalise)
 }
 
 /// The slug, kind and issuer of a provider row, as the operator console
 /// checks them. `dev`: a plain `http://` issuer is allowed.
 #[cfg(feature = "admin")]
 pub(crate) fn check_provider_fields(
-    values: &[(&'static str, crate::core::SqlValue)],
-    before: Option<&serde_json::Value>,
+    values: &[(&'static str, SqlValue)],
+    before: Option<&Value>,
     dev: bool,
 ) -> Result<(), String> {
-    use crate::core::SqlValue;
     let field = |col: &str| match values.iter().find(|(c, _)| *c == col) {
         Some((_, SqlValue::String(s))) => Some(s.trim().to_owned()).filter(|s| !s.is_empty()),
         Some(_) => None,
@@ -1437,18 +1445,16 @@ pub(crate) fn check_provider_fields(
 
 /// Admin hook: [`check_provider_fields`] on a tenant's own provider row.
 #[cfg(feature = "admin")]
-fn admin_check_provider<'a>(
-    ctx: crate::admin::derived_fields::DeriveContext<'a>,
-) -> crate::admin::derived_fields::DeriveFuture<'a> {
-    let crate::admin::derived_fields::DeriveContext { values, before, .. } = ctx;
-    let dev = crate::env::is_dev_tier(&crate::env::tier_from_env());
+fn admin_check_provider<'a>(ctx: DeriveContext<'a>) -> DeriveFuture<'a> {
+    let DeriveContext { values, before, .. } = ctx;
+    let dev = env::is_dev_tier(&env::tier_from_env());
     let out = check_provider_fields(values, before, dev);
     Box::pin(async move { out })
 }
 
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField::new(
+    AdminDerivedField::new(
         "rustango_sso_providers",
         admin_check_provider,
     )
@@ -1456,7 +1462,7 @@ inventory::submit! {
 
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField::new(
+    AdminDerivedField::new(
         "rustango_sso_shared_overrides",
         admin_normalise,
     )
@@ -1475,9 +1481,7 @@ pub(crate) struct RefusalContext<'a> {
     pub key: &'a ProviderKey,
     pub identity: &'a Identity,
     pub tenant: Option<String>,
-    pub extensions: &'a axum::http::Extensions,
-    pub headers: &'a axum::http::HeaderMap,
-    pub path: &'a str,
+    pub request: AuthRequestMeta,
 }
 
 /// Record a refusal: server log, an audit row naming the rule, the
@@ -1496,15 +1500,15 @@ pub(crate) async fn refuse(ctx: &RefusalContext<'_>, refusal: &Refusal) {
         rule = refusal.rule(),
         "sso refused: {refusal}"
     );
-    let entry = crate::orm::audit::PendingEntry::new(
+    let entry = PendingEntry::new(
         "rustango_sso_links",
         format!("{}:{subject}", ctx.provider)
             .chars()
             .take(255)
             .collect(),
-        crate::orm::audit::AuditOp::Action,
-        crate::orm::audit::AuditSource::Custom(format!("sso:{}", ctx.surface.as_str())),
-        serde_json::json!({
+        AuditOp::Action,
+        AuditSource::Custom(format!("sso:{}", ctx.surface.as_str())),
+        json!({
             "event": "sso_refused",
             "rule": refusal.rule(),
             "detail": refusal.to_string(),
@@ -1514,17 +1518,17 @@ pub(crate) async fn refuse(ctx: &RefusalContext<'_>, refusal: &Refusal) {
         }),
     );
     if recent_audit_rows(ctx.pool, entry.entity_table, &entry.entity_pk).await < MAX_REFUSAL_ROWS {
-        if let Err(e) = crate::orm::audit::emit_security(ctx.pool, &entry).await {
+        if let Err(e) = audit::emit_security(ctx.pool, &entry).await {
             tracing::error!(target: "rustango::sso", error = %e, "an SSO refusal was NOT written to the audit log");
         }
     } else {
         tracing::debug!(target: "rustango::sso", subject, "sso refusal not audited again: too many recently");
     }
-    crate::auth::sso::link::signal_refused(
+    link::signal_refused(
         ctx.signal_source,
         &ctx.identity.profile,
         refusal.failure_reason(),
-        crate::orm::signals::auth::meta_from_parts(ctx.extensions, ctx.headers, Some(ctx.path)),
+        ctx.request.clone(),
         ctx.tenant.clone(),
     )
     .await;
@@ -1534,7 +1538,7 @@ pub(crate) async fn refuse(ctx: &RefusalContext<'_>, refusal: &Refusal) {
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
 pub(crate) const MAX_REFUSAL_ROWS: i64 = 5;
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
-const REFUSAL_WINDOW: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
+const REFUSAL_WINDOW: TimeDelta = TimeDelta::minutes(10);
 
 /// Audit rows for `table`/`entity_pk` in the last [`REFUSAL_WINDOW`]; 0 when unreadable.
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
@@ -1564,7 +1568,7 @@ pub(crate) fn throttle_scope(tenant: Option<&str>) -> crate::auth::login_throttl
 pub(crate) fn org_throttle_scope(
     org: &crate::core::tenant::Org,
 ) -> crate::auth::login_throttle::LoginScope {
-    match crate::core::tenant::TenantSlug::of(org) {
+    match TenantSlug::of(org) {
         Some(t) => crate::auth::login_throttle::LoginScope::sso_tenant("tenant", &t),
         None => throttle_scope(Some(&org.slug)),
     }
@@ -1577,10 +1581,10 @@ pub(crate) fn org_throttle_scope(
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
 pub(crate) async fn throttle_check(
     scope: &crate::auth::login_throttle::LoginScope,
-    extensions: &axum::http::Extensions,
-    headers: &axum::http::HeaderMap,
-) -> Result<(), axum::response::Response> {
-    let ip = crate::auth::login_throttle::ClientIp::from_parts(extensions, headers);
+    extensions: &Extensions,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
+    let ip = ClientIp::from_parts(extensions, headers);
     crate::auth::login_throttle::shared()
         .check(scope, &ip, "")
         .await
@@ -1596,15 +1600,15 @@ pub(crate) async fn throttle_check(
 pub(crate) async fn throttle_begin(
     scope: &crate::auth::login_throttle::LoginScope,
     door: &crate::auth::login_throttle::LoginDoor,
-    extensions: &axum::http::Extensions,
-    headers: &axum::http::HeaderMap,
-) -> Result<crate::auth::login_throttle::LoginAttempt, axum::response::Response> {
-    let ip = crate::auth::login_throttle::ClientIp::from_parts(extensions, headers);
+    extensions: &Extensions,
+    headers: &HeaderMap,
+) -> Result<crate::auth::login_throttle::LoginAttempt, Response> {
+    let ip = ClientIp::from_parts(extensions, headers);
     door.begin(scope, &ip, "").await
 }
 
-impl From<crate::sql::UnsavedRow> for Denied {
-    fn from(e: crate::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for Denied {
+    fn from(e: UnsavedRow) -> Self {
         Self::Storage(e.to_string())
     }
 }
@@ -1613,9 +1617,11 @@ impl From<crate::sql::UnsavedRow> for Denied {
 mod tests {
     use super::identity::test_identity;
     use super::*;
+    #[cfg(feature = "admin")]
+    use crate::admin::derived_fields::DeriveContext;
     use crate::auth::oauth2::NormalizedUser;
 
-    fn person(email: &str, verified: bool, raw: serde_json::Value) -> Identity {
+    fn person(email: &str, verified: bool, raw: Value) -> Identity {
         test_identity(
             NormalizedUser {
                 provider: "oidc".into(),
@@ -1646,7 +1652,7 @@ mod tests {
             Some("client.org, *.client.org"),
             Some("contractors.client.org"),
         );
-        let ok = |e: &str| p.check(&person(e, true, serde_json::json!({})));
+        let ok = |e: &str| p.check(&person(e, true, json!({})));
         assert!(ok("ann@client.org").is_ok());
         assert!(ok("ann@eu.client.org").is_ok());
         assert_eq!(
@@ -1666,23 +1672,19 @@ mod tests {
             "domain_not_allowed"
         );
         assert_eq!(
-            p.check(&person("ann@client.org", false, serde_json::json!({}))),
+            p.check(&person("ann@client.org", false, json!({}))),
             Err(Refusal::EmailUnverified)
         );
         // A blocked domain refuses even an unverified email.
         let b = policy(None, Some("gmail.com"));
-        assert!(b
-            .check(&person("eve@gmail.com", false, serde_json::json!({})))
-            .is_err());
+        assert!(b.check(&person("eve@gmail.com", false, json!({}))).is_err());
     }
 
     #[test]
     fn the_default_policy_admits_anyone_with_a_subject() {
         let p = SignInPolicy::default();
-        assert!(p
-            .check(&person("x@y.z", false, serde_json::json!({})))
-            .is_ok());
-        let mut nobody = person("x@y.z", true, serde_json::json!({}));
+        assert!(p.check(&person("x@y.z", false, json!({}))).is_ok());
+        let mut nobody = person("x@y.z", true, json!({}));
         nobody.profile.provider_user_id.clear();
         assert_eq!(
             EffectivePolicy::legacy(true).check(&nobody),
@@ -1700,7 +1702,7 @@ mod tests {
         .unwrap();
         let ms = |tid: Option<&str>, hd: &str| {
             let token = tid.map(|t| {
-                serde_json::json!({"sub": "sub-1", "tid": t})
+                json!({"sub": "sub-1", "tid": t})
                     .as_object()
                     .unwrap()
                     .clone()
@@ -1713,7 +1715,7 @@ mod tests {
                     email_verified: false,
                     name: None,
                     avatar_url: None,
-                    raw: serde_json::json!({"hd": hd, "tid": "t1"}),
+                    raw: json!({"hd": hd, "tid": "t1"}),
                 },
                 token,
                 true,
@@ -1737,7 +1739,7 @@ mod tests {
     #[test]
     fn microsoft_claims_count_only_under_a_tid_pin() {
         let token = |tid: &str| {
-            serde_json::json!({"sub": "sub-1", "tid": tid, "roles": ["Admin"], "groups": ["Admin"]})
+            json!({"sub": "sub-1", "tid": tid, "roles": ["Admin"], "groups": ["Admin"]})
                 .as_object()
                 .unwrap()
                 .clone()
@@ -1751,7 +1753,7 @@ mod tests {
                     email_verified: false,
                     name: None,
                     avatar_url: None,
-                    raw: serde_json::json!({}),
+                    raw: json!({}),
                 },
                 Some(token(tid)),
                 true,
@@ -1761,11 +1763,11 @@ mod tests {
         let layer = |pin: Option<&str>| {
             SignInPolicy::parse(&SignInColumns {
                 allowed_idp_tenants: pin,
-                required_claims: Some(&serde_json::json!({"roles": ["Admin"]})),
+                required_claims: Some(&json!({"roles": ["Admin"]})),
                 ..SignInColumns::default()
             })
         };
-        let map = RoleMap::parse(Some(&serde_json::json!({"Admin": "Editor"})), None).unwrap();
+        let map = RoleMap::parse(Some(&json!({"Admin": "Editor"})), None).unwrap();
         let unpinned = EffectivePolicy::new(layer(None), false);
         assert_eq!(
             unpinned.check(&ms("t1")),
@@ -1790,7 +1792,7 @@ mod tests {
             }));
         assert!(shared.check(&ms("t1")).is_ok());
         // Not Microsoft: claims count as before.
-        let plain = person("a@b.org", true, serde_json::json!({"roles": ["Admin"]}));
+        let plain = person("a@b.org", true, json!({"roles": ["Admin"]}));
         assert!(unpinned.check(&plain).is_ok());
     }
 
@@ -1803,7 +1805,7 @@ mod tests {
         assert!(bad.is_err());
         let p = EffectivePolicy::new(bad, true);
         assert_eq!(
-            p.check(&person("a@client.org", true, serde_json::json!({}))),
+            p.check(&person("a@client.org", true, json!({}))),
             Err(Refusal::PolicyInvalid)
         );
     }
@@ -1837,7 +1839,7 @@ mod tests {
             for verified in [true, false] {
                 for tid in [None, Some("t1"), Some("t2")] {
                     let token = tid.map(|t| {
-                        serde_json::json!({"sub": "sub-1", "tid": t})
+                        json!({"sub": "sub-1", "tid": t})
                             .as_object()
                             .unwrap()
                             .clone()
@@ -1850,7 +1852,7 @@ mod tests {
                             email_verified: verified,
                             name: None,
                             avatar_url: None,
-                            raw: serde_json::json!({}),
+                            raw: json!({}),
                         },
                         token,
                         true,
@@ -1885,7 +1887,7 @@ mod tests {
     #[test]
     fn a_pinned_provider_vouches_for_an_override() {
         let ms = |tid: &str| {
-            let token = serde_json::json!({"sub": "sub-1", "tid": tid});
+            let token = json!({"sub": "sub-1", "tid": tid});
             test_identity(
                 NormalizedUser {
                     provider: "microsoft".into(),
@@ -1894,7 +1896,7 @@ mod tests {
                     email_verified: false,
                     name: None,
                     avatar_url: None,
-                    raw: serde_json::json!({}),
+                    raw: json!({}),
                 },
                 token.as_object().cloned(),
                 true,
@@ -1943,7 +1945,7 @@ mod tests {
         let mut out = Vec::new();
         for email in ["a@client.org", "a@other.org"] {
             for verified in [true, false] {
-                out.push(person(email, verified, serde_json::json!({})));
+                out.push(person(email, verified, json!({})));
             }
         }
         out
@@ -2013,7 +2015,7 @@ mod tests {
         };
         let p = shared_base().shared_override(Ok(Some(tight)));
         assert_eq!(
-            p.check(&person("a@client.org", true, serde_json::json!({})))
+            p.check(&person("a@client.org", true, json!({})))
                 .unwrap_err()
                 .rule(),
             "domain_blocked"
@@ -2057,7 +2059,7 @@ mod tests {
         // An unreadable override refuses.
         let bad = shared_base().shared_override(Err(PolicyError("x".into())));
         assert_eq!(
-            bad.check(&person("a@client.org", true, serde_json::json!({}))),
+            bad.check(&person("a@client.org", true, json!({}))),
             Err(Refusal::PolicyInvalid)
         );
     }
@@ -2078,7 +2080,7 @@ mod tests {
             None,
         ));
         assert_eq!(
-            bad.check(&person("a@b.org", true, serde_json::json!({}))),
+            bad.check(&person("a@b.org", true, json!({}))),
             Err(Refusal::PolicyInvalid)
         );
     }
@@ -2095,14 +2097,12 @@ mod tests {
             ("blocked_email_domains", V::String("  ".into())),
             ("required_claims", V::Null),
         ];
-        admin_normalise(crate::admin::derived_fields::DeriveContext::new(
-            &mut ok, None,
-        ))
-        .await
-        .unwrap();
+        admin_normalise(DeriveContext::new(&mut ok, None))
+            .await
+            .unwrap();
         assert_eq!(ok[0].1, V::String("client.org, *.client.org".into()));
         assert_eq!(ok[1].1, V::Null);
-        assert_eq!(ok[2].1, V::Json(serde_json::json!({})));
+        assert_eq!(ok[2].1, V::Json(json!({})));
         for bad in [
             vec![("allowed_email_domains", V::I64(1))],
             vec![("allowed_idp_tenants", V::Bool(true))],
@@ -2112,11 +2112,9 @@ mod tests {
         ] {
             let mut v = bad.clone();
             assert!(
-                admin_normalise(crate::admin::derived_fields::DeriveContext::new(
-                    &mut v, None
-                ))
-                .await
-                .is_err(),
+                admin_normalise(DeriveContext::new(&mut v, None))
+                    .await
+                    .is_err(),
                 "{bad:?}"
             );
         }
@@ -2152,7 +2150,7 @@ mod tests {
             assert!(!ok(bad.clone(), false), "{bad:?}");
         }
         // An edit that leaves the slug out keeps the stored one.
-        let before = serde_json::json!({"slug": "corp", "kind": "google"});
+        let before = json!({"slug": "corp", "kind": "google"});
         assert!(
             check_provider_fields(&[("label", V::String("x".into()))], Some(&before), false)
                 .is_ok()

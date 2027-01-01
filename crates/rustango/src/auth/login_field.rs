@@ -1,6 +1,7 @@
 //! Which column a tenant user signs in with: `[auth] login_field`.
 
 use serde::Deserialize;
+use std::fmt;
 
 /// The identifier tenant users type on the sign-in form, Basic auth and
 /// `/auth/login`. `Email` needs the `sso` feature.
@@ -58,8 +59,8 @@ impl LoginField {
     }
 }
 
-impl std::fmt::Display for LoginField {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for LoginField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }

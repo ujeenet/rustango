@@ -1,5 +1,6 @@
 //! Who sends: the service, this process, and the place it runs in.
 
+use std::env;
 use std::path::Path;
 
 use opentelemetry::{KeyValue, Value};
@@ -24,7 +25,7 @@ enum Place {
 
 impl Place {
     fn current() -> Self {
-        if std::env::var_os("KUBERNETES_SERVICE_HOST").is_some() {
+        if env::var_os("KUBERNETES_SERVICE_HOST").is_some() {
             return Self::Kubernetes;
         }
         let marked = ["/.dockerenv", "/run/.containerenv"]
@@ -114,7 +115,7 @@ pub(crate) fn resource(own: Vec<KeyValue>) -> (Resource, Option<String>) {
         text(&resource, "k8s.pod.name"),
         text(&resource, "k8s.pod.uid"),
     ];
-    names.push(std::env::var("HOSTNAME").unwrap_or_default());
+    names.push(env::var("HOSTNAME").unwrap_or_default());
     let warning = (place == Place::Kubernetes && looks_shared(&id, &names)).then(|| {
         format!(
             "{INSTANCE} is `{id}`, which does not name this pod: when every pod has the same id, \

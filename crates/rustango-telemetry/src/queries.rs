@@ -7,6 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{Stream, StreamExt as _};
@@ -184,7 +185,7 @@ impl Queries {
             return;
         };
         let main = self.main.get_or_init(Database::main);
-        let on_sqlite = std::thread::current()
+        let on_sqlite = thread::current()
             .name()
             .is_some_and(|n| n.starts_with("sqlx-sqlite-worker"));
         let system = match (on_sqlite, &self.system) {
@@ -301,7 +302,7 @@ impl Database {
 
     fn at(url: &str) -> Self {
         let scheme = url.split(':').next().unwrap_or_default();
-        let (system, usual) = match scheme {
+        let (system, usual) = match scheme.to_ascii_lowercase().as_str() {
             "postgres" | "postgresql" => ("postgresql", 5432),
             "mysql" => ("mysql", 3306),
             "sqlite" => ("sqlite", 0),
@@ -451,7 +452,7 @@ pub(crate) fn mark_failed(batch: &mut [SpanData]) {
         );
     }
     // The last query may have ended this moment, and its error is a step behind.
-    std::thread::sleep(HOLD);
+    thread::sleep(HOLD);
     let mut failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner);
     if failed.is_empty() {
         return;
@@ -553,6 +554,10 @@ mod tests {
             (
                 "postgres://zz:leak@db.internal:6432/shop?sslmode=require",
                 "postgresql server.address=db.internal server.port=6432 db.namespace=shop",
+            ),
+            (
+                "Postgres://zz:leak@db.internal/shop",
+                "postgresql server.address=db.internal db.namespace=shop",
             ),
             (
                 "mysql://zz:leak@10.0.0.7:3306/shop",

@@ -2,22 +2,45 @@
 //! Each scenario gets a scratch registry, so no rows outlive it.
 
 #![cfg(all(feature = "tenancy", feature = "testkit", feature = "sqlite"))]
+#![recursion_limit = "256"]
 
+use rustango::auth::User;
+#[cfg(feature = "casts")]
+use rustango::core::{BulkInsertQuery, Model};
+use rustango::migrate::MigrationScope::{Registry, Tenant};
+use rustango::migrate::{file, DataOp, Migration, MigrationScope, Operation};
+use rustango::orm::audit::AuditLog;
+#[cfg(feature = "casts")]
+use rustango::orm::casts::{Cast, EncryptedString};
+#[cfg(feature = "casts")]
+use rustango::sql::Auto;
+use rustango::tenancy::provision_store::ProvisioningRun;
+use std::any::Any;
+use std::collections::HashSet;
+#[cfg(unix)]
+use std::fs::Permissions;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 #[cfg(feature = "postgres")]
 use std::time::Duration;
+use std::time::Instant;
+use std::{env, fs};
 
 use rustango::core::tenant::{BackendKind, Org, StorageMode};
-use rustango::core::{Column as _, TextEnum as _};
+use rustango::core::{Column as _, SqlValue, TextEnum as _};
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::manage::api::{create_tenant, create_tenant_if_missing, CreateTenantOpts};
 use rustango::tenancy::provision::{provision_tenant, ProvisionOutcome, ProvisionRequest};
-use rustango::tenancy::{TenancyError, TenantPools};
-use rustango::tri_dialect_test;
+use rustango::tenancy::{manage, provision, OrgHost, TenancyError, TenantPools};
+use rustango::{migrate, sql, testkit, tri_dialect_test};
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 #[path = "support/scratch_db.rs"]
 mod scratch_db;
+
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 
 /// Run `$body` with `$p` bound to a typed `TenantPools` over `$pool`.
 macro_rules! typed {
@@ -51,13 +74,13 @@ struct Env {
     tmp: tempfile::TempDir,
     // Dropped last: each removes a scratch database.
     #[allow(dead_code)]
-    guards: Vec<Box<dyn std::any::Any>>,
+    guards: Vec<Box<dyn Any>>,
 }
 
 impl Env {
     async fn new(backend: &Pool) -> Self {
         let env = Self::bare(backend).await;
-        rustango::testkit::migrate_framework(&env.registry)
+        testkit::migrate_framework(&env.registry)
             .await
             .expect("framework tables");
         env
@@ -67,7 +90,7 @@ impl Env {
     async fn bare(backend: &Pool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         #[cfg_attr(not(any(feature = "postgres", feature = "mysql")), allow(unused_mut))]
-        let mut guards: Vec<Box<dyn std::any::Any>> = Vec::new();
+        let mut guards: Vec<Box<dyn Any>> = Vec::new();
         let url = match backend {
             #[cfg(feature = "postgres")]
             Pool::Postgres(_) => scratch(&mut guards, "DATABASE_URL").await,
@@ -98,7 +121,7 @@ impl Env {
 
     fn dir(&self, name: &str) -> PathBuf {
         let dir = self.tmp.path().join(name);
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         dir
     }
 
@@ -116,14 +139,14 @@ impl Env {
     /// An unsaved, active tenant with a ledger of its own: a PG schema, a
     /// MySQL scratch database, a SQLite file.
     async fn own_tenant(&mut self, tag: &str) -> Org {
-        let base = rustango::testkit::org_with(|o| {
+        let base = testkit::org_with(|o| {
             o.slug = format!("mt-{tag}");
             o.display_name = tag.into();
         });
         match self.backend() {
             BackendKind::Postgres => {
                 let mut o = base;
-                o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+                o.storage_mode = StorageMode::Schema;
                 o.schema_name = Some(format!("mt_{tag}"));
                 o
             }
@@ -131,13 +154,13 @@ impl Env {
             BackendKind::MySql => {
                 let url = scratch(&mut self.guards, "MYSQL_TEST_URL").await;
                 let mut o = base;
-                o.backend_kind = rustango::core::tenant::BackendKind::MySql;
+                o.backend_kind = BackendKind::MySql;
                 o.database_url = Some(url);
                 o
             }
             _ => {
                 let mut o = base;
-                o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+                o.backend_kind = BackendKind::Sqlite;
                 o.database_url = Some(format!(
                     "sqlite://{}?mode=rwc",
                     self.tmp.path().join(format!("{tag}.db")).display()
@@ -162,7 +185,7 @@ impl Env {
         slug: &str,
         opts: CreateTenantOpts,
     ) -> Result<Org, TenancyError> {
-        typed!(self.registry, p => create_tenant(&p, &self.url, dir, slug, rustango::testkit::routed_opts(slug, opts)).await)
+        typed!(self.registry, p => create_tenant(&p, &self.url, dir, slug, testkit::routed_opts(slug, opts)).await)
     }
 
     async fn create_if_missing(
@@ -171,7 +194,7 @@ impl Env {
         slug: &str,
         opts: CreateTenantOpts,
     ) -> Result<Org, TenancyError> {
-        typed!(self.registry, p => create_tenant_if_missing(&p, &self.url, dir, slug, rustango::testkit::routed_opts(slug, opts)).await)
+        typed!(self.registry, p => create_tenant_if_missing(&p, &self.url, dir, slug, testkit::routed_opts(slug, opts)).await)
     }
 
     /// Apply `dir` to `org` alone.
@@ -184,9 +207,9 @@ impl Env {
     }
 
     /// `org`'s applied project migrations.
-    async fn applied(&self, org: &Org) -> std::collections::HashSet<String> {
+    async fn applied(&self, org: &Org) -> HashSet<String> {
         let pool = typed!(self.registry, p => p.scoped_pool(org).await.expect("tenant pool"));
-        rustango::migrate::applied_set(&pool).await.expect("ledger")
+        migrate::applied_set(&pool).await.expect("ledger")
     }
 
     /// A database-mode tenant URL on the registry's backend; PG and MySQL
@@ -232,9 +255,7 @@ impl Env {
     }
 
     fn db_request(&self, slug: &str, url: &str) -> ProvisionRequest {
-        rustango::testkit::routed(
-            ProvisionRequest::database(slug, url).with_backend(Some(self.backend())),
-        )
+        testkit::routed(ProvisionRequest::database(slug, url).with_backend(Some(self.backend())))
     }
 
     async fn provision(
@@ -242,7 +263,7 @@ impl Env {
         request: &ProvisionRequest,
     ) -> Result<ProvisionOutcome, TenancyError> {
         let dir = self.dir("migrations");
-        typed!(self.registry, p => provision_tenant(&p, &self.url, &dir, &rustango::testkit::routed(request.clone()), None).await)
+        typed!(self.registry, p => provision_tenant(&p, &self.url, &dir, &testkit::routed(request.clone()), None).await)
     }
 
     async fn run(&self, dir: &Path, args: &[&str]) -> Result<(), TenancyError> {
@@ -250,24 +271,24 @@ impl Env {
     }
 
     async fn run_out(&self, dir: &Path, args: &[&str]) -> Result<String, TenancyError> {
-        let args = rustango::testkit::routed_args(args);
+        let args = testkit::routed_args(args);
         let mut out = Vec::new();
-        typed!(self.registry, p => rustango::tenancy::manage::run_with_writer(&p, &self.url, dir, args, &mut out).await)?;
+        typed!(self.registry, p => manage::run_with_writer(&p, &self.url, dir, args, &mut out).await)?;
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
     /// The verb's result and its output, also on an error.
     async fn run_both(&self, dir: &Path, args: &[&str]) -> (Result<(), TenancyError>, String) {
-        let args = rustango::testkit::routed_args(args);
+        let args = testkit::routed_args(args);
         let mut out = Vec::new();
-        let res = typed!(self.registry, p => rustango::tenancy::manage::run_with_writer(&p, &self.url, dir, args, &mut out).await);
+        let res = typed!(self.registry, p => manage::run_with_writer(&p, &self.url, dir, args, &mut out).await);
         (res, String::from_utf8_lossy(&out).into_owned())
     }
 }
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-async fn scratch(guards: &mut Vec<Box<dyn std::any::Any>>, var: &str) -> String {
-    let db = scratch_db::ScratchDb::create(&std::env::var(var).unwrap(), "rustango_mt").await;
+async fn scratch(guards: &mut Vec<Box<dyn Any>>, var: &str) -> String {
+    let db = scratch_db::ScratchDb::create(&env::var(var).unwrap(), "rustango_mt").await;
     let url = db.url().to_owned();
     guards.push(Box::new(db));
     url
@@ -275,12 +296,12 @@ async fn scratch(guards: &mut Vec<Box<dyn std::any::Any>>, var: &str) -> String 
 
 /// One tenant migration running `sql`.
 fn migration(dir: &Path, name: &str, sql: &str) {
-    scoped_migration(dir, name, sql, rustango::migrate::MigrationScope::Tenant);
+    scoped_migration(dir, name, sql, MigrationScope::Tenant);
 }
 
 /// One migration of `scope` running `sql`.
-fn scoped_migration(dir: &Path, name: &str, sql: &str, scope: rustango::migrate::MigrationScope) {
-    let mig = rustango::migrate::Migration {
+fn scoped_migration(dir: &Path, name: &str, sql: &str, scope: MigrationScope) {
+    let mig = Migration {
         name: name.to_owned(),
         created_at: "2026-10-09T00:00:00Z".into(),
         prev: None,
@@ -289,15 +310,13 @@ fn scoped_migration(dir: &Path, name: &str, sql: &str, scope: rustango::migrate:
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: serde_json::from_value(serde_json::json!({ "tables": [] })).unwrap(),
-        forward: vec![rustango::migrate::Operation::Data(
-            rustango::migrate::DataOp {
-                sql: sql.into(),
-                reverse_sql: Some("SELECT 1".into()),
-                reversible: true,
-            },
-        )],
+        forward: vec![Operation::Data(DataOp {
+            sql: sql.into(),
+            reverse_sql: Some("SELECT 1".into()),
+            reversible: true,
+        })],
     };
-    rustango::migrate::file::write(&dir.join(format!("{name}.json")), &mig).unwrap();
+    file::write(&dir.join(format!("{name}.json")), &mig).unwrap();
 }
 
 /// Fails on every backend and writes nothing.
@@ -328,7 +347,7 @@ async fn create_tenant_if_missing_finishes_a_failed_create(pool: &Pool) {
     migration(&dir, "0001_fail", BROKEN);
     let opts = env.tenant_opts("retry").await;
     assert!(env.create(&dir, "retry", opts).await.is_err());
-    std::fs::remove_file(dir.join("0001_fail.json")).unwrap();
+    fs::remove_file(dir.join("0001_fail.json")).unwrap();
     migration(&dir, "0001_ok", "SELECT 1");
     let org = env
         .create_if_missing(&dir, "retry", CreateTenantOpts::default())
@@ -340,7 +359,7 @@ async fn create_tenant_if_missing_finishes_a_failed_create(pool: &Pool) {
 /// A suspended tenant is not reactivated by `create_tenant_if_missing`.
 async fn create_tenant_if_missing_leaves_a_suspended_tenant(pool: &Pool) {
     let env = Env::new(pool).await;
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "paused".into();
         o.display_name = "paused".into();
         o.backend_kind = env.backend();
@@ -505,7 +524,7 @@ async fn downgrade_all_tenants_plans_to_a_target(pool: &Pool) {
 
 /// Migrate-signal receivers are process-global.
 fn signals_lock() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    static M: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     M.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
@@ -557,10 +576,10 @@ async fn tenant_migrate_sends_migrate_signals(pool: &Pool) {
 async fn forget_pending_refuses_an_unreadable_tenant(pool: &Pool) {
     let env = Env::new(pool).await;
     let missing = env.tmp.path().join("missing.db");
-    let mut org = rustango::testkit::org();
+    let mut org = testkit::org();
     org.slug = "gone".into();
     org.display_name = "gone".into();
-    org.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+    org.backend_kind = BackendKind::Sqlite;
     org.database_url = Some(format!("sqlite://{}?mode=rwc", missing.display()));
     org.save(&env.registry).await.expect("insert org");
     let dir = env.dir("migrations");
@@ -630,7 +649,7 @@ async fn an_existing_schema_is_not_adopted(pool: &Pool) {
     #[cfg(feature = "postgres")]
     {
         for sql in ["CREATE SCHEMA app", "CREATE TABLE app.keep (id INT)"] {
-            rustango::sql::raw_execute_pool(sql, Vec::new(), &env.registry)
+            sql::raw_execute_pool(sql, Vec::new(), &env.registry)
                 .await
                 .unwrap();
         }
@@ -648,13 +667,10 @@ async fn an_existing_schema_is_not_adopted(pool: &Pool) {
             "provision adopted the schema: {r:?}"
         );
         assert!(env.org("adopt2").await.is_none());
-        let kept: Vec<(i64,)> = rustango::sql::raw_query_pool(
-            "SELECT COUNT(*) FROM app.keep",
-            Vec::new(),
-            &env.registry,
-        )
-        .await
-        .expect("the app's table is untouched");
+        let kept: Vec<(i64,)> =
+            sql::raw_query_pool("SELECT COUNT(*) FROM app.keep", Vec::new(), &env.registry)
+                .await
+                .expect("the app's table is untouched");
         assert_eq!(kept[0].0, 0);
     }
 }
@@ -669,7 +685,7 @@ async fn a_schema_named_after_a_role_is_refused(pool: &Pool) {
     #[cfg(feature = "postgres")]
     {
         let dir = env.dir("migrations");
-        let role: Vec<(String,)> = rustango::sql::raw_query_pool(
+        let role: Vec<(String,)> = sql::raw_query_pool(
             "SELECT CAST(current_user AS TEXT)",
             Vec::new(),
             &env.registry,
@@ -702,24 +718,24 @@ async fn check_deploy_names_a_role_named_schema(pool: &Pool) {
     if env.backend() != BackendKind::Postgres {
         return;
     }
-    let role: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let role: Vec<(String,)> = sql::raw_query_pool(
         "SELECT CAST(current_user AS TEXT)",
         Vec::new(),
         &env.registry,
     )
     .await
     .unwrap();
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "rolehome".into();
         o.display_name = "rolehome".into();
-        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.storage_mode = StorageMode::Schema;
         o.schema_name = Some(role[0].0.clone());
     });
     org.save(&env.registry).await.expect("insert org");
     let dir = env.dir("migrations");
     let mut out = Vec::new();
     let args = vec!["check".to_owned(), "--deploy".to_owned()];
-    let _ = typed!(env.registry, p => rustango::tenancy::manage::run_with_writer(&p, &env.url, &dir, args, &mut out).await);
+    let _ = typed!(env.registry, p => manage::run_with_writer(&p, &env.url, &dir, args, &mut out).await);
     let out = String::from_utf8_lossy(&out);
     assert!(
         out.contains("`rolehome`") && out.contains("database role"),
@@ -728,7 +744,7 @@ async fn check_deploy_names_a_role_named_schema(pool: &Pool) {
     // Its pools refuse to open, so migrating it fails.
     let mut out = Vec::new();
     let args = vec!["migrate-tenants".to_owned()];
-    let res = typed!(env.registry, p => rustango::tenancy::manage::run_with_writer(&p, &env.url, &dir, args, &mut out).await);
+    let res = typed!(env.registry, p => manage::run_with_writer(&p, &env.url, &dir, args, &mut out).await);
     let all = format!("{res:?} {}", String::from_utf8_lossy(&out));
     assert!(all.contains("is the name of a database role"), "{all}");
 }
@@ -741,24 +757,19 @@ where
     F: std::future::Future<Output = T> + Send + 'static,
     T: Send + 'static,
 {
-    let mut owner = rustango::testkit::org_with(|o| {
+    let mut owner = testkit::org_with(|o| {
         o.slug = "owner".into();
         o.display_name = "owner".into();
         o.database_url = Some(env.url.clone());
     });
     owner.save(&env.registry).await.expect("owner");
-    let mut tx = rustango::sql::transaction_pool(&env.registry)
-        .await
-        .expect("begin");
-    let mut row = rustango::tenancy::OrgHost::new(*owner.id.get().unwrap(), host.to_owned());
+    let mut tx = sql::transaction_pool(&env.registry).await.expect("begin");
+    let mut row = OrgHost::new(*owner.id.get().unwrap(), host.to_owned());
     row.insert_tx(&mut tx).await.expect("held host");
     let create = tokio::spawn(create);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while !schema_exists(&env.registry, schema).await {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the schema was never created"
-        );
+        assert!(Instant::now() < deadline, "the schema was never created");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     tx.commit().await.expect("commit");
@@ -820,7 +831,6 @@ async fn provision_releases_its_schema_on_a_failed_insert(pool: &Pool) {
 
 /// A create of a taken slug is refused before it opens a run.
 async fn a_duplicate_slug_leaves_no_run(pool: &Pool) {
-    use rustango::tenancy::provision_store::ProvisioningRun;
     let mut env = Env::new(pool).await;
     let dir = env.dir("migrations");
     let opts = env.tenant_opts("dup").await;
@@ -929,7 +939,7 @@ async fn data_verbs_stay_in_their_tenant(pool: &Pool) {
     row["pk"] = 99.into();
     row["fields"]["username"] = "carol".into();
     let fixture = env.tmp.path().join("carol.json");
-    std::fs::write(&fixture, serde_json::to_string(&rows).unwrap()).unwrap();
+    fs::write(&fixture, serde_json::to_string(&rows).unwrap()).unwrap();
     let fixture = fixture.to_str().unwrap();
     let err = env
         .run(&dir, &["loaddata", fixture, "--fail-fast"])
@@ -992,8 +1002,8 @@ async fn schema_mode_data_verbs_skip_public(pool: &Pool) {
         .await
         .expect("dump mt-b");
     let fixture = env.tmp.path().join("bob.json");
-    std::fs::write(&fixture, b.trim()).unwrap();
-    rustango::sql::raw_execute_pool(
+    fs::write(&fixture, b.trim()).unwrap();
+    sql::raw_execute_pool(
         "DROP TABLE mt_a.rustango_users CASCADE",
         Vec::new(),
         &env.registry,
@@ -1012,16 +1022,13 @@ async fn schema_mode_data_verbs_skip_public(pool: &Pool) {
             .expect_err("fell through to public");
         assert!(err.to_string().contains("mt_a"), "{args:?}: {err}");
     }
-    let public: Vec<rustango::auth::User> = rustango::auth::User::objects()
-        .fetch(&env.registry)
-        .await
-        .unwrap();
+    let public: Vec<User> = User::objects().fetch(&env.registry).await.unwrap();
     assert!(public.is_empty(), "loaddata wrote to public");
 }
 
 /// One key for every scenario here, so parallel tests never disagree.
 fn with_secret_key() {
-    std::env::set_var(
+    env::set_var(
         "RUSTANGO_SECRET_KEY",
         "tenancy-manage-tri-key-0123456789abcdef",
     );
@@ -1036,7 +1043,7 @@ async fn provision_resolves_an_env_reference(pool: &Pool) {
         "RUSTANGO_MT_ENVREF_{}",
         env.backend().as_str().to_uppercase()
     );
-    std::env::set_var(&var, &url);
+    env::set_var(&var, &url);
     let reference = format!("env://{var}");
     env.provision(&env.db_request("envref", &reference))
         .await
@@ -1076,7 +1083,7 @@ async fn a_url_of_another_backend_is_refused(pool: &Pool) {
     assert!(env.org("foreign").await.is_none());
 
     let url = env.tenant_db_url("edited").await;
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "edited".into();
         o.display_name = "edited".into();
         o.backend_kind = env.backend();
@@ -1146,14 +1153,14 @@ async fn a_password_url_is_stored_sealed(pool: &Pool) {
 /// A reference resolving to a bare secret is never echoed: not by
 /// provision, the run store, or the CLI.
 async fn a_resolved_secret_is_never_echoed(pool: &Pool) {
-    use rustango::tenancy::provision_store::{ProvisioningEvent, ProvisioningRun};
+    use rustango::tenancy::provision_store::ProvisioningEvent;
     let env = Env::new(pool).await;
     let var = format!("RUSTANGO_MT_LEAK_{}", env.backend().as_str().to_uppercase());
-    std::env::set_var(&var, "hunter2-leak");
+    env::set_var(&var, "hunter2-leak");
     let reference = format!("env://{var}");
     let dir = env.dir("migrations");
     let request = env.db_request("leak", &reference);
-    let r = typed!(env.registry, p => rustango::tenancy::provision::provision_tenant_recorded(
+    let r = typed!(env.registry, p => provision::provision_tenant_recorded(
         &p, &env.url, &dir, &request, None, None, None).await.map(drop));
     let err = r.expect_err("not a URL").to_string();
     assert!(!err.contains("hunter2"), "{err}");
@@ -1168,7 +1175,7 @@ async fn a_resolved_secret_is_never_echoed(pool: &Pool) {
     let stored = format!("{runs:?}{events:?}");
     assert!(!runs.is_empty() && !stored.contains("hunter2"), "{stored}");
 
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "leak-edit".into();
         o.display_name = "leak-edit".into();
         o.backend_kind = env.backend();
@@ -1235,14 +1242,14 @@ async fn the_registry_under_an_alias_is_refused(pool: &Pool) {
     );
     let request = env.db_request("alias", &alias).with_run_migrations(false);
     let dir = env.dir("migrations");
-    let err = typed!(env.registry, p => rustango::tenancy::provision::provision_tenant_recorded(
+    let err = typed!(env.registry, p => provision::provision_tenant_recorded(
         &p, &env.url, &dir, &request, None, None, None,
     )
     .await)
     .expect_err("the registry under an alias is refused");
     assert!(err.to_string().contains("registry's own database"), "{err}");
     // An edit to the alias is refused too.
-    let mut other = rustango::testkit::org_with(|o| {
+    let mut other = testkit::org_with(|o| {
         o.slug = "aliased".into();
         o.display_name = "aliased".into();
         o.backend_kind = env.backend();
@@ -1261,7 +1268,7 @@ async fn reseal_seals_a_plain_password_url(pool: &Pool) {
     with_secret_key();
     let mut env = Env::new(pool).await;
     let url = env.tenant_db_url("plain").await;
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "plain".into();
         o.display_name = "plain".into();
         o.backend_kind = env.backend();
@@ -1307,8 +1314,8 @@ async fn reseal_seals_a_plain_password_url(pool: &Pool) {
 #[rustango(table = "rmt_patient", managed = false)]
 pub struct Patient {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
-    pub ssn: rustango::orm::casts::Cast<rustango::orm::casts::EncryptedString>,
+    pub id: Auto<i64>,
+    pub ssn: Cast<EncryptedString>,
 }
 
 /// A registry model with a sealed cast.
@@ -1318,19 +1325,17 @@ pub struct Patient {
 pub struct Vault {
     #[rustango(primary_key, max_length = 16)]
     pub name: String,
-    pub token: Option<rustango::orm::casts::Cast<rustango::orm::casts::EncryptedString>>,
+    pub token: Option<Cast<EncryptedString>>,
 }
 
 /// After a key rotation, app models' sealed casts are re-sealed under the
 /// new key, on the registry and in each tenant; a re-run changes nothing.
 #[cfg(feature = "casts")]
 async fn reseal_covers_sealed_casts(pool: &Pool) {
-    use rustango::orm::casts::Cast;
-    use rustango::sql::Auto;
     use rustango::testkit::matrix::fresh_table;
     const OLD: &str = "reseal-cast-old-key-0123456789abcdef";
     const NEW: &str = "reseal-cast-new-key-0123456789abcdef";
-    std::env::set_var("RUSTANGO_SECRET_KEY", OLD);
+    env::set_var("RUSTANGO_SECRET_KEY", OLD);
     let mut env = Env::new(pool).await;
     let dir = env.dir("migrations");
     let opts = env.tenant_opts("cast").await;
@@ -1349,28 +1354,24 @@ async fn reseal_covers_sealed_casts(pool: &Pool) {
     // More rows than one page, then one sealed under a key nobody has.
     let sealed = |key: &str, text: &str| {
         use rustango::orm::casts::CastValue as _;
-        std::env::set_var("RUSTANGO_SECRET_KEY", key);
-        let v = rustango::orm::casts::EncryptedString::to_db(&text.to_owned());
-        std::env::set_var("RUSTANGO_SECRET_KEY", OLD);
-        rustango::core::SqlValue::String(v)
+        env::set_var("RUSTANGO_SECRET_KEY", key);
+        let v = EncryptedString::to_db(&text.to_owned());
+        env::set_var("RUSTANGO_SECRET_KEY", OLD);
+        SqlValue::String(v)
     };
     let rows = (0..600)
         .map(|i| vec![sealed(OLD, &format!("p{i}"))])
         .collect();
-    let bulk = rustango::core::BulkInsertQuery::new(
-        <Patient as rustango::core::Model>::SCHEMA,
-        vec!["ssn"],
-        rows,
-    );
-    rustango::sql::bulk_insert_pool(&bulk, &tenant)
+    let bulk = BulkInsertQuery::new(<Patient as Model>::SCHEMA, vec!["ssn"], rows);
+    sql::bulk_insert_pool(&bulk, &tenant)
         .await
         .expect("bulk insert patients");
-    let lost = rustango::core::BulkInsertQuery::new(
-        <Patient as rustango::core::Model>::SCHEMA,
+    let lost = BulkInsertQuery::new(
+        <Patient as Model>::SCHEMA,
         vec!["ssn"],
         vec![vec![sealed("a-key-nobody-has-0123456789abcdef", "lost")]],
     );
-    rustango::sql::bulk_insert_pool(&lost, &tenant)
+    sql::bulk_insert_pool(&lost, &tenant)
         .await
         .expect("insert a lost row");
     let vault = Vault {
@@ -1379,8 +1380,8 @@ async fn reseal_covers_sealed_casts(pool: &Pool) {
     };
     vault.insert(&env.registry).await.expect("insert vault");
 
-    std::env::set_var("RUSTANGO_SECRET_KEY_PREVIOUS", OLD);
-    std::env::set_var("RUSTANGO_SECRET_KEY", NEW);
+    env::set_var("RUSTANGO_SECRET_KEY_PREVIOUS", OLD);
+    env::set_var("RUSTANGO_SECRET_KEY", NEW);
     let patient_line = format!("cast mt-cast/rmt_patient.ssn {id}");
     let vault_line = "cast registry/rmt_vault.token main";
     let dry = env
@@ -1417,7 +1418,7 @@ async fn reseal_covers_sealed_casts(pool: &Pool) {
     assert!(out.contains("0 failed, 1 left alone"), "{out}");
 
     // The old key can go: both rows open under the new one alone.
-    std::env::remove_var("RUSTANGO_SECRET_KEY_PREVIOUS");
+    env::remove_var("RUSTANGO_SECRET_KEY_PREVIOUS");
     let patients: Vec<Patient> = Patient::objects()
         .filter("id", id)
         .fetch(&tenant)
@@ -1450,10 +1451,10 @@ async fn reseal_leaves_a_schema_mode_url_alone(pool: &Pool) {
     with_secret_key();
     let env = Env::new(pool).await;
     let url = "postgres://u:pw@127.0.0.1:1/x";
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "schemaurl".into();
         o.display_name = "schemaurl".into();
-        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.storage_mode = StorageMode::Schema;
         o.schema_name = Some("mt_schemaurl".into());
         o.backend_kind = env.backend();
         o.database_url = Some(url.into());
@@ -1462,7 +1463,7 @@ async fn reseal_leaves_a_schema_mode_url_alone(pool: &Pool) {
     // The tenant passes open its pool, which refuses a schema that was never migrated.
     #[cfg(feature = "postgres")]
     if let Pool::Postgres(pg) = &env.registry {
-        rustango::testkit::migrate_schema_tenant(&TenantPools::new(pg.clone()), &org, &env.url)
+        testkit::migrate_schema_tenant(&TenantPools::new(pg.clone()), &org, &env.url)
             .await
             .expect("migrate tenant");
     }
@@ -1492,10 +1493,10 @@ async fn reseal_creates_no_missing_tenant_file(pool: &Pool) {
         return;
     }
     let path = env.tmp.path().join("gone.db");
-    let mut org = rustango::testkit::org();
+    let mut org = testkit::org();
     org.slug = "gone".into();
     org.display_name = "gone".into();
-    org.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+    org.backend_kind = BackendKind::Sqlite;
     org.database_url = Some(format!("sqlite://{}?mode=rwc", path.display()));
     org.save(&env.registry).await.expect("insert org");
     let dir = env.dir("migrations");
@@ -1516,7 +1517,7 @@ async fn reseal_leaves_a_sealed_url_without_a_password(pool: &Pool) {
         _ => unreachable!("unhandled variant"),
     };
     let sealed = rustango::tenancy::seal(&plain).expect("seal");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "nopw".into();
         o.display_name = "nopw".into();
         o.backend_kind = env.backend();
@@ -1551,7 +1552,8 @@ async fn check_out_with(env: &Env, dir: &Path, extra: &[&str]) -> String {
     let mut out = Vec::new();
     let mut args = vec!["check".to_owned()];
     args.extend(extra.iter().map(|a| (*a).to_owned()));
-    let _ = typed!(env.registry, p => rustango::tenancy::manage::run_with_writer(&p, &env.url, dir, args, &mut out).await);
+    let _ =
+        typed!(env.registry, p => manage::run_with_writer(&p, &env.url, dir, args, &mut out).await);
     String::from_utf8_lossy(&out).into_owned()
 }
 
@@ -1609,7 +1611,7 @@ async fn check_bounds_an_unreachable_tenant(pool: &Pool) {
         BackendKind::Sqlite => return,
         _ => unreachable!("unhandled variant"),
     };
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "blackhole".into();
         o.display_name = "blackhole".into();
         o.backend_kind = env.backend();
@@ -1618,7 +1620,7 @@ async fn check_bounds_an_unreachable_tenant(pool: &Pool) {
     org.save(&env.registry).await.expect("insert org");
     let dir = env.dir("proj/migrations");
     migration(&dir, "0001_tenant", "SELECT 1");
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let out = check_out(&env, &dir).await;
     assert!(
         started.elapsed() < std::time::Duration::from_secs(20),
@@ -1650,7 +1652,6 @@ async fn check_names_tenants_behind_on_system_steps(pool: &Pool) {
 /// `migrate` and its two halves apply the `<app>/migrations/` folders too,
 /// so `check` has nothing left to report.
 async fn migrate_applies_app_folders(pool: &Pool) {
-    use rustango::migrate::MigrationScope::Registry;
     let mut env = Env::new(pool).await;
     let dir = env.dir("proj/migrations");
     let app = env.dir("proj/blog/migrations");
@@ -1664,7 +1665,7 @@ async fn migrate_applies_app_folders(pool: &Pool) {
     let applied = env.applied(&org).await;
     assert!(applied.contains("0001_tenant"), "{out}");
     assert!(applied.contains("0002_blog"), "{out}");
-    let registry = rustango::migrate::applied_set(&env.registry)
+    let registry = migrate::applied_set(&env.registry)
         .await
         .expect("registry ledger");
     assert!(registry.contains("0003_blog_registry"), "{out}");
@@ -1682,7 +1683,7 @@ async fn migrate_applies_app_folders(pool: &Pool) {
         .await
         .expect("migrate-tenants");
     assert!(env.applied(&org).await.contains("0004_blog"));
-    let registry = rustango::migrate::applied_set(&env.registry)
+    let registry = migrate::applied_set(&env.registry)
         .await
         .expect("registry ledger");
     assert!(registry.contains("0005_blog_registry"));
@@ -1692,7 +1693,7 @@ async fn migrate_applies_app_folders(pool: &Pool) {
     assert!(root.join("system/migrations").is_dir());
     assert!(!root.join("blog/system").exists());
     // A second run changes nothing.
-    let system_files = std::fs::read_dir(root.join("system/migrations"))
+    let system_files = fs::read_dir(root.join("system/migrations"))
         .unwrap()
         .count();
     let out = env
@@ -1707,7 +1708,7 @@ async fn migrate_applies_app_folders(pool: &Pool) {
         out.contains(&format!("· {}: up to date", org.slug)),
         "{out}"
     );
-    let again = std::fs::read_dir(root.join("system/migrations"))
+    let again = fs::read_dir(root.join("system/migrations"))
         .unwrap()
         .count();
     assert_eq!(system_files, again, "{out}");
@@ -1726,14 +1727,14 @@ async fn migrate_leaves_a_read_only_app_folder_alone(pool: &Pool) {
     migration(&app, "0002_blog", "SELECT 1");
     let mut org = env.own_tenant("mro").await;
     org.save(&env.registry).await.expect("insert org");
-    let read_only = std::fs::Permissions::from_mode(0o555);
+    let read_only = Permissions::from_mode(0o555);
     for d in [&app, &blog] {
-        std::fs::set_permissions(d, read_only.clone()).unwrap();
+        fs::set_permissions(d, read_only.clone()).unwrap();
     }
     // As root 0555 blocks nothing, and the test would prove nothing.
-    if std::fs::write(blog.join("probe"), b"").is_ok() {
+    if fs::write(blog.join("probe"), b"").is_ok() {
         for d in [&blog, &app] {
-            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(d, Permissions::from_mode(0o755)).unwrap();
         }
         eprintln!(
             "SKIPPED migrate_leaves_a_read_only_app_folder_alone: 0555 does not stop this user writing"
@@ -1742,7 +1743,7 @@ async fn migrate_leaves_a_read_only_app_folder_alone(pool: &Pool) {
     }
     let res = env.run_out(&dir, &["migrate"]).await;
     for d in [&blog, &app] {
-        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(d, Permissions::from_mode(0o755)).unwrap();
     }
     let out = res.expect("migrate");
     assert!(env.applied(&org).await.contains("0002_blog"), "{out}");
@@ -1754,7 +1755,6 @@ async fn migrate_leaves_a_read_only_app_folder_alone(_: &Pool) {}
 /// `migrate --dry-run` previews the app folders' registry files, and
 /// `migrate <target>` finds a target in one.
 async fn dry_run_and_target_see_app_folders(pool: &Pool) {
-    use rustango::migrate::MigrationScope::Registry;
     let env = Env::new(pool).await;
     let dir = env.dir("proj/migrations");
     let app = env.dir("proj/blog/migrations");
@@ -1771,7 +1771,7 @@ async fn dry_run_and_target_see_app_folders(pool: &Pool) {
         .run_out(&dir, &["migrate", "0002_blog_registry"])
         .await
         .expect("target");
-    let registry = rustango::migrate::applied_set(&env.registry)
+    let registry = migrate::applied_set(&env.registry)
         .await
         .expect("registry ledger");
     assert!(registry.contains("0002_blog_registry"), "{out}");
@@ -1779,15 +1779,15 @@ async fn dry_run_and_target_see_app_folders(pool: &Pool) {
 }
 
 /// The names `ledger` records on `pool`.
-async fn ledger(pool: &Pool, ledger: &str) -> std::collections::HashSet<String> {
-    rustango::migrate::applied_set_with_ledger(pool, ledger)
+async fn ledger(pool: &Pool, ledger: &str) -> HashSet<String> {
+    migrate::applied_set_with_ledger(pool, ledger)
         .await
         .expect("ledger")
 }
 
 /// The names of `scope` steps in the project's system chain.
-fn system_steps(root: &Path, scope: rustango::migrate::MigrationScope) -> Vec<String> {
-    rustango::migrate::file::list_dir(&root.join("system/migrations"))
+fn system_steps(root: &Path, scope: MigrationScope) -> Vec<String> {
+    file::list_dir(&root.join("system/migrations"))
         .expect("system chain")
         .into_iter()
         .filter(|m| m.scope == scope)
@@ -1801,7 +1801,6 @@ const SYSTEM_LEDGER: &str = "__rustango_system_migrations__";
 /// system chain, from its root: no tenant-scope step lands in the
 /// registry, and no app folder gets a chain of its own.
 async fn migrate_target_runs_the_projects_registry_chain(pool: &Pool) {
-    use rustango::migrate::MigrationScope::{Registry, Tenant};
     let env = Env::new(pool).await;
     let dir = env.dir("proj/migrations");
     let app = env.dir("proj/blog/migrations");
@@ -1809,7 +1808,7 @@ async fn migrate_target_runs_the_projects_registry_chain(pool: &Pool) {
     migration(&dir, "0002_tenant", "SELECT 1");
     scoped_migration(&app, "0003_blog_registry", "SELECT 1", Registry);
     // No system ledger yet on a fresh registry.
-    let before = rustango::migrate::applied_set_with_ledger(&env.registry, SYSTEM_LEDGER)
+    let before = migrate::applied_set_with_ledger(&env.registry, SYSTEM_LEDGER)
         .await
         .unwrap_or_default();
 
@@ -1818,7 +1817,7 @@ async fn migrate_target_runs_the_projects_registry_chain(pool: &Pool) {
             .run_out(&dir, &["migrate", target])
             .await
             .expect("target");
-        let applied = rustango::migrate::applied_set(&env.registry)
+        let applied = migrate::applied_set(&env.registry)
             .await
             .expect("registry ledger");
         assert!(applied.contains(target), "{out}");
@@ -1844,13 +1843,13 @@ async fn migrate_target_runs_the_projects_registry_chain(pool: &Pool) {
 /// file does not run.
 async fn migrate_target_before_a_legacy_framework_table(pool: &Pool) {
     use rustango::core::Model as _;
-    use rustango::migrate::MigrationScope::Registry;
-    use rustango::migrate::{Operation, SchemaChange, SchemaSnapshot};
+    use rustango::migrate::SchemaChange;
+    use rustango::migrate::SchemaSnapshot;
     use rustango::sql::CounterPool as _;
     let env = Env::bare(pool).await;
     let dir = env.dir("proj/migrations");
     scoped_migration(&dir, "0001_registry", "SELECT 1", Registry);
-    let legacy = rustango::migrate::Migration {
+    let legacy = Migration {
         name: "0002_legacy_orgs".into(),
         created_at: "2026-10-09T00:00:00Z".into(),
         prev: Some("0001_registry".into()),
@@ -1863,13 +1862,13 @@ async fn migrate_target_before_a_legacy_framework_table(pool: &Pool) {
             Org::SCHEMA.table.into(),
         ))],
     };
-    rustango::migrate::file::write(&dir.join("0002_legacy_orgs.json"), &legacy).unwrap();
+    file::write(&dir.join("0002_legacy_orgs.json"), &legacy).unwrap();
 
     let out = env
         .run_out(&dir, &["migrate", "0001_registry"])
         .await
         .expect("migrate to 0001");
-    let applied = rustango::migrate::applied_set(&env.registry)
+    let applied = migrate::applied_set(&env.registry)
         .await
         .expect("registry ledger");
     assert!(applied.contains("0001_registry"), "{out}");
@@ -1879,7 +1878,7 @@ async fn migrate_target_before_a_legacy_framework_table(pool: &Pool) {
         .await
         .expect("the system chain made the table");
     assert_eq!(orgs, 0);
-    let hosts = rustango::tenancy::OrgHost::objects()
+    let hosts = OrgHost::objects()
         .count(&env.registry)
         .await
         .expect("and the steps that reference it ran");
@@ -1888,7 +1887,6 @@ async fn migrate_target_before_a_legacy_framework_table(pool: &Pool) {
 
 /// A target name two folders share is refused before anything runs.
 async fn a_target_in_two_folders_is_refused(pool: &Pool) {
-    use rustango::migrate::MigrationScope::Registry;
     let env = Env::new(pool).await;
     let dir = env.dir("proj/migrations");
     let app = env.dir("proj/blog/migrations");
@@ -1899,7 +1897,7 @@ async fn a_target_in_two_folders_is_refused(pool: &Pool) {
         .await
         .expect_err("ambiguous target");
     assert!(err.to_string().contains("is in both"), "{err}");
-    let applied = rustango::migrate::applied_set(&env.registry)
+    let applied = migrate::applied_set(&env.registry)
         .await
         .unwrap_or_default();
     assert!(!applied.contains("0001_dup"), "{applied:?}");
@@ -1908,7 +1906,6 @@ async fn a_target_in_two_folders_is_refused(pool: &Pool) {
 /// `downgrade` rolls back app-folder files, newest first, on the registry
 /// and in a tenant, by count and to a target.
 async fn downgrade_covers_app_folders(pool: &Pool) {
-    use rustango::migrate::MigrationScope::Registry;
     let mut env = Env::new(pool).await;
     let dir = env.dir("proj/migrations");
     let app = env.dir("proj/blog/migrations");
@@ -1926,7 +1923,7 @@ async fn downgrade_covers_app_folders(pool: &Pool) {
         out.contains("registry: rolled back 0002_blog_registry"),
         "{out}"
     );
-    let registry = rustango::migrate::applied_set(&env.registry)
+    let registry = migrate::applied_set(&env.registry)
         .await
         .expect("registry ledger");
     assert!(!registry.contains("0002_blog_registry"), "{out}");
@@ -1951,7 +1948,6 @@ async fn downgrade_covers_app_folders(pool: &Pool) {
 /// `downgrade` follows the ledger's apply order, not folder and name order;
 /// a target rolls back its own folder and leaves other folders' later files.
 async fn downgrade_follows_apply_order(pool: &Pool) {
-    use rustango::migrate::MigrationScope::Registry;
     let mut env = Env::new(pool).await;
     let dir = env.dir("proj/migrations");
     let app = env.dir("proj/blog/migrations");
@@ -1971,7 +1967,7 @@ async fn downgrade_follows_apply_order(pool: &Pool) {
 
     let out = env.run_out(&dir, &["downgrade"]).await.expect("downgrade");
     assert!(out.contains("registry: rolled back 0005_registry"), "{out}");
-    let registry = rustango::migrate::applied_set(&env.registry)
+    let registry = migrate::applied_set(&env.registry)
         .await
         .expect("registry ledger");
     assert!(registry.contains("0002_blog_registry"), "{out}");
@@ -2010,7 +2006,6 @@ async fn downgrade_follows_apply_order(pool: &Pool) {
 /// One run applies the system chain once per database, however many app
 /// folders the project has.
 async fn the_system_chain_runs_once_per_database(pool: &Pool) {
-    use rustango::migrate::MigrationScope::Tenant;
     let mut env = Env::new(pool).await;
     let dir = env.dir("proj/migrations");
     migration(&dir, "0001_tenant", "SELECT 1");
@@ -2064,7 +2059,6 @@ async fn a_failing_app_folder_is_named(pool: &Pool) {
 
 /// `check` lists the registry's pending framework steps from the system ledger.
 async fn check_names_pending_registry_system_steps(pool: &Pool) {
-    use rustango::migrate::MigrationScope::Registry;
     let env = Env::new(pool).await;
     let dir = env.dir("proj/migrations");
     scoped_migration(&dir, "0001_registry", "SELECT 1", Registry);
@@ -2088,8 +2082,8 @@ async fn check_names_pending_registry_system_steps(pool: &Pool) {
 
 /// A framework step after the last one of `scope`, keeping its snapshot so
 /// `migrate` plans nothing more.
-fn late_system_step(system: &Path, name: &str, scope: rustango::migrate::MigrationScope) {
-    let mut step = rustango::migrate::file::list_dir(system)
+fn late_system_step(system: &Path, name: &str, scope: MigrationScope) {
+    let mut step = file::list_dir(system)
         .expect("system chain")
         .into_iter()
         .filter(|m| m.scope == scope)
@@ -2098,14 +2092,12 @@ fn late_system_step(system: &Path, name: &str, scope: rustango::migrate::Migrati
     step.prev = Some(step.name.clone());
     step.name = name.to_owned();
     step.replaces.clear();
-    step.forward = vec![rustango::migrate::Operation::Data(
-        rustango::migrate::DataOp {
-            sql: "SELECT 1".into(),
-            reverse_sql: Some("SELECT 1".into()),
-            reversible: true,
-        },
-    )];
-    rustango::migrate::file::write(&system.join(format!("{name}.json")), &step).unwrap();
+    step.forward = vec![Operation::Data(DataOp {
+        sql: "SELECT 1".into(),
+        reverse_sql: Some("SELECT 1".into()),
+        reversible: true,
+    })];
+    file::write(&system.join(format!("{name}.json")), &step).unwrap();
 }
 
 /// `check` keeps no tenant pool open once that tenant's ledger is read.
@@ -2119,7 +2111,7 @@ async fn check_keeps_no_tenant_pool_open(pool: &Pool) {
     let held = typed!(env.registry, p => {
         let mut out = Vec::new();
         let args = vec!["check".to_owned()];
-        let _ = rustango::tenancy::manage::run_with_writer(&p, &env.url, &dir, args, &mut out).await;
+        let _ = manage::run_with_writer(&p, &env.url, &dir, args, &mut out).await;
         p.cached_scoped_pool_count().await + p.cached_database_pool_count().await
     });
     assert_eq!(held, 0, "{:?}", env.backend());
@@ -2127,7 +2119,7 @@ async fn check_keeps_no_tenant_pool_open(pool: &Pool) {
 
 /// Serialises the tests that set `RUSTANGO_TENANT_PORT_ROUTING`.
 fn port_routing_lock() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    static M: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     M.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
@@ -2142,13 +2134,13 @@ async fn create_port_only(pool: &Pool, tag: &str, on: bool) -> (Env, Result<Org,
         .with_no_migrate(true);
     let _g = port_routing_lock().lock().await;
     if on {
-        std::env::set_var("RUSTANGO_TENANT_PORT_ROUTING", "1");
+        env::set_var("RUSTANGO_TENANT_PORT_ROUTING", "1");
     } else {
-        std::env::remove_var("RUSTANGO_TENANT_PORT_ROUTING");
+        env::remove_var("RUSTANGO_TENANT_PORT_ROUTING");
     }
     // Not `env.create`: its routing default would add a host.
     let res = typed!(env.registry, p => create_tenant(&p, &env.url, &dir, tag, opts).await);
-    std::env::remove_var("RUSTANGO_TENANT_PORT_ROUTING");
+    env::remove_var("RUSTANGO_TENANT_PORT_ROUTING");
     (env, res)
 }
 
@@ -2176,7 +2168,7 @@ async fn a_port_only_tenant_is_accepted_with_port_routing(pool: &Pool) {
 /// `check --deploy` names an existing tenant that only a port routes.
 async fn check_deploy_names_a_port_only_tenant(pool: &Pool) {
     let env = Env::new(pool).await;
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "portrow".into();
         o.display_name = "portrow".into();
         o.host_pattern = None;
@@ -2187,7 +2179,7 @@ async fn check_deploy_names_a_port_only_tenant(pool: &Pool) {
     org.save(&env.registry).await.expect("insert org");
     let dir = env.dir("migrations");
     let _g = port_routing_lock().lock().await;
-    std::env::remove_var("RUSTANGO_TENANT_PORT_ROUTING");
+    env::remove_var("RUSTANGO_TENANT_PORT_ROUTING");
     let (_, out) = env.run_both(&dir, &["check", "--deploy"]).await;
     assert!(
         out.contains("tenants no resolver reaches") && out.contains("portrow"),
@@ -2225,10 +2217,10 @@ async fn ignored_tenancy_flags_are_refused(pool: &Pool) {
     assert!(err.to_string().contains("--schema-name"), "{err}");
     assert!(env.org("ign").await.is_none());
 
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "schemy".into();
         o.display_name = "schemy".into();
-        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.storage_mode = StorageMode::Schema;
         o.schema_name = Some("mt_schemy".into());
         o.backend_kind = env.backend();
     });
@@ -2275,18 +2267,282 @@ async fn org_path_prefix_is_indexed(pool: &Pool) {
         _ => unreachable!("unhandled variant"),
     };
     let binds = ["rustango_orgs", "rustango_orgs_path_prefix_idx"]
-        .map(|v| rustango::core::SqlValue::String(v.to_owned()))
+        .map(|v| SqlValue::String(v.to_owned()))
         .to_vec();
-    let n: Vec<(i64,)> = rustango::sql::raw_query_pool(sql, binds, &env.registry)
+    let n: Vec<(i64,)> = sql::raw_query_pool(sql, binds, &env.registry)
         .await
         .expect("catalog");
     assert_eq!(n[0].0, 1, "{:?}", env.backend());
+}
+
+/// The `action`s the shell did on `table`, oldest first.
+async fn cli_actions(pool: &Pool, table: &str) -> Vec<String> {
+    let mut rows = AuditLog::objects()
+        .filter("entity_table", table)
+        .fetch(pool)
+        .await
+        .expect("audit rows");
+    rows.sort_by_key(|r| r.id.get().copied());
+    rows.iter()
+        .filter(|r| r.source == "cli")
+        .filter_map(|r| r.changes["action"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The verbs on operators and on tenant users leave an audit row where the
+/// account is; the current password is no new one.
+async fn account_verbs_are_audited(pool: &Pool) {
+    let mut env = Env::new(pool).await;
+    let mut org = env.own_tenant("au").await;
+    org.save(&env.registry).await.expect("insert org");
+    let dir = env.dir("migrations");
+    let (one, two, three) = (
+        secrets::password("Verb-pw-0001"),
+        secrets::password("Verb-pw-0002"),
+        secrets::password("Verb-pw-0003"),
+    );
+    env.migrate(&org, &dir).await;
+    let tenant = typed!(env.registry, p => p.scoped_pool(&org).await.expect("tenant pool"));
+    let slug = org.slug.clone();
+    for args in [
+        &["create-operator", "ada", "--password", &one][..],
+        &["create-operator", "grace", "--password", &one],
+        &["set-operator-active", "grace", "--off"],
+        &["set-operator-active", "grace", "--on"],
+        &["reset-operator-password", "ada", "--password", &two],
+        &[
+            "change-operator-password",
+            "ada",
+            "--current",
+            &two,
+            "--password",
+            &three,
+        ],
+        &["create-user", &slug, "bob", "--password", &one],
+        &["reset-password", &slug, "bob", "--password", &two],
+        &[
+            "change-password",
+            &slug,
+            "bob",
+            "--current",
+            &two,
+            "--password",
+            &three,
+        ],
+    ] {
+        env.run(&dir, args)
+            .await
+            .unwrap_or_else(|e| panic!("{}: {e}", args[0]));
+    }
+    for args in [
+        &["change-operator-password", "ada"][..],
+        &["change-password", &slug, "bob"],
+    ] {
+        let same = [args, &["--current", &three, "--password", &three]].concat();
+        let err = env.run(&dir, &same).await.expect_err("the same password");
+        assert!(err.to_string().contains("differ"), "{err}");
+    }
+    assert_eq!(
+        cli_actions(&env.registry, "rustango_operators").await,
+        [
+            "operator_create",
+            "operator_create",
+            "operator_deactivate",
+            "operator_activate",
+            "operator_reset_password",
+            "change_password",
+        ]
+    );
+    assert_eq!(
+        cli_actions(&tenant, "rustango_users").await,
+        ["password_reset", "password_change"]
+    );
+}
+
+/// The tenant, hostname and saved-server verbs leave the rows the console
+/// leaves, from `cli`, and never a password or a URL.
+async fn registry_verbs_are_audited(pool: &Pool) {
+    let mut env = Env::new(pool).await;
+    let dir = env.dir("migrations");
+    let url = env.tenant_db_url("aud").await;
+    let taken = env.tenant_db_url("aud2").await;
+    let servers = env.dir("servers").display().to_string();
+    let mode = ["--mode", "database", "--database-url", &url];
+    let create = [&["create-tenant", "aud"][..], &mode].concat();
+    for args in [
+        &create[..],
+        &["edit-tenant", "aud", "--display-name", "Audited"],
+        &["edit-tenant", "aud", "--database-url", &taken],
+        &["add-host", "aud", "aud.example.test"],
+        &["set-host-enabled", "aud", "aud.example.test", "--off"],
+        &["set-host-enabled", "aud", "aud.example.test", "--on"],
+        &["remove-host", "aud", "aud.example.test"],
+        &["drop-tenant", "aud", "--confirm", "aud"],
+    ] {
+        env.run(&dir, args)
+            .await
+            .unwrap_or_else(|e| panic!("{}: {e}", args[0]));
+    }
+    env.run(&dir, &create).await.expect_err("the slug is taken");
+    let purge = ["purge-tenant", "aud", "--confirm", "aud"];
+    let purge = [&purge[..], &["--purge-database"]].concat();
+    env.run(&dir, &purge).await.expect("purge-tenant");
+    assert_eq!(
+        cli_actions(&env.registry, "rustango_orgs").await,
+        [
+            "create",
+            "org.edit",
+            "org.edit",
+            "host_add",
+            "host_disable",
+            "host_enable",
+            "host_remove",
+            "tenant_deactivate",
+            "create_failed",
+            "tenant_purge",
+        ]
+    );
+    if env.backend() == BackendKind::Sqlite {
+        for args in [
+            &["add-db-server", "files", "--sqlite-dir", &servers][..],
+            &["test-db-server", "files"],
+            &["edit-db-server", "files", "--off"],
+            &["remove-db-server", "files"],
+        ] {
+            env.run(&dir, args)
+                .await
+                .unwrap_or_else(|e| panic!("{}: {e}", args[0]));
+        }
+        assert_eq!(
+            cli_actions(&env.registry, "rustango_db_servers").await,
+            [
+                "db_server_add",
+                "db_server_test",
+                "db_server_edit",
+                "db_server_delete",
+            ]
+        );
+    }
+    let rows = AuditLog::objects().fetch(&env.registry).await.unwrap();
+    for row in rows.iter().filter(|r| r.source == "cli") {
+        let said = row.changes.to_string();
+        assert!(!said.contains("://"), "a URL is in the log: {said}");
+        assert!(!said.contains(&servers), "a value is in the log: {said}");
+    }
+    let of_create = rows.iter().find(|r| r.changes["action"] == "create");
+    let of_create = of_create.expect("the create's row");
+    assert_eq!(of_create.entity_pk, "aud");
+    assert_eq!(of_create.changes["tenant_slug"], "aud");
+    assert!(of_create.changes["run_id"].is_i64(), "{of_create:?}");
+}
+
+/// A padded name is the same account, and two servers that boot together
+/// both get it.
+async fn seeding_an_account_twice_gives_the_same_one(pool: &Pool) {
+    use rustango::tenancy::manage::api::{create_operator_if_missing, create_user_if_missing};
+    let mut env = Env::new(pool).await;
+    let mut org = env.own_tenant("seed").await;
+    org.save(&env.registry).await.expect("insert org");
+    let dir = env.dir("migrations");
+    env.migrate(&org, &dir).await;
+    let (slug, pw) = (org.slug.clone(), secrets::password("Seed-pw-0001"));
+    typed!(env.registry, p => {
+        let (a, b) = tokio::join!(
+            create_operator_if_missing(&p, " root ", &pw),
+            create_operator_if_missing(&p, " root ", &pw),
+        );
+        let (a, b) = (a.expect("first operator"), b.expect("second operator"));
+        let again = create_operator_if_missing(&p, " root ", &pw).await.expect("again");
+        assert_eq!(a.username, "root");
+        assert!(a.id.get() == b.id.get() && a.id.get() == again.id.get());
+
+        let (a, b) = tokio::join!(
+            create_user_if_missing(&p, &slug, " ann ", &pw, true),
+            create_user_if_missing(&p, &slug, " ann ", &pw, true),
+        );
+        let (a, b) = (a.expect("first user"), b.expect("second user"));
+        let again = create_user_if_missing(&p, &slug, "ann", &pw, true).await.expect("again");
+        assert_eq!(a.username, "ann");
+        assert!(a.id.get() == b.id.get() && a.id.get() == again.id.get());
+    });
+}
+
+/// `list-roles` is in name order, whatever the order of the rows.
+async fn list_roles_is_in_name_order(pool: &Pool) {
+    let mut env = Env::new(pool).await;
+    let mut org = env.own_tenant("lr").await;
+    org.save(&env.registry).await.expect("insert org");
+    let dir = env.dir("migrations");
+    env.migrate(&org, &dir).await;
+    for role in ["zeta", "alpha", "mid"] {
+        env.run(&dir, &["create-role", &org.slug, role])
+            .await
+            .expect("create-role");
+    }
+    let out = env
+        .run_out(&dir, &["list-roles", &org.slug])
+        .await
+        .expect("list-roles");
+    let at = |role| out.find(role).unwrap_or_else(|| panic!("{role}: {out}"));
+    assert!(at("alpha") < at("mid") && at("mid") < at("zeta"), "{out}");
+}
+
+/// `ensure-tenant-roles` goes on past a tenant it cannot reach and names
+/// each; a tenant with no database is skipped, by `--check` too.
+async fn ensure_tenant_roles_goes_on_past_a_broken_tenant(pool: &Pool) {
+    let env = Env::new(pool).await;
+    let dir = env.dir("migrations");
+    let database_org = |slug: &str, url: Option<&str>| {
+        testkit::org_with(|o| {
+            o.slug = slug.into();
+            o.backend_kind = env.backend();
+            o.storage_mode = StorageMode::Database;
+            o.database_url = url.map(str::to_owned);
+        })
+    };
+    let mut empty = database_org("no-database", None);
+    empty.save(&env.registry).await.expect("insert org");
+    let out = env
+        .run_out(&dir, &["ensure-tenant-roles", "--check"])
+        .await
+        .expect("nothing to check");
+    assert!(
+        out.contains("no-database: no database URL, skipped"),
+        "{out}"
+    );
+
+    let gone = "env://RUSTANGO_TEST_NO_SUCH_TENANT_URL";
+    for slug in ["broken-a", "broken-b"] {
+        let mut org = database_org(slug, Some(gone));
+        org.save(&env.registry).await.expect("insert org");
+    }
+    // A plain run reads every tenant's URL first and stops at a broken one: it
+    // cannot tell which logins to keep off that database.
+    for action in ["--rotate", "--discard-old"] {
+        let args = ["ensure-tenant-roles", action];
+        let (res, out) = env.run_both(&dir, &args).await;
+        let e = res.expect_err("two broken tenants").to_string();
+        assert!(
+            e.contains("failed for: broken-a, broken-b"),
+            "{args:?}: {e}"
+        );
+        for slug in ["broken-a", "broken-b"] {
+            assert!(
+                out.contains(&format!("{slug}: failed: ")),
+                "{args:?}: {out}"
+            );
+        }
+        assert!(out.contains("3 database tenant(s)"), "{args:?}: {out}");
+    }
 }
 
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
     scenarios: [
+        seeding_an_account_twice_gives_the_same_one,
+        list_roles_is_in_name_order,
+        ensure_tenant_roles_goes_on_past_a_broken_tenant,
         a_port_only_tenant_is_refused,
         a_port_only_tenant_is_accepted_with_port_routing,
         check_deploy_names_a_port_only_tenant,
@@ -2338,6 +2594,8 @@ tri_dialect_test! {
         check_names_pending_registry_system_steps,
         ignored_tenancy_flags_are_refused,
         prune_refuses_an_unknown_tenant,
+        account_verbs_are_audited,
+        registry_verbs_are_audited,
         org_path_prefix_is_indexed,
     ],
 }

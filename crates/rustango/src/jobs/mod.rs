@@ -111,13 +111,24 @@ pub type DatabaseJobQueue = pg::PgJobQueue;
 #[cfg(feature = "jobs-postgres")]
 pub use pg::JobState;
 
+use crate::core::task_context::TaskContext;
+use crate::{panic_guard, sql};
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::future::Future;
+use std::num::NonZeroU32;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::{atomic, Arc, MutexGuard, PoisonError};
 use std::time::Duration;
+use std::{fmt, mem, panic};
+use tokio::time::Instant;
 
 use serde::{de::DeserializeOwned, Serialize};
+use sha2::{Digest as _, Sha256};
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::task::JoinSet;
 
@@ -291,7 +302,7 @@ impl JobId {
     /// A database row's id: the row id and its enqueue time in µs, so a
     /// recreated table, whose ids restart at 1, does not repeat one.
     #[cfg(feature = "jobs-postgres")]
-    pub(crate) fn of_row(id: i64, created_at: Option<chrono::DateTime<chrono::Utc>>) -> Self {
+    pub(crate) fn of_row(id: i64, created_at: Option<DateTime<Utc>>) -> Self {
         match created_at {
             Some(at) => Self(format!("{id}-{}", at.timestamp_micros()).into()),
             None => Self(id.to_string().into()),
@@ -301,14 +312,12 @@ impl JobId {
     /// The row id and enqueue time [`Self::of_row`] packed; `None` for
     /// an id another queue gave out.
     #[cfg(feature = "jobs-postgres")]
-    pub(crate) fn row_key(&self) -> Option<(i64, Option<chrono::DateTime<chrono::Utc>>)> {
+    pub(crate) fn row_key(&self) -> Option<(i64, Option<DateTime<Utc>>)> {
         match self.0.split_once('-') {
             None => Some((self.0.parse().ok()?, None)),
             Some((id, micros)) => Some((
                 id.parse().ok()?,
-                Some(chrono::DateTime::from_timestamp_micros(
-                    micros.parse().ok()?,
-                )?),
+                Some(DateTime::from_timestamp_micros(micros.parse().ok()?)?),
             )),
         }
     }
@@ -316,7 +325,7 @@ impl JobId {
     /// The row key of an id [`Self::of_row`] wrote exactly; `None` for any
     /// other text, so a page answers one 404 for every bad id.
     #[cfg(all(feature = "admin", feature = "jobs-postgres"))]
-    pub(crate) fn parse(text: &str) -> Option<(i64, Option<chrono::DateTime<chrono::Utc>>)> {
+    pub(crate) fn parse(text: &str) -> Option<(i64, Option<DateTime<Utc>>)> {
         let (id, at) = Self::from(text.to_owned()).row_key()?;
         (id > 0 && Self::of_row(id, at).as_str() == text).then_some((id, at))
     }
@@ -420,8 +429,8 @@ impl QueueName {
     }
 }
 
-impl std::fmt::Display for QueueName {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for QueueName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
@@ -431,7 +440,7 @@ impl std::fmt::Display for QueueName {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct JobLimit {
     key: Arc<str>,
-    max: std::num::NonZeroU32,
+    max: NonZeroU32,
 }
 
 impl JobLimit {
@@ -441,7 +450,7 @@ impl JobLimit {
     /// # Errors
     /// [`JobError::Invalid`] for a key [`UniqueKey::new`] refuses, or a `max`
     /// over [`Self::MAX`].
-    pub fn new(key: impl Into<String>, max: std::num::NonZeroU32) -> Result<Self, JobError> {
+    pub fn new(key: impl Into<String>, max: NonZeroU32) -> Result<Self, JobError> {
         let key = UniqueKey::new(key).map_err(|e| JobError::Invalid {
             what: "limit key",
             reason: e.to_string().replace("unique key", "limit key"),
@@ -461,7 +470,7 @@ impl JobLimit {
     }
 
     #[must_use]
-    pub fn max(&self) -> std::num::NonZeroU32 {
+    pub fn max(&self) -> NonZeroU32 {
         self.max
     }
 }
@@ -471,7 +480,7 @@ impl JobLimit {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct Dispatch {
-    run_at: Option<chrono::DateTime<chrono::Utc>>,
+    run_at: Option<DateTime<Utc>>,
     unique: Option<UniqueKey>,
     limit: Option<JobLimit>,
 }
@@ -485,7 +494,7 @@ impl Dispatch {
 
     /// Run no earlier than `when`; a past time runs now.
     #[must_use]
-    pub fn at(when: chrono::DateTime<chrono::Utc>) -> Self {
+    pub fn at(when: DateTime<Utc>) -> Self {
         Self {
             run_at: Some(when),
             ..Self::default()
@@ -496,7 +505,7 @@ impl Dispatch {
     #[must_use]
     pub fn after(delay: Duration) -> Self {
         let delay = chrono::Duration::from_std(cap_backoff(delay)).unwrap_or_default();
-        Self::at(chrono::Utc::now() + delay)
+        Self::at(Utc::now() + delay)
     }
 
     /// Skip the dispatch while a job of this type with `key` is queued
@@ -508,7 +517,7 @@ impl Dispatch {
     }
 
     #[must_use]
-    pub fn run_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+    pub fn run_at(&self) -> Option<DateTime<Utc>> {
         self.run_at
     }
 
@@ -565,8 +574,8 @@ impl Enqueued {
     }
 }
 
-impl std::fmt::Display for JobId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for JobId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
@@ -733,8 +742,8 @@ impl JobCtx {
     }
 }
 
-impl std::fmt::Debug for JobCtx {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for JobCtx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JobCtx")
             .field("id", &self.id)
             .field("attempt", &self.attempt)
@@ -847,7 +856,7 @@ pub trait JobSink: Send + Sync {
     fn dispatch_at<T: Job>(
         &self,
         payload: &T,
-        when: chrono::DateTime<chrono::Utc>,
+        when: DateTime<Utc>,
     ) -> impl Future<Output = Result<JobId, JobError>> + Send {
         async move {
             self.enqueue(payload, Dispatch::at(when))
@@ -963,11 +972,11 @@ impl<K> Running<K> {
     /// Signal stop, wait up to `grace` for every task, then abort the
     /// rest. Returns the keys of the aborted tasks.
     pub(crate) async fn stop(self, grace: Duration) -> Vec<K> {
-        self.stop_by(tokio::time::Instant::now() + grace).await
+        self.stop_by(Instant::now() + grace).await
     }
 
     /// [`Self::stop`] with one `deadline` shared by many runs.
-    pub(crate) async fn stop_by(mut self, deadline: tokio::time::Instant) -> Vec<K> {
+    pub(crate) async fn stop_by(mut self, deadline: Instant) -> Vec<K> {
         let _ = self.stop.send(true);
         loop {
             match tokio::time::timeout_at(deadline, self.tasks.join_next_with_id()).await {
@@ -1002,7 +1011,7 @@ struct JobEnvelope {
     name: &'static str,
     /// Set at dispatch; a retry or a re-queue keeps it.
     id: JobId,
-    payload: serde_json::Value,
+    payload: Value,
     attempt: u32,
     max_attempts: u32,
     /// The caller's ambient context, captured at `dispatch`.
@@ -1011,9 +1020,9 @@ struct JobEnvelope {
     /// workers are spawned once at `start()` — by then the caller is
     /// long gone and there is nothing to inherit. The context has to
     /// travel with the job.
-    context: crate::core::task_context::TaskContext,
+    context: TaskContext,
     /// A parked retry's due time; it survives a shutdown and restart.
-    not_before: Option<tokio::time::Instant>,
+    not_before: Option<Instant>,
     unique: Option<UniqueKey>,
     limit: Option<JobLimit>,
 }
@@ -1151,7 +1160,7 @@ impl Ledger {
         let freed = self
             .live
             .get_mut(id)
-            .and_then(|j| std::mem::take(&mut j.running).then(|| j.limit.clone()))
+            .and_then(|j| mem::take(&mut j.running).then(|| j.limit.clone()))
             .flatten();
         self.stop_running(freed.as_ref());
     }
@@ -1200,10 +1209,8 @@ impl Drop for Reservation {
     }
 }
 
-fn lock(ledger: &SharedLedger) -> std::sync::MutexGuard<'_, Ledger> {
-    ledger
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn lock(ledger: &SharedLedger) -> MutexGuard<'_, Ledger> {
+    ledger.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 // ------------------------------------------------------------------ Handler registry
@@ -1221,7 +1228,7 @@ struct Ran {
 
 tokio::task_local! {
     /// The least wait a running job asked for, see [`retry_after`].
-    static RETRY_AFTER: std::cell::Cell<Option<Duration>>;
+    static RETRY_AFTER: Cell<Option<Duration>>;
 }
 
 /// From inside [`Job::run`]: wait at least `at_least` before the retry,
@@ -1246,21 +1253,35 @@ enum Next {
 impl Ran {
     /// `runs` counts this run.
     fn next(self, runs: u32, max_attempts: u32) -> Next {
-        match self.result {
-            Ok(()) => Next::Done,
-            Err(JobError::Retryable(error)) if !attempts_spent(runs, max_attempts) => Next::Retry {
+        let (error, again) = match self.result {
+            Ok(()) => return Next::Done,
+            Err(JobError::Retryable(error)) => (error, true),
+            Err(e) => {
+                // A follow-up enqueue that met a busy database, say.
+                let again = matches!(&e, JobError::Store(db) if db.is_try_later());
+                (e.to_string(), again)
+            }
+        };
+        if again && !attempts_spent(runs, max_attempts) {
+            return Next::Retry {
                 wait: self.retry_in,
                 error,
-            },
-            Err(JobError::Retryable(msg)) => Next::DeadLetter(msg),
-            Err(e) => Next::DeadLetter(e.to_string()),
+            };
         }
+        Next::DeadLetter(error)
     }
 }
 
 /// `true` once `runs` finished runs leave no attempt for another.
 fn attempts_spent(runs: u32, max_attempts: u32) -> bool {
     runs >= max_attempts.max(1)
+}
+
+/// The youngest lease a sweep may free: a heartbeat that waits for a
+/// connection must not lose a live one.
+#[cfg(feature = "jobs-postgres")]
+pub(crate) fn lease_floor(acquire_timeout: Duration, heartbeat: Duration) -> Duration {
+    acquire_timeout + heartbeat * 3
 }
 
 /// A job's backoff, capped at a year so a runaway hook cannot overflow
@@ -1275,32 +1296,37 @@ struct Registered {
     handler: HandlerFn,
     /// `JobDeadLetter` needs the static name.
     name: &'static str,
-    current_shape: fn(serde_json::Value) -> serde_json::Value,
+    current_shape: fn(Value) -> Value,
     codec: PayloadCodec,
     #[cfg(feature = "jobs-postgres")]
     history: HistoryMode,
-    #[cfg(feature = "jobs-postgres")]
     history_errors: bool,
 }
 
 /// `payload` as this release writes `T`. A row an older release stored
 /// can hold what the current shape leaves out, such as a webhook's
 /// signing secret. One that does not decode is returned as is.
-fn current_shape<T: Job>(payload: serde_json::Value) -> serde_json::Value {
+fn current_shape<T: Job>(payload: Value) -> Value {
     serde_json::from_value::<T>(payload.clone())
         .ok()
         .and_then(|job| serde_json::to_value(job).ok())
         .unwrap_or(payload)
 }
 
+/// The error of a job whose earlier runs spent its attempts.
+const NO_ATTEMPTS_LEFT: &str = "no attempts left: an earlier run stopped without finishing";
+
+/// The same in memory, where only a shutdown stops a run.
+const ABORTED_AT_SHUTDOWN: &str = "attempts spent by runs aborted at shutdown";
+
 impl Registered {
-    /// `error` as the database keeps it (history, job and dead rows): a sealed
-    /// job's text is withheld, as it can quote the payload the Jobs page hides.
-    #[cfg(feature = "jobs-postgres")]
+    /// `error` as the database and the log keep it: a sealed job's text is
+    /// withheld, as it can quote the payload the Jobs page hides.
     fn kept_error(&self, error: &str) -> String {
-        let fixed = sealed::is_fixed(error) || error == pg::NO_ATTEMPTS_LEFT;
+        let fixed =
+            sealed::is_fixed(error) || [NO_ATTEMPTS_LEFT, ABORTED_AT_SHUTDOWN].contains(&error);
         if self.codec == PayloadCodec::Sealed && !self.history_errors && !fixed {
-            let hash = crate::crypto::internal::sha256_hex(error.as_bytes());
+            let hash = crate::hex::hex_encode(&Sha256::digest(error.as_bytes()));
             return format!("withheld: {} bytes, sha256 {hash}", error.len());
         }
         error.to_owned()
@@ -1308,12 +1334,7 @@ impl Registered {
 
     /// The dead letter for a job of this type, its payload in the current
     /// shape; a sealed job's is redacted.
-    fn dead_letter(
-        &self,
-        payload: serde_json::Value,
-        attempts: u32,
-        error: String,
-    ) -> JobDeadLetter {
+    fn dead_letter(&self, payload: Value, attempts: u32, error: String) -> JobDeadLetter {
         let payload = match self.codec {
             PayloadCodec::Sealed => sealed::redacted(),
             _ => (self.current_shape)(payload),
@@ -1343,14 +1364,12 @@ impl NameSet {
     /// The names; `None` when there are none.
     fn skip(&self) -> Option<Arc<[String]>> {
         self.any
-            .load(std::sync::atomic::Ordering::Acquire)
+            .load(atomic::Ordering::Acquire)
             .then(|| Arc::clone(&self.lock()))
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Arc<[String]>> {
-        self.names
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Arc<[String]>> {
+        self.names.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `true` the first time `name` is noted.
@@ -1360,15 +1379,14 @@ impl NameSet {
             return false;
         }
         *names = names.iter().cloned().chain([name.to_owned()]).collect();
-        self.any.store(true, std::sync::atomic::Ordering::Release);
+        self.any.store(true, atomic::Ordering::Release);
         true
     }
 
     fn forget(&self, name: &str) {
         let mut names = self.lock();
         *names = names.iter().filter(|n| *n != name).cloned().collect();
-        self.any
-            .store(!names.is_empty(), std::sync::atomic::Ordering::Release);
+        self.any.store(!names.is_empty(), atomic::Ordering::Release);
     }
 }
 
@@ -1437,12 +1455,11 @@ impl HandlerRegistry {
                     }
                 };
                 // A panicking override falls back to the type's backoff, not a dead worker.
-                let delay = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    job.retry_delay(failed_attempt)
-                }))
-                .unwrap_or_else(|_| T::retry_backoff(failed_attempt));
+                let delay =
+                    panic::catch_unwind(AssertUnwindSafe(|| job.retry_delay(failed_attempt)))
+                        .unwrap_or_else(|_| T::retry_backoff(failed_attempt));
                 let (result, asked) = RETRY_AFTER
-                    .scope(std::cell::Cell::new(None), async move {
+                    .scope(Cell::new(None), async move {
                         let watch = ctx.watch(T::NAME);
                         let lease = watch.as_ref().map(|_| ctx.lease.clone());
                         let run = observe::watched(
@@ -1451,14 +1468,13 @@ impl HandlerRegistry {
                             |out| ended(out, lease.as_ref()),
                         );
                         // A panic is a failed run, not a dead worker.
-                        let result =
-                            crate::panic_guard::catch_unwind(run)
-                                .await
-                                .unwrap_or_else(|panic| {
-                                    let msg = crate::panic_guard::panic_message(&*panic);
-                                    Err(JobError::Retryable(format!("job panicked: {msg}")))
-                                });
-                        (result, RETRY_AFTER.with(std::cell::Cell::get))
+                        let result = panic_guard::catch_unwind(run)
+                            .await
+                            .unwrap_or_else(|panic| {
+                                let msg = panic_guard::panic_message(&*panic);
+                                Err(JobError::Retryable(format!("job panicked: {msg}")))
+                            });
+                        (result, RETRY_AFTER.with(Cell::get))
                     })
                     .await;
                 Ran {
@@ -1474,7 +1490,6 @@ impl HandlerRegistry {
             codec: T::PAYLOAD,
             #[cfg(feature = "jobs-postgres")]
             history: T::HISTORY,
-            #[cfg(feature = "jobs-postgres")]
             history_errors: T::HISTORY_ERRORS,
         };
         self.handlers.insert(T::NAME, entry);
@@ -1536,7 +1551,7 @@ pub type DeadLetterFn =
 #[non_exhaustive]
 pub struct JobDeadLetter {
     pub name: &'static str,
-    pub payload: serde_json::Value,
+    pub payload: Value,
     pub attempts: u32,
     pub error: String,
     /// The tenant whose worker ran it; `None` on a queue of one database.
@@ -1547,15 +1562,15 @@ pub struct JobDeadLetter {
 /// Run a dead-letter callback; a panic in it is logged, not propagated.
 pub(crate) async fn deliver_dead_letter(cb: DeadLetterFn, dl: JobDeadLetter) {
     let name = dl.name;
-    if let Err(panic) = crate::panic_guard::catch_unwind(cb(dl)).await {
-        let msg = crate::panic_guard::panic_message(&*panic);
+    if let Err(panic) = panic_guard::catch_unwind(async move { cb(dl).await }).await {
+        let msg = panic_guard::panic_message(&*panic);
         tracing::error!(target: "rustango::jobs", job = name, panic = msg, "dead-letter callback panicked");
     }
 }
 
 /// [`Job::max_attempts`] as the queues read it: 0 would never run.
 pub(crate) fn max_attempts<T: Job>(job: &T) -> u32 {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.max_attempts()))
+    panic::catch_unwind(AssertUnwindSafe(|| job.max_attempts()))
         .unwrap_or(T::MAX_ATTEMPTS)
         .max(1)
 }
@@ -1590,7 +1605,7 @@ pub struct InMemoryJobQueue {
 pub(crate) struct MemorySink {
     tx: mpsc::UnboundedSender<JobEnvelope>,
     registry: Mutex<HandlerRegistry>,
-    pending: Arc<std::sync::atomic::AtomicUsize>,
+    pending: Arc<AtomicUsize>,
     ledger: SharedLedger,
 }
 
@@ -1661,7 +1676,7 @@ impl Default for InMemoryJobQueue {
 
 /// Build an [`InMemoryJobQueue`] from a loaded
 /// [`crate::config::JobsSettings`]. Uses `s.concurrency`, or 4 workers
-/// when it is unset.
+/// when it is unset; 0 becomes 1.
 ///
 /// ## Why only the in-memory backend?
 ///
@@ -1681,7 +1696,15 @@ impl Default for InMemoryJobQueue {
 #[cfg(feature = "config")]
 #[must_use]
 pub fn inmemory_from_settings(s: &crate::config::JobsSettings) -> Arc<InMemoryJobQueue> {
-    let workers = s.concurrency.map_or(4, |c| c as usize);
+    let workers = match s.concurrency {
+        // No worker would take jobs and never run them.
+        Some(0) => {
+            tracing::warn!(target: "rustango::jobs", "`[jobs] concurrency = 0` starts no worker; using 1");
+            1
+        }
+        Some(n) => n as usize,
+        None => 4,
+    };
     if let Some(backend) = s.backend.as_deref() {
         if backend != "memory" {
             tracing::warn!(
@@ -1731,14 +1754,14 @@ impl MemorySink {
             max_attempts: max_attempts(payload),
             // Captured here, at the hand-off. A worker is spawned at
             // boot and has no caller to inherit from.
-            context: crate::core::task_context::TaskContext::capture().with_trace(observe::link()),
+            context: TaskContext::capture().with_trace(observe::link()),
             not_before,
             unique: opts.unique,
             limit: opts.limit,
         };
         // Inside an `atomic` block the job waits for the commit, as on
         // the DB queue, and a rollback drops it.
-        if crate::sql::in_any_block() {
+        if sql::in_any_block() {
             // The key is held from here, so a second enqueue sees it as on the DB queue.
             if let Err(holder) = lock(&self.ledger).admit(&envelope, true) {
                 return Ok(Enqueued::Duplicate(holder));
@@ -1750,7 +1773,7 @@ impl MemorySink {
             };
             let (tx, pending, ledger) =
                 (self.tx.clone(), self.pending.clone(), self.ledger.clone());
-            crate::sql::on_commit(move || {
+            sql::on_commit(move || {
                 let id = reservation.keep();
                 lock(&ledger).commit(&id);
                 if let Err(e) = enqueue(&tx, &pending, envelope) {
@@ -1779,9 +1802,7 @@ impl JobSink for InMemoryJobQueue {
         let dropped = lock(&self.sink.ledger).cancel(id);
         if dropped {
             // Its envelope is skipped when a worker reaches it.
-            self.sink
-                .pending
-                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            self.sink.pending.fetch_sub(1, atomic::Ordering::SeqCst);
         }
         Ok(dropped)
     }
@@ -1827,19 +1848,19 @@ impl JobQueue for InMemoryJobQueue {
             }
         }
         // Stop is set, so every parked retry re-queues now, due time kept.
-        let mut timers = std::mem::take(&mut *self.retries.lock().unwrap());
+        let mut timers = mem::take(&mut *self.retries.lock().unwrap());
         while timers.join_next().await.is_some() {}
     }
 
     async fn pending_count(&self) -> usize {
-        self.sink.pending.load(std::sync::atomic::Ordering::SeqCst)
+        self.sink.pending.load(atomic::Ordering::SeqCst)
     }
 }
 
 /// `at` on the tokio clock; a past time is now.
-fn instant_at(at: chrono::DateTime<chrono::Utc>) -> Result<tokio::time::Instant, JobError> {
-    let wait = (at - chrono::Utc::now()).to_std().unwrap_or_default();
-    tokio::time::Instant::now()
+fn instant_at(at: DateTime<Utc>) -> Result<Instant, JobError> {
+    let wait = (at - Utc::now()).to_std().unwrap_or_default();
+    Instant::now()
         .checked_add(wait)
         .ok_or_else(|| JobError::Queue(format!("run time {at} is too far ahead")))
 }
@@ -1847,7 +1868,7 @@ fn instant_at(at: chrono::DateTime<chrono::Utc>) -> Result<tokio::time::Instant,
 /// Track the job in the ledger and queue it, unless its key is held.
 fn submit(
     tx: &mpsc::UnboundedSender<JobEnvelope>,
-    pending: &std::sync::atomic::AtomicUsize,
+    pending: &AtomicUsize,
     ledger: &SharedLedger,
     envelope: JobEnvelope,
 ) -> Result<Enqueued, JobError> {
@@ -1862,13 +1883,13 @@ fn submit(
 /// Count the job pending and queue it.
 fn enqueue(
     tx: &mpsc::UnboundedSender<JobEnvelope>,
-    pending: &std::sync::atomic::AtomicUsize,
+    pending: &AtomicUsize,
     envelope: JobEnvelope,
 ) -> Result<(), JobError> {
-    pending.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    pending.fetch_add(1, atomic::Ordering::SeqCst);
     // The queue owns the receiver, so this only fails mid-drop.
     tx.send(envelope).map_err(|e| {
-        pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        pending.fetch_sub(1, atomic::Ordering::SeqCst);
         JobError::Queue(e.to_string())
     })
 }
@@ -1920,10 +1941,7 @@ async fn worker_loop(w: InMemoryWorker) {
         }
         // Before any await, so an abort from here on re-queues it.
         *current.lock().unwrap() = Some(envelope.clone());
-        if let Some(until) = envelope
-            .not_before
-            .filter(|t| *t > tokio::time::Instant::now())
-        {
+        if let Some(until) = envelope.not_before.filter(|t| *t > Instant::now()) {
             current.lock().unwrap().take();
             park(&retries, tx, stop.clone(), envelope, until);
             continue;
@@ -1932,8 +1950,8 @@ async fn worker_loop(w: InMemoryWorker) {
             // Aborted at shutdown on its last run: dead-letter, do not rerun.
             current.lock().unwrap().take();
             lock(ledger).finish(&envelope.id);
-            pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            let error = "attempts spent by runs aborted at shutdown".to_owned();
+            pending.fetch_sub(1, atomic::Ordering::SeqCst);
+            let error = ABORTED_AT_SHUTDOWN.to_owned();
             let attempts = envelope.attempt;
             let entry = registry.lock().await.lookup(envelope.name);
             dead_letter_job(&dead_letter, entry.as_ref(), envelope, attempts, error).await;
@@ -1948,7 +1966,7 @@ async fn worker_loop(w: InMemoryWorker) {
         let Some(entry) = handler else {
             current.lock().unwrap().take();
             lock(ledger).finish(&envelope.id);
-            pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            pending.fetch_sub(1, atomic::Ordering::SeqCst);
             // Memory is its only copy: hand it to the dead-letter callback.
             let attempts = envelope.attempt;
             let error = "no handler registered".to_owned();
@@ -1995,24 +2013,24 @@ async fn worker_loop(w: InMemoryWorker) {
         match ran.next(runs, envelope.max_attempts) {
             Next::Done => {
                 lock(ledger).finish(&envelope.id);
-                pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                pending.fetch_sub(1, atomic::Ordering::SeqCst);
             }
             Next::Retry {
                 wait: backoff,
                 error,
             } => {
-                tracing::debug!(target: "rustango::jobs", job = envelope.name, attempt = runs, %error, "job failed; retrying");
+                tracing::debug!(target: "rustango::jobs", job = envelope.name, attempt = runs, error = entry.kept_error(&error), "job failed; retrying");
                 lock(ledger).requeue(&envelope.id);
                 let mut retry = envelope;
                 retry.attempt = runs;
                 // Still counted in `pending` while parked.
-                let until = tokio::time::Instant::now() + backoff;
+                let until = Instant::now() + backoff;
                 park(&retries, tx, stop.clone(), retry, until);
             }
             Next::DeadLetter(error) => {
                 // Count it done first: an abort in the callback must not leak `pending`.
                 lock(ledger).finish(&envelope.id);
-                pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                pending.fetch_sub(1, atomic::Ordering::SeqCst);
                 dead_letter_job(&dead_letter, Some(&entry), envelope, runs, error).await;
             }
         }
@@ -2026,7 +2044,7 @@ fn park(
     tx: &mpsc::UnboundedSender<JobEnvelope>,
     mut stop: StopSignal,
     mut job: JobEnvelope,
-    until: tokio::time::Instant,
+    until: Instant,
 ) {
     job.not_before = Some(until);
     let tx = tx.clone();
@@ -2064,7 +2082,11 @@ async fn dead_letter_job(
         // The callback sees who enqueued the job, as the job did.
         job.context.install(deliver_dead_letter(cb, dl)).await;
     } else {
-        tracing::error!(target: "rustango::jobs", job = job.name, attempts, error = %error, "job dead-lettered");
+        let error = match entry {
+            Some(entry) => entry.kept_error(&error),
+            None => error,
+        };
+        tracing::error!(target: "rustango::jobs", job = job.name, attempts, error, "job dead-lettered");
     }
 }
 
@@ -2077,8 +2099,19 @@ pub mod webhook_delivery;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "config")]
+    use crate::config::JobsSettings;
+    use crate::orm::audit::{current_source, with_source, AuditSource};
+    use crate::sql::ExecError;
     use serde::{Deserialize, Serialize};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[cfg(feature = "jobs-postgres")]
+    #[test]
+    fn a_lease_outlives_a_heartbeat_that_waits_for_a_connection() {
+        let (acquire, beat) = (Duration::from_secs(30), Duration::from_secs(10));
+        assert_eq!(lease_floor(acquire, beat), Duration::from_secs(60));
+    }
 
     /// One retry rule for both queues: retry until `max_attempts` runs, then dead-letter.
     #[test]
@@ -2099,6 +2132,15 @@ mod tests {
         let fatal = ran(Err(JobError::Fatal("no".into()))).next(1, 3);
         assert!(matches!(fatal, Next::DeadLetter(e) if e == "fatal: no"));
         assert!(attempts_spent(3, 3) && !attempts_spent(2, 3) && attempts_spent(1, 0));
+        // A busy or lost database is a retry, a broken query is not.
+        let store = |e| ran(Err(JobError::Store(ExecError::Driver(e))));
+        let busy = || store(sqlx::Error::PoolTimedOut);
+        assert!(matches!(busy().next(1, 3), Next::Retry { .. }));
+        assert!(matches!(busy().next(3, 3), Next::DeadLetter(_)));
+        let away = store(sqlx::Error::Io(std::io::Error::other("reset")));
+        assert!(matches!(away.next(1, 3), Next::Retry { .. }));
+        let broken = store(sqlx::Error::ColumnNotFound("x".into()));
+        assert!(matches!(broken.next(1, 3), Next::DeadLetter(_)));
     }
 
     /// Pins the documented 1s, 2s, 4s, 8s sequence.
@@ -2141,12 +2183,12 @@ mod tests {
         let mut reg = HandlerRegistry::default();
         reg.register::<Forever>();
         let handler = reg.lookup(Forever::NAME).unwrap().handler;
-        let wait = handler(sealed::Stored::Memory(serde_json::Value::Null), first_run())
+        let wait = handler(sealed::Stored::Memory(Value::Null), first_run())
             .await
             .retry_in;
         assert_eq!(wait, Duration::from_secs(365 * 86_400));
-        let _ = tokio::time::Instant::now() + wait;
-        let _ = chrono::Utc::now() + chrono::Duration::from_std(wait).unwrap();
+        let _ = Instant::now() + wait;
+        let _ = Utc::now() + chrono::Duration::from_std(wait).unwrap();
     }
 
     /// A job's own `retry_backoff` sets the wait before its retry.
@@ -2237,7 +2279,7 @@ mod tests {
         let mut reg = HandlerRegistry::default();
         reg.register::<Hooked>();
         let handler = reg.lookup(Hooked::NAME).unwrap().handler;
-        let ran = handler(sealed::Stored::Memory(serde_json::Value::Null), first_run()).await;
+        let ran = handler(sealed::Stored::Memory(Value::Null), first_run()).await;
         assert_eq!(ran.retry_in, Duration::from_millis(7));
         RUNS.store(0, Ordering::SeqCst);
 
@@ -2320,8 +2362,6 @@ mod tests {
     ///
     #[tokio::test]
     async fn a_job_sees_the_context_of_whoever_enqueued_it() {
-        use crate::orm::audit::{current_source, with_source, AuditSource};
-
         static SEEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
         #[derive(serde::Serialize, serde::Deserialize)]
@@ -2361,8 +2401,6 @@ mod tests {
     /// system — it does not invent an actor.
     #[tokio::test]
     async fn a_job_enqueued_outside_any_scope_is_system() {
-        use crate::orm::audit::current_source;
-
         static SEEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
         #[derive(serde::Serialize, serde::Deserialize)]
@@ -2421,21 +2459,21 @@ mod tests {
         q.register::<Once>().await;
         q.start().await;
         let q2 = q.clone();
-        let rolled: Result<(), _> = crate::sql::atomic(&pool, move |_tx| {
+        let rolled: Result<(), _> = sql::atomic(&pool, move |_tx| {
             Box::pin(async move {
                 q2.dispatch(&Once).await.unwrap();
-                Err(crate::sql::ExecError::AtomicAborted)
+                Err(ExecError::AtomicAborted)
             })
         })
         .await;
         assert!(rolled.is_err());
         let q2 = q.clone();
-        crate::sql::atomic(&pool, move |_tx| {
+        sql::atomic(&pool, move |_tx| {
             Box::pin(async move {
                 q2.dispatch(&Once).await.unwrap();
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 assert_eq!(RUNS.load(Ordering::SeqCst), 0, "ran before the commit");
-                Ok::<_, crate::sql::ExecError>(())
+                Ok::<_, ExecError>(())
             })
         })
         .await
@@ -2467,6 +2505,80 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(captured.lock().await.len(), 1);
         assert!(captured.lock().await[0].error.contains("dead now"));
+        q.shutdown().await;
+    }
+
+    /// A callback that panics before it returns its future costs no worker.
+    #[tokio::test]
+    async fn a_dead_letter_callback_that_panics_at_once_keeps_the_worker() {
+        let q = InMemoryJobQueue::with_workers(1);
+        q.register::<AlwaysFail>().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        q.on_dead_letter(move |_| {
+            assert!(
+                seen.fetch_add(1, Ordering::SeqCst) > 0,
+                "the first call panics"
+            );
+            async {}
+        })
+        .await;
+        q.start().await;
+        for _ in 0..2 {
+            q.dispatch(&AlwaysFail { fatal: true }).await.unwrap();
+        }
+        for _ in 0..200 {
+            if calls.load(Ordering::SeqCst) == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "the only worker died");
+        q.shutdown().await;
+    }
+
+    /// The error of a sealed job can quote its payload: the log withholds it, as
+    /// the database queue's does.
+    #[cfg(all(feature = "_aead", feature = "runtime"))]
+    #[tokio::test]
+    async fn a_sealed_jobs_error_is_withheld_from_the_log() {
+        #[derive(Serialize, Deserialize)]
+        struct Reset;
+        impl Job for Reset {
+            const NAME: &'static str = "test:sealed_log";
+            const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;
+            const MAX_ATTEMPTS: u32 = 2;
+            fn retry_backoff(_: u32) -> Duration {
+                Duration::ZERO
+            }
+            async fn run(&self) -> Result<(), JobError> {
+                Err(JobError::Retryable("no mailbox alice@x.test".into()))
+            }
+        }
+        let buf = crate::testkit::CaptureWriter::default();
+        let log = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(buf.clone())
+            .finish();
+        let _log = tracing::subscriber::set_default(log);
+        let q = InMemoryJobQueue::with_workers(1);
+        q.register::<Reset>().await;
+        q.start().await;
+        q.dispatch(&Reset).await.unwrap();
+        for _ in 0..200 {
+            if buf.contents().contains("job dead-lettered") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let log = buf.contents();
+        assert!(log.contains("job dead-lettered"), "{log}");
+        assert!(log.contains("job failed; retrying"), "{log}");
+        assert!(
+            log.contains("withheld: ") && !log.contains("alice"),
+            "{log}"
+        );
         q.shutdown().await;
     }
 
@@ -2505,7 +2617,6 @@ mod tests {
     /// The dead-letter callback runs as the job's enqueuer.
     #[tokio::test]
     async fn dead_letter_callback_sees_the_enqueuer() {
-        use crate::orm::audit::{current_source, with_source, AuditSource};
         let q = InMemoryJobQueue::with_workers(1);
         q.register::<AlwaysFail>().await;
         let seen: Arc<Mutex<Option<String>>> = Arc::default();
@@ -2672,9 +2783,9 @@ mod tests {
     }
 
     async fn wait_until(what: &str, cond: impl Fn() -> bool) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(5);
         while !cond() {
-            assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+            assert!(Instant::now() < deadline, "timed out: {what}");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
@@ -2862,9 +2973,9 @@ mod tests {
         wait_until("the run to start", || HANG_RUNS.load(Ordering::SeqCst) == 1).await;
         q.shutdown().await;
         q.start().await;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(5);
         while dead.lock().await.is_empty() {
-            assert!(tokio::time::Instant::now() < deadline, "no dead letter");
+            assert!(Instant::now() < deadline, "no dead letter");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(HANG_RUNS.load(Ordering::SeqCst), 1, "not run again");
@@ -2971,9 +3082,9 @@ mod tests {
         q.start().await;
         q.dispatch(&CtxProbe { token: 1 }).await.unwrap();
         q.dispatch(&CtxProbe { token: 2 }).await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(5);
         while ctx_seen(1).len() < 2 || ctx_seen(2).len() < 2 {
-            assert!(tokio::time::Instant::now() < deadline, "no retry");
+            assert!(Instant::now() < deadline, "no retry");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         q.shutdown().await;
@@ -2996,7 +3107,7 @@ mod tests {
     #[cfg(feature = "jobs-postgres")]
     #[test]
     fn a_row_id_is_told_apart_by_its_enqueue_time() {
-        let at = chrono::DateTime::from_timestamp_micros(1_700_000_000_123_456).unwrap();
+        let at = DateTime::from_timestamp_micros(1_700_000_000_123_456).unwrap();
         let later = at + chrono::Duration::microseconds(1);
         assert_eq!(JobId::of_row(1, Some(at)).as_str(), "1-1700000000123456");
         assert_ne!(JobId::of_row(1, Some(at)), JobId::of_row(1, Some(later)));
@@ -3030,9 +3141,9 @@ mod tests {
         q.register::<UntilStop>().await;
         q.start().await;
         q.dispatch(&UntilStop).await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(5);
         while STOP_SEEN.load(Ordering::SeqCst) == 0 {
-            assert!(tokio::time::Instant::now() < deadline, "never ran");
+            assert!(Instant::now() < deadline, "never ran");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let began = std::time::Instant::now();
@@ -3072,9 +3183,9 @@ mod tests {
         q.register::<RunOnly>().await;
         q.start().await;
         q.dispatch(&RunOnly).await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(5);
         while RUN_ONLY.load(Ordering::SeqCst) < 2 {
-            assert!(tokio::time::Instant::now() < deadline, "never ran");
+            assert!(Instant::now() < deadline, "never ran");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         q.shutdown().await;
@@ -3107,7 +3218,7 @@ mod tests {
         let q = InMemoryJobQueue::with_workers(1);
         q.register::<Marker>().await;
         q.start().await;
-        let when = chrono::Utc::now() + chrono::Duration::milliseconds(200);
+        let when = Utc::now() + chrono::Duration::milliseconds(200);
         let id = q.dispatch_at(&Marker, when).await.unwrap();
         let stored: JobId = id.to_string().parse().unwrap();
         assert!(q.cancel(&stored).await.unwrap());
@@ -3182,7 +3293,7 @@ mod tests {
     #[cfg(feature = "jobs-postgres")]
     #[test]
     fn a_row_id_parses_back() {
-        let at = chrono::DateTime::from_timestamp_micros(1_700_000_000_123_456).unwrap();
+        let at = DateTime::from_timestamp_micros(1_700_000_000_123_456).unwrap();
         let id: JobId = JobId::of_row(7, Some(at)).to_string().parse().unwrap();
         assert_eq!(id.row_key(), Some((7, Some(at))));
         assert_eq!(JobId::of_row(7, None).row_key(), Some((7, None)));
@@ -3194,7 +3305,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn inmemory_from_settings_uses_configured_concurrency() {
-        let mut s = crate::config::JobsSettings::default();
+        let mut s = JobsSettings::default();
         s.concurrency = Some(8);
         let q = inmemory_from_settings(&s);
         assert_eq!(q.worker_count, 8);
@@ -3202,8 +3313,16 @@ mod tests {
 
     #[cfg(feature = "config")]
     #[test]
+    fn inmemory_from_settings_starts_at_least_one_worker() {
+        let mut s = JobsSettings::default();
+        s.concurrency = Some(0);
+        assert_eq!(inmemory_from_settings(&s).worker_count, 1);
+    }
+
+    #[cfg(feature = "config")]
+    #[test]
     fn inmemory_from_settings_defaults_to_four_workers() {
-        let s = crate::config::JobsSettings::default();
+        let s = JobsSettings::default();
         let q = inmemory_from_settings(&s);
         assert_eq!(q.worker_count, 4);
     }
@@ -3229,7 +3348,7 @@ mod tests {
         let q = InMemoryJobQueue::with_workers(4);
         q.register::<Busy>().await;
         q.start().await;
-        let limit = JobLimit::new("k", std::num::NonZeroU32::new(2).unwrap()).unwrap();
+        let limit = JobLimit::new("k", NonZeroU32::new(2).unwrap()).unwrap();
         for _ in 0..6 {
             q.enqueue(&Busy, Dispatch::now().limit(limit.clone()))
                 .await
@@ -3248,27 +3367,22 @@ mod tests {
     /// waiters start in the order they came.
     #[tokio::test(start_paused = true)]
     async fn in_memory_waiter_starts_when_the_seat_frees() {
-        static LOG: std::sync::Mutex<Vec<(u32, tokio::time::Instant, bool)>> =
-            std::sync::Mutex::new(Vec::new());
+        static LOG: std::sync::Mutex<Vec<(u32, Instant, bool)>> = std::sync::Mutex::new(Vec::new());
         #[derive(Serialize, Deserialize)]
         struct Seat(u32);
         impl Job for Seat {
             const NAME: &'static str = "test:seat";
             async fn run(&self) -> Result<(), JobError> {
-                LOG.lock()
-                    .unwrap()
-                    .push((self.0, tokio::time::Instant::now(), true));
+                LOG.lock().unwrap().push((self.0, Instant::now(), true));
                 tokio::time::sleep(Duration::from_millis(1001)).await;
-                LOG.lock()
-                    .unwrap()
-                    .push((self.0, tokio::time::Instant::now(), false));
+                LOG.lock().unwrap().push((self.0, Instant::now(), false));
                 Ok(())
             }
         }
         let q = InMemoryJobQueue::with_workers(4);
         q.register::<Seat>().await;
         q.start().await;
-        let limit = JobLimit::new("seat", std::num::NonZeroU32::MIN).unwrap();
+        let limit = JobLimit::new("seat", NonZeroU32::MIN).unwrap();
         for n in 0..4 {
             q.enqueue(&Seat(n), Dispatch::now().limit(limit.clone()))
                 .await
@@ -3304,7 +3418,7 @@ mod tests {
         let q = InMemoryJobQueue::with_workers(4);
         q.register::<Turn>().await;
         q.start().await;
-        let limit = JobLimit::new("turn", std::num::NonZeroU32::MIN).unwrap();
+        let limit = JobLimit::new("turn", NonZeroU32::MIN).unwrap();
         let mut ids = Vec::new();
         for n in 0..3 {
             let opts = Dispatch::now().limit(limit.clone());
@@ -3313,7 +3427,7 @@ mod tests {
         // 0 runs, 1 and 2 wait for its seat.
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert!(q.cancel(&ids[1]).await.unwrap());
-        let started = tokio::time::Instant::now();
+        let started = Instant::now();
         while q.pending_count().await > 0 && started.elapsed() < Duration::from_secs(10) {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -3339,14 +3453,14 @@ mod tests {
         }
         let max = JobLimit::MAX + 1;
         assert!(matches!(
-            JobLimit::new("k", std::num::NonZeroU32::new(max).unwrap()),
+            JobLimit::new("k", NonZeroU32::new(max).unwrap()),
             Err(JobError::Invalid {
                 what: "job limit",
                 ..
             })
         ));
         assert!(matches!(
-            JobLimit::new(" k", std::num::NonZeroU32::MIN),
+            JobLimit::new(" k", NonZeroU32::MIN),
             Err(JobError::Invalid {
                 what: "limit key",
                 ..

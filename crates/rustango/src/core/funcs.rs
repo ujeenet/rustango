@@ -34,15 +34,18 @@
 //!
 //! ## Per-dialect notes
 //!
-//! - **`concat`** emits `||` on SQLite. That form works on every
-//!   SQLite version; `concat()` only arrived in 3.44.
+//! - **`concat`** emits `||` on PG and SQLite, `CONCAT` on MySQL. A NULL
+//!   argument gives NULL on every database.
 //! - **`greatest` / `least`** emit SQLite's scalar `MAX(a, b, …)` /
 //!   `MIN(a, b, …)`. A single argument errors on SQLite, where it
-//!   would mean the aggregate instead.
+//!   would mean the aggregate instead. **⚠ NULL differs:** PG skips it,
+//!   MySQL and SQLite give NULL.
 //! - **`length`** counts characters on every database; it emits
 //!   `CHAR_LENGTH` on MySQL.
-//! - **`round(x, n)`** wants a numeric on PG; a float needs a cast.
-//!   MySQL and SQLite cast for you.
+//! - **`round(x, n)`** wants a numeric on PG. A float column or literal is
+//!   cast there and back for you; cast any other float expression first.
+//! - **`lpad`, `rpad`, `repeat`, `substr`, `round`** take any integer type
+//!   for a length or a place; on PG it must fit an `i32`.
 //! - **`now()`** emits `NOW()` on PG, `UTC_TIMESTAMP(6)` on MySQL and an RFC3339
 //!   `strftime(…, 'now')` on SQLite, so the value matches what every
 //!   other write path stores in a SQLite datetime column.
@@ -50,10 +53,7 @@
 //! - **`extract_weekday`** is normalized to 0 = Sunday, 6 = Saturday
 //!   on all three backends.
 //! - **`extract_quarter`** gives the same value on all three backends.
-//! - **⚠ `extract_week` does not.** Each backend numbers weeks in its
-//!   own way, so one date gives three different values. Use it on a
-//!   single backend only. Otherwise compute the week start as a
-//!   `chrono::DateTime` in Rust and filter on the timestamp column.
+//! - **`extract_week`** is the ISO 8601 week on all three backends.
 //! - **`bucket`** gives a `DATE` on every backend, in UTC or a fixed offset.
 //! - **`decimal_div`** gives a decimal with 10 digits after the point, and
 //!   NULL for a zero divisor.
@@ -81,7 +81,7 @@
 //! [`Expr::Function`]: crate::core::Expr::Function
 
 use super::expr::{Expr, ScalarFn};
-use super::{Bucket, DateKind, SqlValue};
+use super::{Bucket, DateKind, JsonAs, JsonPathStep, SqlValue};
 
 // ---------- Unary functions ----------
 
@@ -127,13 +127,14 @@ pub fn abs(arg: impl Into<Expr>) -> Expr {
     unary(ScalarFn::Abs, arg)
 }
 
-/// `CEIL(arg)` — ceiling. SQLite has no `CEIL` in every build, so it gets `ROUND`.
+/// `CEIL(arg)` — ceiling. The bundled SQLite has no `CEIL`, so it gets the
+/// same result built from `ROUND`.
 #[must_use]
 pub fn ceil(arg: impl Into<Expr>) -> Expr {
     unary(ScalarFn::Ceil, arg)
 }
 
-/// `FLOOR(arg)` — floor.
+/// `FLOOR(arg)` — floor. On SQLite as [`ceil`].
 #[must_use]
 pub fn floor(arg: impl Into<Expr>) -> Expr {
     unary(ScalarFn::Floor, arg)
@@ -148,7 +149,9 @@ pub fn round(arg: impl Into<Expr>) -> Expr {
 }
 
 /// `ROUND(x, n)` — round to `n` decimal places. `n` is typically an
-/// integer literal; pass `0` for integer rounding.
+/// integer literal; pass `0` for integer rounding, and a negative one for
+/// tens and hundreds (1234.56 at -2 is 1200). SQLite reads negative places
+/// that come from a column as 0.
 #[must_use]
 pub fn round_to(arg: impl Into<Expr>, n: impl Into<Expr>) -> Expr {
     Expr::Function {
@@ -207,7 +210,8 @@ pub fn decimal_div(a: impl Into<Expr>, b: impl Into<Expr>) -> Expr {
 
 // ---------- Variadic ----------
 
-/// `CONCAT(a, b, …)` — string concatenation. SQLite emits `||`.
+/// `CONCAT(a, b, …)` — string concatenation. PG and SQLite emit `||`.
+/// NULL when any argument is NULL.
 ///
 /// Takes `IntoIterator<Item = Expr>`. A Rust array is homogeneous, so
 /// call `.into()` on every element:
@@ -235,6 +239,7 @@ where
 }
 
 /// `GREATEST(a, b, …)` (PG/MySQL) / `MAX(a, b, …)` scalar (SQLite).
+/// PG skips a NULL argument; MySQL and SQLite then give NULL.
 #[must_use]
 pub fn greatest<I>(args: I) -> Expr
 where
@@ -244,6 +249,7 @@ where
 }
 
 /// `LEAST(a, b, …)` (PG/MySQL) / `MIN(a, b, …)` scalar (SQLite).
+/// NULL as in [`greatest`].
 #[must_use]
 pub fn least<I>(args: I) -> Expr
 where
@@ -529,13 +535,18 @@ pub fn ts_rank_cd(vector: impl Into<Expr>, query: impl Into<Expr>) -> Expr {
 
 /// `CAST(<expr> AS <ty>)` — explicit type coercion. The writer maps
 /// `ty` to the right SQL type token per dialect via
-/// [`crate::sql::Dialect::null_cast`].
+/// [`crate::sql::Dialect::cast_type`].
 ///
 /// ```ignore
 /// use rustango::core::{funcs, FieldType, F};
 /// funcs::cast(F("amount"), FieldType::I64);
-/// // PG/MySQL/SQLite: CAST("amount" AS BIGINT|BIGINT|BIGINT)
+/// // CAST(amount AS BIGINT) on PG, AS SIGNED on MySQL, AS INTEGER on SQLite
 /// ```
+///
+/// A cast to a whole number rounds: 3.7 is 4. A half goes away from zero,
+/// but a float half goes to the even number on PG and MySQL (2.5 is 2). A
+/// `DateTime` cast to `Date` or `Time` gives the day or the time in UTC;
+/// SQLite keeps the time to the millisecond.
 #[must_use]
 pub fn cast(expr: impl Into<Expr>, ty: super::field_type::FieldType) -> Expr {
     Expr::Cast {
@@ -589,7 +600,8 @@ pub fn sha256(s: impl Into<Expr>) -> Expr {
 /// `POSITION(needle IN hay)` (PG) / `LOCATE(needle, hay)` (MySQL) /
 /// `INSTR(hay, needle)` (SQLite). All return the 1-indexed position
 /// of the first match, or 0 when there is none. Argument order is
-/// `(needle, hay)`; the SQLite writer swaps the two for you.
+/// `(needle, hay)`; the SQLite writer swaps the two for you. Upper and
+/// lower case differ.
 #[must_use]
 pub fn position(needle: impl Into<Expr>, hay: impl Into<Expr>) -> Expr {
     Expr::Function {
@@ -599,7 +611,7 @@ pub fn position(needle: impl Into<Expr>, hay: impl Into<Expr>) -> Expr {
 }
 
 /// `REPEAT(s, n)` — repeat `s` `n` times. SQLite has no such
-/// function, so it gets a `replace(printf(...))` fallback.
+/// function, so it gets a `replace(hex(zeroblob(n)), '00', s)` fallback.
 #[must_use]
 pub fn repeat(s: impl Into<Expr>, n: impl Into<Expr>) -> Expr {
     Expr::Function {
@@ -615,8 +627,8 @@ pub fn reverse(s: impl Into<Expr>) -> Expr {
     unary(ScalarFn::Reverse, s)
 }
 
-/// `SIGN(x)` → -1, 0, or 1. PG/MySQL native; SQLite emits a CASE
-/// expression with equivalent semantics.
+/// `SIGN(x)` → -1, 0, or 1, and NULL for NULL. PG/MySQL native; SQLite
+/// emits a CASE expression with the same result.
 #[must_use]
 pub fn sign(x: impl Into<Expr>) -> Expr {
     unary(ScalarFn::Sign, x)
@@ -703,8 +715,8 @@ pub fn log(x: impl Into<Expr>) -> Expr {
     unary(ScalarFn::Log, x)
 }
 
-/// `LOG(base, x)` — log of `x` in base `base`. Same SQLite build-flag
-/// limit as [`log`].
+/// `LOG(base, x)` — log of `x` in base `base`, of integers, decimals or
+/// floats. Same SQLite build-flag limit as [`log`].
 #[must_use]
 pub fn log_with_base(base: impl Into<Expr>, x: impl Into<Expr>) -> Expr {
     Expr::Function {
@@ -789,7 +801,6 @@ pub fn age(ts1: impl Into<Expr>, ts2: impl Into<Expr>) -> Expr {
 /// its time zone tables are not loaded; `check --deploy` warns.
 #[must_use]
 pub fn trunc_with_tz(ts: impl Into<Expr>, unit: &'static str, tz: &'static str) -> Expr {
-    use super::SqlValue;
     Expr::Function {
         kind: ScalarFn::TruncWithTz,
         args: vec![
@@ -822,8 +833,7 @@ pub fn trunc_with_tz(ts: impl Into<Expr>, unit: &'static str, tz: &'static str) 
 ///
 /// Use [`json_path_indexed`] when array indices are needed.
 #[must_use]
-pub fn json_path(source: impl Into<Expr>, keys: &[&str], as_: super::JsonAs) -> Expr {
-    use super::JsonPathStep;
+pub fn json_path(source: impl Into<Expr>, keys: &[&str], as_: JsonAs) -> Expr {
     Expr::JsonPath {
         source: Box::new(source.into()),
         path: keys
@@ -852,8 +862,8 @@ pub fn json_path(source: impl Into<Expr>, keys: &[&str], as_: super::JsonAs) -> 
 /// ```
 ///
 /// Non-array input behaves differently on each backend: PG errors,
-/// MySQL returns 1, SQLite (3.38+) returns 0. If your data is mixed,
-/// wrap the PG call in `COALESCE(jsonb_array_length(x), 0)`.
+/// MySQL counts an object's keys and gives 1 for a scalar, SQLite
+/// (3.38+) returns 0. If your data is mixed, filter the arrays first.
 #[must_use]
 pub fn json_array_length(arg: impl Into<Expr>) -> Expr {
     unary(ScalarFn::JsonArrayLength, arg)
@@ -865,8 +875,8 @@ pub fn json_array_length(arg: impl Into<Expr>) -> Expr {
 #[must_use]
 pub fn json_path_indexed(
     source: impl Into<Expr>,
-    steps: impl IntoIterator<Item = super::JsonPathStep>,
-    as_: super::JsonAs,
+    steps: impl IntoIterator<Item = JsonPathStep>,
+    as_: JsonAs,
 ) -> Expr {
     Expr::JsonPath {
         source: Box::new(source.into()),

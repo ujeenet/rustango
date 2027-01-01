@@ -13,6 +13,7 @@
 
 use super::error::PasskeyError;
 use super::verify;
+use serde_json::{json, Map};
 
 /// A fresh 32-byte ceremony challenge. Stash it (session) between issuing
 /// the options and verifying the client's response.
@@ -288,7 +289,7 @@ impl<'a> RegistrationOptions<'a> {
     /// The JSON the browser needs.
     #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
-        let mut v = serde_json::json!({
+        let mut v = json!({
             "challenge": verify::b64url_encode(self.challenge),
             "rp": { "id": self.rp_id, "name": self.rp_name },
             "user": {
@@ -307,7 +308,7 @@ impl<'a> RegistrationOptions<'a> {
             },
         });
         if self.prf {
-            v["extensions"] = serde_json::json!({ "prf": {} });
+            v["extensions"] = json!({ "prf": {} });
         }
         v
     }
@@ -382,19 +383,19 @@ impl<'a> AuthenticationOptions<'a> {
     /// The JSON the browser needs.
     #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
-        let mut v = serde_json::json!({
+        let mut v = json!({
             "challenge": verify::b64url_encode(self.challenge),
             "rpId": self.rp_id,
             "timeout": 60000,
             "userVerification": self.user_verification.as_str(),
             "allowCredentials": credential_list(self.allow),
         });
-        let mut prf = serde_json::Map::new();
+        let mut prf = Map::new();
         if let Some(salt) = self.prf_salt {
             prf.insert("eval".into(), prf_values(salt));
         }
         if !self.prf_by_credential.is_empty() {
-            let by: serde_json::Map<String, serde_json::Value> = self
+            let by: Map<String, serde_json::Value> = self
                 .prf_by_credential
                 .iter()
                 .map(|(id, salt)| ((*id).to_owned(), prf_values(salt)))
@@ -402,7 +403,7 @@ impl<'a> AuthenticationOptions<'a> {
             prf.insert("evalByCredential".into(), by.into());
         }
         if !prf.is_empty() {
-            v["extensions"] = serde_json::json!({ "prf": prf });
+            v["extensions"] = json!({ "prf": prf });
         }
         v
     }
@@ -411,13 +412,13 @@ impl<'a> AuthenticationOptions<'a> {
 /// `[{ type: "public-key", id }]` for stored base64url ids.
 fn credential_list(ids: &[String]) -> Vec<serde_json::Value> {
     ids.iter()
-        .map(|id| serde_json::json!({ "type": "public-key", "id": id }))
+        .map(|id| json!({ "type": "public-key", "id": id }))
         .collect()
 }
 
 /// `{ first: <base64url salt> }`; the browser decodes it to a BufferSource.
 fn prf_values(salt: &[u8]) -> serde_json::Value {
-    serde_json::json!({ "first": verify::b64url_encode(salt) })
+    json!({ "first": verify::b64url_encode(salt) })
 }
 
 /// Pull the `authData` byte string out of an attestationObject CBOR map.
@@ -448,6 +449,7 @@ fn extract_auth_data(value: &ciborium::value::Value) -> Result<Vec<u8>, PasskeyE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::secrets;
     use ciborium::value::Value;
     use sha2::{Digest, Sha256};
 
@@ -488,7 +490,7 @@ mod tests {
     }
 
     fn client_data(ty: &str, challenge: &[u8], origin: &str) -> Vec<u8> {
-        serde_json::to_vec(&serde_json::json!({
+        serde_json::to_vec(&json!({
             "type": ty,
             "challenge": verify::b64url_encode(challenge),
             "origin": origin,
@@ -681,11 +683,8 @@ mod tests {
             reg["authenticatorSelection"]["userVerification"],
             "required"
         );
-        assert_eq!(reg["extensions"], serde_json::json!({ "prf": {} }));
-        let (salt0, salt1) = (
-            crate::testkit::secrets::key("salt0"),
-            crate::testkit::secrets::key("salt1"),
-        );
+        assert_eq!(reg["extensions"], json!({ "prf": {} }));
+        let (salt0, salt1) = (secrets::key("salt0"), secrets::key("salt1"));
         let ids = ["c1".to_owned()];
         let auth = AuthenticationOptions::new("example.com", b"chal")
             .allow(&ids)
@@ -696,7 +695,7 @@ mod tests {
         assert_eq!(auth["userVerification"], "required");
         assert_eq!(
             auth["extensions"]["prf"],
-            serde_json::json!({
+            json!({
                 "eval": { "first": verify::b64url_encode(&salt0) },
                 "evalByCredential": { "c1": { "first": verify::b64url_encode(&salt1) } },
             })

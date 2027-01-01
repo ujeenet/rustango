@@ -21,6 +21,7 @@ use rustango::auth::permissions::{
     ACCESS_ADMIN_CODENAME,
 };
 use rustango::sql::{sqlx, Pool};
+use rustango::testkit;
 
 async fn fresh_pool() -> Pool {
     let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
@@ -29,10 +30,10 @@ async fn fresh_pool() -> Pool {
     let pool = Pool::Sqlite(p);
     // rustango_users from `User::SCHEMA` (no hand-written DDL to drift);
     // the permission tables come from `ensure_tables` (under test).
-    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
+    testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("create rustango_users");
-    rustango::testkit::migrate_framework(&pool)
+    testkit::migrate_framework(&pool)
         .await
         .expect("ensure_tables");
     pool

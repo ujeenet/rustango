@@ -21,13 +21,15 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
+use axum::body;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use chrono::{DateTime, Utc};
 use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 use rustango::sql::{Auto, Pool};
-use rustango::Model;
+use rustango::{sql, Model};
+use serde_json::Value;
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -57,7 +59,7 @@ const DDL: &str = "CREATE TABLE cursor_ts_event (
 
 async fn seeded_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::sql::raw_execute_pool(DDL, Vec::new(), &pool)
+    sql::raw_execute_pool(DDL, Vec::new(), &pool)
         .await
         .expect("create");
     for i in 0..7 {
@@ -67,14 +69,14 @@ async fn seeded_pool() -> Pool {
             i + 1,
             i
         );
-        rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+        sql::raw_execute_pool(&sql, Vec::new(), &pool)
             .await
             .expect("insert");
     }
     pool
 }
 
-async fn get(pool: &Pool, uri: &str) -> (StatusCode, serde_json::Value) {
+async fn get(pool: &Pool, uri: &str) -> (StatusCode, Value) {
     let app = ViewSet::for_model(Event::SCHEMA, FIELDS)
         .allow_anonymous()
         .cursor_pagination("occurred_at")
@@ -91,10 +93,10 @@ async fn get(pool: &Pool, uri: &str) -> (StatusCode, serde_json::Value) {
         .await
         .expect("request");
     let status = res.status();
-    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+    let body = body::to_bytes(res.into_body(), 1 << 20)
         .await
         .expect("body");
-    let json = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+    let json = serde_json::from_slice(&body).unwrap_or(Value::Null);
     (status, json)
 }
 
@@ -204,10 +206,10 @@ async fn a_projection_containing_the_cursor_and_pk_still_serves() {
         .await
         .expect("request");
     assert_eq!(res.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+    let body = body::to_bytes(res.into_body(), 1 << 20)
         .await
         .expect("body");
-    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let json: Value = serde_json::from_slice(&body).unwrap();
     assert!(
         json["next"].is_string(),
         "a projection that keeps the cursor and the pk must still issue a token: {json}"
@@ -254,7 +256,7 @@ fn an_unknown_column_is_refused_at_build_time() {
 /// boundaries fall *inside* a tie group rather than between groups.
 async fn tied_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::sql::raw_execute_pool(DDL, Vec::new(), &pool)
+    sql::raw_execute_pool(DDL, Vec::new(), &pool)
         .await
         .expect("create");
     for i in 0..9 {
@@ -275,7 +277,7 @@ async fn tied_pool() -> Pool {
              VALUES ('e{i}', '2026-09-1{}T10:00:00.000000+00:00', {i}.5)",
             i / 3 + 1
         );
-        rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+        sql::raw_execute_pool(&sql, Vec::new(), &pool)
             .await
             .expect("insert");
     }
@@ -310,13 +312,10 @@ async fn paging_through_tied_timestamps_visits_every_row() {
                 .await
                 .expect("request");
             let status = res.status();
-            let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            let body = body::to_bytes(res.into_body(), 1 << 20)
                 .await
                 .expect("body");
-            (
-                status,
-                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-            )
+            (status, serde_json::from_slice::<Value>(&body).unwrap())
         }
     };
 
@@ -379,10 +378,10 @@ async fn paging_descending_through_ties_visits_every_row() {
             .await
             .expect("request");
         assert_eq!(res.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        let bytes = body::to_bytes(res.into_body(), 1 << 20)
             .await
             .expect("body");
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
         for row in body["results"].as_array().expect("results") {
             seen.push(row["label"].as_str().unwrap_or_default().to_owned());
         }
@@ -449,7 +448,7 @@ const MAX_PAGES: usize = 20;
 /// Nine rows in the legacy spelling, three per timestamp.
 async fn legacy_shape_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::sql::raw_execute_pool(DDL, Vec::new(), &pool)
+    sql::raw_execute_pool(DDL, Vec::new(), &pool)
         .await
         .expect("create");
     for i in 0..9 {
@@ -460,7 +459,7 @@ async fn legacy_shape_pool() -> Pool {
              VALUES ('e{i}', '2026-09-1{}T10:00:00+00:00', {i}.5)",
             i / 3 + 1
         );
-        rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+        sql::raw_execute_pool(&sql, Vec::new(), &pool)
             .await
             .expect("insert");
     }
@@ -487,8 +486,8 @@ async fn walk_all_labels(pool: &Pool) -> Vec<String> {
             )
             .await
             .expect("request");
-        let body: serde_json::Value = serde_json::from_slice(
-            &axum::body::to_bytes(res.into_body(), 1 << 20)
+        let body: Value = serde_json::from_slice(
+            &body::to_bytes(res.into_body(), 1 << 20)
                 .await
                 .expect("body"),
         )

@@ -4,19 +4,25 @@
 //!
 //! Env vars are process-global, so every test holds [`SUITE`].
 
+use axum::response::Response;
+use axum::Router;
+use rustango::server::Builder;
+use rustango::storage::BoxedStorage;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::{env, fs};
+use tokio::sync::Mutex;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use rustango::core::tenant::Org;
-use rustango::sql::sqlx;
+use rustango::sql::{sqlx, SqlitePool};
 use rustango::tenancy::admin::TenantAdminBuilder;
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::{branding, HeaderResolver, TenantPools};
 use tower::ServiceExt as _;
 
-static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SUITE: Mutex<()> = Mutex::const_new(());
 static UNIQ: AtomicU64 = AtomicU64::new(0);
 
 /// A real 1x1 PNG.
@@ -44,11 +50,11 @@ fn unique(prefix: &str) -> String {
 
 fn clear_op_env() {
     for v in OP_ENV {
-        std::env::remove_var(v);
+        env::remove_var(v);
     }
 }
 
-async fn send(app: &axum::Router, host: &str, uri: &str) -> axum::response::Response {
+async fn send(app: &Router, host: &str, uri: &str) -> Response {
     let req = Request::builder()
         .uri(uri)
         .header("host", host)
@@ -58,7 +64,7 @@ async fn send(app: &axum::Router, host: &str, uri: &str) -> axum::response::Resp
     app.clone().oneshot(req).await.unwrap()
 }
 
-async fn text(resp: axum::response::Response) -> String {
+async fn text(resp: Response) -> String {
     let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
     String::from_utf8_lossy(&bytes).into_owned()
 }
@@ -77,7 +83,7 @@ struct Tenant {
     url: String,
     slug: String,
     pools: Arc<TenantPools<sqlx::Sqlite>>,
-    pool: rustango::sql::SqlitePool,
+    pool: SqlitePool,
     _tmp: tempfile::TempDir,
 }
 
@@ -89,14 +95,12 @@ async fn tenant() -> Tenant {
 /// [`tenant`], reached at `<apex>/<slug>` when `prefixed`, else on its host.
 async fn tenant_at(prefixed: bool) -> Tenant {
     let tmp = tempfile::tempdir().expect("tempdir");
-    std::env::set_var(branding::BRAND_STORAGE_ROOT_ENV, tmp.path().join("brand"));
+    env::set_var(branding::BRAND_STORAGE_ROOT_ENV, tmp.path().join("brand"));
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = rustango::sql::SqlitePool::connect(&url)
-        .await
-        .expect("connect");
+    let pool = SqlitePool::connect(&url).await.expect("connect");
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(pool.clone()));
     let migrations = tmp.path().join("migrations");
-    std::fs::create_dir_all(&migrations).unwrap();
+    fs::create_dir_all(&migrations).unwrap();
     let mut buf: Vec<u8> = Vec::new();
     rustango::tenancy::manage::run_with_writer(
         pools.as_ref(),
@@ -149,7 +153,7 @@ async fn tenant_at(prefixed: bool) -> Tenant {
 }
 
 /// GET `src` on `host`: it must be the stored PNG.
-async fn assert_png(app: &axum::Router, host: &str, src: &str) {
+async fn assert_png(app: &Router, host: &str, src: &str) {
     let resp = send(app, host, src).await;
     assert_eq!(resp.status(), StatusCode::OK, "GET {src} on {host}");
     let ct = resp.headers()[header::CONTENT_TYPE]
@@ -167,7 +171,7 @@ async fn assert_png(app: &axum::Router, host: &str, src: &str) {
 async fn tenant_login_brand_images_load_under_default_routes() {
     let _g = SUITE.lock().await;
     let t = tenant().await;
-    let app = rustango::server::Builder::from_pool(t.pool.clone(), t.url.clone(), "localhost")
+    let app = Builder::from_pool(t.pool.clone(), t.url.clone(), "localhost")
         .into_router()
         .await
         .expect("assemble");
@@ -184,7 +188,7 @@ async fn tenant_login_brand_images_load_under_default_routes() {
     );
     assert_png(&app, &host, &logo).await;
     assert_png(&app, &host, &favicon).await;
-    std::env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
+    env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
 }
 
 /// A path-prefix tenant's sign-in page links a logo and favicon the apex
@@ -193,7 +197,7 @@ async fn tenant_login_brand_images_load_under_default_routes() {
 async fn prefix_tenant_brand_images_load_on_the_apex() {
     let _g = SUITE.lock().await;
     let t = tenant_at(true).await;
-    let app = rustango::server::Builder::from_pool(t.pool.clone(), t.url.clone(), "localhost")
+    let app = Builder::from_pool(t.pool.clone(), t.url.clone(), "localhost")
         .into_router()
         .await
         .expect("assemble");
@@ -214,7 +218,7 @@ async fn prefix_tenant_brand_images_load_on_the_apex() {
     // The console serves every tenant's assets at its own brand URL.
     let console = logo.replacen(&format!("/{}/_brand/", t.slug), "/__brand__/", 1);
     assert_png(&app, "localhost", &console).await;
-    std::env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
+    env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
 }
 
 /// The tenant admin on its own, as `run-server` mounts it on the apex:
@@ -240,7 +244,7 @@ async fn prefix_tenant_admin_serves_its_favicon() {
         "favicon under the prefix: {favicon}"
     );
     assert_png(&app, "localhost", &favicon).await;
-    std::env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
+    env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
 }
 
 /// `Builder::brand_storage` serves tenant assets from that disk, not the
@@ -249,19 +253,15 @@ async fn prefix_tenant_admin_serves_its_favicon() {
 async fn builder_brand_storage_serves_from_the_given_disk() {
     let _g = SUITE.lock().await;
     let t = tenant().await;
-    let local = std::path::PathBuf::from(std::env::var(branding::BRAND_STORAGE_ROOT_ENV).unwrap());
-    let shared: rustango::storage::BoxedStorage =
-        Arc::new(rustango::storage::InMemoryStorage::new());
+    let local = std::path::PathBuf::from(env::var(branding::BRAND_STORAGE_ROOT_ENV).unwrap());
+    let shared: BoxedStorage = Arc::new(rustango::storage::InMemoryStorage::new());
     for entry in std::fs::read_dir(local.join(&t.slug)).unwrap() {
         let path = entry.unwrap().path();
         let key = format!("{}/{}", t.slug, path.file_name().unwrap().to_string_lossy());
-        shared
-            .save(&key, &std::fs::read(&path).unwrap())
-            .await
-            .unwrap();
+        shared.save(&key, &fs::read(&path).unwrap()).await.unwrap();
     }
-    std::fs::remove_dir_all(&local).unwrap();
-    let app = rustango::server::Builder::from_pool(t.pool.clone(), t.url.clone(), "localhost")
+    fs::remove_dir_all(&local).unwrap();
+    let app = Builder::from_pool(t.pool.clone(), t.url.clone(), "localhost")
         .brand_storage(shared)
         .into_router()
         .await
@@ -270,7 +270,7 @@ async fn builder_brand_storage_serves_from_the_given_disk() {
     let html = text(send(&app, &host, "/login").await).await;
     let logo = attr_after(&html, "class=\"brand-logo\"", "src").expect("logo img");
     assert_png(&app, &host, &logo).await;
-    std::env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
+    env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
 }
 
 /// Tenant admin pages use the tenant favicon, not only the sign-in page.
@@ -292,7 +292,7 @@ async fn tenant_admin_pages_use_the_tenant_favicon() {
         "tenant favicon linked: {favicon}"
     );
     assert_png(&app, &host, &favicon).await;
-    std::env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
+    env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
 }
 
 /// A `brand_url` with a trailing slash links and serves `/_brand/...`, not `//`.
@@ -314,19 +314,17 @@ async fn brand_url_with_a_trailing_slash_still_serves() {
         "no `//`: {favicon}"
     );
     assert_png(&app, &host, &favicon).await;
-    std::env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
+    env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
 }
 
 const PREFIX: &str = "/ops";
 
 /// The console, nested under [`PREFIX`], built after the env is set.
-async fn console() -> (axum::Router, tempfile::TempDir) {
+async fn console() -> (Router, tempfile::TempDir) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = rustango::sql::SqlitePool::connect(&url)
-        .await
-        .expect("connect");
-    let storage: rustango::storage::BoxedStorage = Arc::new(rustango::storage::LocalStorage::new(
+    let pool = SqlitePool::connect(&url).await.expect("connect");
+    let storage: BoxedStorage = Arc::new(rustango::storage::LocalStorage::new(
         tmp.path().join("brand"),
     ));
     let console = OperatorConsole::new(
@@ -336,10 +334,10 @@ async fn console() -> (axum::Router, tempfile::TempDir) {
     .read_only()
     .brand_storage(storage)
     .router();
-    (axum::Router::new().nest(PREFIX, console), tmp)
+    (Router::new().nest(PREFIX, console), tmp)
 }
 
-async fn console_logo(app: &axum::Router) -> String {
+async fn console_logo(app: &Router) -> String {
     let resp = send(app, "localhost", &format!("{PREFIX}/login")).await;
     assert_eq!(resp.status(), StatusCode::OK);
     attr_after(&text(resp).await, "class=\"brand-logo\"", "src").expect("console logo img")
@@ -347,7 +345,7 @@ async fn console_logo(app: &axum::Router) -> String {
 
 fn write_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> String {
     let p = dir.join(name);
-    std::fs::write(&p, bytes).unwrap();
+    fs::write(&p, bytes).unwrap();
     p.display().to_string()
 }
 
@@ -358,7 +356,7 @@ async fn console_serves_a_local_logo_file() {
     let _g = SUITE.lock().await;
     clear_op_env();
     let files = tempfile::tempdir().unwrap();
-    std::env::set_var(
+    env::set_var(
         "RUSTANGO_OPERATOR_LOGO_PATH",
         write_file(files.path(), "acme.png", PNG),
     );
@@ -400,9 +398,9 @@ async fn console_refuses_a_bad_logo_file() {
     let missing = files.path().join("nope.png").display().to_string();
     for (path, max) in [(svg, None), (big, Some("16")), (missing, None)] {
         clear_op_env();
-        std::env::set_var("RUSTANGO_OPERATOR_LOGO_PATH", &path);
+        env::set_var("RUSTANGO_OPERATOR_LOGO_PATH", &path);
         if let Some(m) = max {
-            std::env::set_var(branding::MAX_BRAND_BYTES_ENV, m);
+            env::set_var(branding::MAX_BRAND_BYTES_ENV, m);
         }
         let (app, _tmp) = console().await;
         clear_op_env();
@@ -417,11 +415,11 @@ async fn console_logo_url_beats_logo_path() {
     let _g = SUITE.lock().await;
     clear_op_env();
     let files = tempfile::tempdir().unwrap();
-    std::env::set_var(
+    env::set_var(
         "RUSTANGO_OPERATOR_LOGO_PATH",
         write_file(files.path(), "acme.png", PNG),
     );
-    std::env::set_var(
+    env::set_var(
         "RUSTANGO_OPERATOR_LOGO_URL",
         "https://cdn.example.com/l.png",
     );

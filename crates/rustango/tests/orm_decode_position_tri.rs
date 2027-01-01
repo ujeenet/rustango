@@ -9,7 +9,7 @@
 use rustango::core::SelectQuery;
 use rustango::prelude::*;
 use rustango::sql::{DialectKind, ForeignKey, Pool};
-use rustango::{tri_dialect_test, Model};
+use rustango::{sql, tri_dialect_test, Model};
 
 /// Declared `a, b, c`; the table is created `c, b, a`.
 #[derive(Model, Debug, Clone, PartialEq)]
@@ -60,7 +60,7 @@ pub struct TextyNull {
 }
 
 async fn raw(pool: &Pool, sql: &str) {
-    rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
+    sql::raw_execute_pool(sql, Vec::new(), pool)
         .await
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
@@ -222,7 +222,7 @@ async fn reordered_projection_reads_by_name(pool: &Pool) {
         .compile()
         .expect("order")
         .order_by;
-    let rows: Vec<Swap> = rustango::sql::select_rows_pool_with_related(&q, pool)
+    let rows: Vec<Swap> = sql::select_rows_pool_with_related(&q, pool)
         .await
         .expect("fetch");
     assert_eq!(rows, (1..=3).map(swap).collect::<Vec<_>>());

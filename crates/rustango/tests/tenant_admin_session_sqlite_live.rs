@@ -2,20 +2,31 @@
 //! Tenant admin sessions end on a password change, for tenant
 //! users and for operator impersonation. SQLite, no service.
 
+use axum::http::request::Parts;
+use axum::response::Response;
+use axum::{body, Router};
+use rustango::auth::{passwords, signed_cookie, UserId};
+use rustango::core::SqlValue;
+use rustango::server::Builder;
 use rustango::tenancy::operator_console::OperatorConsole;
+use rustango::testkit::assertions::QueryCounter;
+use rustango::testkit::CaptureWriter;
+use rustango::{tenancy, testkit};
+use serde_json::Value;
+use std::time::{Duration, Instant};
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use rustango::admin::AdminSession;
 use rustango::auth::object_permissions::Actor;
 use rustango::auth::user::User;
-use rustango::core::tenant::Org;
-use rustango::sql::{sqlx, FetcherPool as _};
+use rustango::core::tenant::{BackendKind, Org, StorageMode, TenantSlug};
+use rustango::sql::{sqlx, FetcherPool as _, Pool, SqlitePool};
 use rustango::tenancy::tenant_console::{
     encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
@@ -34,9 +45,9 @@ static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// What a user detail page saw: the audit source token, the admin session
 /// and the hooks' actor.
 type Seen = (String, Option<AdminSession>, Actor);
-static SEEN: std::sync::Mutex<Vec<Seen>> = std::sync::Mutex::new(Vec::new());
+static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
 
-fn record_actor(parts: &axum::http::request::Parts, _: Option<&serde_json::Value>) -> bool {
+fn record_actor(parts: &Parts, _: Option<&Value>) -> bool {
     let source = rustango::orm::audit::current_source().as_token();
     let session = parts.extensions.get::<AdminSession>().cloned();
     SEEN.lock()
@@ -55,14 +66,14 @@ fn unique(prefix: &str) -> String {
 }
 
 struct Env {
-    admin: axum::Router,
+    admin: Router,
     pools: Arc<TenantPools<sqlx::Sqlite>>,
-    registry: rustango::sql::Pool,
-    tenant: rustango::sql::Pool,
+    registry: Pool,
+    tenant: Pool,
     secret: SessionSecret,
     slug: String,
     /// Slug and org id, as tenant cookies bind them.
-    bound: rustango::core::tenant::TenantSlug,
+    bound: TenantSlug,
     host: String,
     reg_url: String,
     _dir: tempfile::TempDir,
@@ -77,9 +88,7 @@ async fn boot() -> Env {
     let reg_url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
     let tenant_url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(
-        rustango::sql::SqlitePool::connect(&reg_url)
-            .await
-            .expect("registry"),
+        SqlitePool::connect(&reg_url).await.expect("registry"),
     ));
     let migrations = dir.path().join("migrations");
     std::fs::create_dir_all(&migrations).unwrap();
@@ -97,20 +106,18 @@ async fn boot() -> Env {
 
     let slug = unique("t");
     let host = format!("{slug}.app.test");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.clone();
-        o.storage_mode = rustango::core::tenant::StorageMode::Database;
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = BackendKind::Sqlite;
         o.database_url = Some(tenant_url.clone());
         o.host_pattern = Some(host.clone());
     });
     org.insert(&registry).await.expect("seed org");
-    let bound = rustango::core::tenant::TenantSlug::of(&org).expect("org id");
+    let bound = TenantSlug::of(&org).expect("org id");
 
-    let tenant = rustango::sql::Pool::connect(&tenant_url)
-        .await
-        .expect("tenant");
-    rustango::testkit::create_tables_for::<User>(&tenant)
+    let tenant = Pool::connect(&tenant_url).await.expect("tenant");
+    testkit::create_tables_for::<User>(&tenant)
         .await
         .expect("users table");
 
@@ -139,7 +146,7 @@ async fn boot() -> Env {
 }
 
 impl Env {
-    async fn post(&self, uri: &str, cookie: &str, body: &str) -> axum::response::Response {
+    async fn post(&self, uri: &str, cookie: &str, body: &str) -> Response {
         self.admin
             .clone()
             .oneshot(
@@ -157,7 +164,7 @@ impl Env {
             .unwrap()
     }
 
-    async fn get(&self, uri: &str, cookie: &str) -> axum::response::Response {
+    async fn get(&self, uri: &str, cookie: &str) -> Response {
         self.admin
             .clone()
             .oneshot(
@@ -178,15 +185,14 @@ impl Env {
 #[tokio::test]
 async fn a_password_change_in_the_login_second_ends_a_tenant_admin_session() {
     let env = boot().await;
-    let mut user = rustango::testkit::user();
+    let mut user = testkit::user();
     user.is_superuser = true;
-    user.password_hash =
-        rustango::auth::passwords::hash(&secrets::password("first-password")).unwrap();
+    user.password_hash = passwords::hash(&secrets::password("first-password")).unwrap();
     user.insert(&env.tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
 
     let login = TenantSessionPayload::new(
-        rustango::auth::UserId::new(uid),
+        UserId::new(uid),
         &env.bound,
         3600,
         PasswordFingerprint::of(&env.secret, &user.password_hash),
@@ -198,8 +204,7 @@ async fn a_password_change_in_the_login_second_ends_a_tenant_admin_session() {
         "the session works before the change"
     );
 
-    user.password_hash =
-        rustango::auth::passwords::hash(&secrets::password("second-password")).unwrap();
+    user.password_hash = passwords::hash(&secrets::password("second-password")).unwrap();
     user.password_changed_at = chrono::DateTime::from_timestamp(login.iat, 999_000_000);
     user.save(&env.tenant).await.expect("change password");
 
@@ -212,12 +217,9 @@ async fn a_password_change_in_the_login_second_ends_a_tenant_admin_session() {
 }
 
 /// Log an operator into the console: the operator, the console and its cookie.
-async fn console_session(env: &Env) -> (Operator, axum::Router, String) {
+async fn console_session(env: &Env) -> (Operator, Router, String) {
     let password = &secrets::password("operator-password-1");
-    let mut op = Operator::new(
-        unique("op"),
-        rustango::auth::passwords::hash(password).unwrap(),
-    );
+    let mut op = Operator::new(unique("op"), passwords::hash(password).unwrap());
     op.insert(&env.registry).await.expect("seed operator");
 
     let console = OperatorConsole::new(
@@ -250,7 +252,7 @@ async fn console_session(env: &Env) -> (Operator, axum::Router, String) {
                 .unwrap()
         }
     };
-    let first = |resp: &axum::response::Response, name| {
+    let first = |resp: &Response, name| {
         resp.headers()
             .get(name)
             .unwrap_or_else(|| panic!("response has {name}"))
@@ -294,7 +296,7 @@ async fn start_impersonation(env: &Env) -> (Operator, String) {
                 .unwrap()
         }
     };
-    let first = |resp: &axum::response::Response, name| {
+    let first = |resp: &Response, name| {
         resp.headers()
             .get(name)
             .unwrap_or_else(|| panic!("response has {name}"))
@@ -341,8 +343,8 @@ async fn impersonating_a_port_routed_org_lands_on_its_port() {
 async fn the_handoff_uses_https_when_cookies_are_secure() {
     let env = boot().await;
     // Process-wide and set once; skip if an earlier test fixed it off.
-    let ours = rustango::auth::signed_cookie::set_secure_cookies(true);
-    if (!ours && !rustango::auth::signed_cookie::secure_cookies())
+    let ours = signed_cookie::set_secure_cookies(true);
+    if (!ours && !signed_cookie::secure_cookies())
         || std::env::var("RUSTANGO_TENANT_SCHEME").is_ok_and(|s| !s.is_empty())
     {
         return;
@@ -358,7 +360,7 @@ async fn the_handoff_uses_https_when_cookies_are_secure() {
 #[tokio::test]
 async fn the_handoff_token_is_not_logged() {
     let env = boot().await;
-    let out = rustango::testkit::CaptureWriter::default();
+    let out = CaptureWriter::default();
     let writer = out.clone();
     let sub = tracing_subscriber::fmt()
         .with_ansi(false)
@@ -388,7 +390,7 @@ async fn a_path_prefix_tenant_admin_is_served_under_its_prefix() {
         .remove(0);
     org.path_prefix = Some("/acme".into());
     org.save(&env.registry).await.expect("set prefix");
-    rustango::tenancy::invalidate_org_cache();
+    tenancy::invalidate_org_cache();
 
     let (_, location) = start_impersonation(&env).await;
     assert!(
@@ -419,7 +421,7 @@ async fn a_path_prefix_tenant_admin_is_served_under_its_prefix() {
     let page = env.get("/acme/__admin/", &cookie).await;
     assert_eq!(page.status(), StatusCode::OK);
     // On the apex path prefix too, the hooks see the impersonated tenant.
-    let mut seen_user = rustango::testkit::user();
+    let mut seen_user = testkit::user();
     seen_user.username = "prefix-seen".into();
     seen_user.insert(&env.tenant).await.expect("seed user");
     let uid = seen_user.id.get().copied().unwrap();
@@ -433,9 +435,7 @@ async fn a_path_prefix_tenant_admin_is_served_under_its_prefix() {
         matches!(&actor, Actor::Operator { impersonating: Some(t), .. } if *t == env.slug),
         "{actor:?}"
     );
-    let html = axum::body::to_bytes(page.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let html = body::to_bytes(page.into_body(), usize::MAX).await.unwrap();
     let html = String::from_utf8_lossy(&html);
     // The sidebar link is the full route, not `{admin_prefix}{route}`.
     assert!(
@@ -461,9 +461,8 @@ async fn a_path_prefix_tenant_admin_is_served_under_its_prefix() {
     assert_eq!(paths, ["/acme", "/"], "end-impersonation clears");
 
     // Login and logout use the prefix path too.
-    let mut user = rustango::testkit::user();
-    user.password_hash =
-        rustango::auth::passwords::hash(&secrets::password("first-password")).unwrap();
+    let mut user = testkit::user();
+    user.password_hash = passwords::hash(&secrets::password("first-password")).unwrap();
     user.insert(&env.tenant).await.expect("seed user");
     let login = env
         .post(
@@ -484,7 +483,7 @@ async fn a_path_prefix_tenant_admin_is_served_under_its_prefix() {
 }
 
 /// The `Path` of every tenant session `Set-Cookie` on `resp`.
-fn session_cookie_paths(resp: &axum::response::Response) -> Vec<String> {
+fn session_cookie_paths(resp: &Response) -> Vec<String> {
     resp.headers()
         .get_all("set-cookie")
         .iter()
@@ -513,19 +512,14 @@ async fn a_builder_serves_a_path_prefix_tenant_on_its_apex() {
     org.host_pattern = None;
     org.path_prefix = Some("/acme".into());
     org.save(&env.registry).await.expect("set prefix");
-    rustango::tenancy::invalidate_org_cache();
+    tenancy::invalidate_org_cache();
 
     let password = &secrets::password("operator-password-1");
-    let mut op = Operator::new(
-        unique("op"),
-        rustango::auth::passwords::hash(password).unwrap(),
-    );
+    let mut op = Operator::new(unique("op"), passwords::hash(password).unwrap());
     op.insert(&env.registry).await.expect("seed operator");
 
-    let registry = rustango::sql::SqlitePool::connect(&env.reg_url)
-        .await
-        .unwrap();
-    let app = rustango::server::Builder::from_pool(registry, env.reg_url.clone(), "apex.test")
+    let registry = SqlitePool::connect(&env.reg_url).await.unwrap();
+    let app = Builder::from_pool(registry, env.reg_url.clone(), "apex.test")
         .routes(RouteConfig::legacy())
         .into_router()
         .await
@@ -548,7 +542,7 @@ async fn a_builder_serves_a_path_prefix_tenant_on_its_apex() {
             .unwrap()
         }
     };
-    let header_of = |resp: &axum::response::Response, name| {
+    let header_of = |resp: &Response, name| {
         resp.headers()
             .get(name)
             .unwrap_or_else(|| panic!("{} has no {name}", resp.status()))
@@ -622,7 +616,7 @@ async fn a_builder_serves_a_path_prefix_tenant_on_its_apex() {
     // With a host of its own too, its prefixed admin is served there.
     org.host_pattern = Some(env.host.clone());
     org.save(&env.registry).await.expect("set host");
-    rustango::tenancy::invalidate_org_cache();
+    tenancy::invalidate_org_cache();
     let anon = send(
         "GET",
         &env.host,
@@ -636,16 +630,14 @@ async fn a_builder_serves_a_path_prefix_tenant_on_its_apex() {
 }
 
 /// A seeded operator and a `server::Builder` app on apex `apex.test`.
-async fn builder_app(env: &Env) -> (Operator, axum::Router) {
+async fn builder_app(env: &Env) -> (Operator, Router) {
     let mut op = Operator::new(
         unique("op"),
-        rustango::auth::passwords::hash(&secrets::password("operator-password-1")).unwrap(),
+        passwords::hash(&secrets::password("operator-password-1")).unwrap(),
     );
     op.insert(&env.registry).await.expect("seed operator");
-    let registry = rustango::sql::SqlitePool::connect(&env.reg_url)
-        .await
-        .unwrap();
-    let app = rustango::server::Builder::from_pool(registry, env.reg_url.clone(), "apex.test")
+    let registry = SqlitePool::connect(&env.reg_url).await.unwrap();
+    let app = Builder::from_pool(registry, env.reg_url.clone(), "apex.test")
         .routes(RouteConfig::legacy())
         .into_router()
         .await
@@ -654,12 +646,12 @@ async fn builder_app(env: &Env) -> (Operator, axum::Router) {
 }
 
 async fn apex_request(
-    app: &axum::Router,
+    app: &Router,
     method: &str,
     uri: &str,
     cookie: &str,
     body: String,
-) -> axum::response::Response {
+) -> Response {
     app.clone()
         .oneshot(
             Request::builder()
@@ -677,10 +669,8 @@ async fn apex_request(
 }
 
 /// The page an admin `GET` answers, as text.
-async fn page(res: axum::response::Response) -> String {
-    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap();
+async fn page(res: Response) -> String {
+    let bytes = body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
@@ -699,12 +689,11 @@ async fn the_tenant_admin_names_itself_one_way_and_takes_the_org_color() {
     org.brand_name = None;
     org.primary_color = Some("#123456".into());
     org.save(&env.registry).await.expect("brand org");
-    rustango::tenancy::invalidate_org_cache();
-    let mut user = rustango::testkit::user();
+    tenancy::invalidate_org_cache();
+    let mut user = testkit::user();
     user.username = "brand-boss".into();
     user.is_superuser = true;
-    user.password_hash =
-        rustango::auth::passwords::hash(&secrets::password("brand-password-1")).unwrap();
+    user.password_hash = passwords::hash(&secrets::password("brand-password-1")).unwrap();
     user.insert(&env.tenant).await.expect("seed user");
     let login = TenantSessionPayload::new(
         user.user_id().unwrap(),
@@ -740,7 +729,7 @@ async fn the_tenant_admin_names_itself_one_way_and_takes_the_org_color() {
     .with_session(env.secret.clone())
     .title("Acme Admin")
     .build();
-    let get = |app: axum::Router| {
+    let get = |app: Router| {
         let req = Request::builder()
             .uri("/__admin/")
             .header(header::HOST, &env.host)
@@ -756,11 +745,9 @@ async fn the_tenant_admin_names_itself_one_way_and_takes_the_org_color() {
     org.host_pattern = None;
     org.path_prefix = Some("/acme".into());
     org.save(&env.registry).await.expect("prefix org");
-    rustango::tenancy::invalidate_org_cache();
-    let registry = rustango::sql::SqlitePool::connect(&env.reg_url)
-        .await
-        .unwrap();
-    let app = rustango::server::Builder::from_pool(registry, env.reg_url.clone(), "apex.test")
+    tenancy::invalidate_org_cache();
+    let registry = SqlitePool::connect(&env.reg_url).await.unwrap();
+    let app = Builder::from_pool(registry, env.reg_url.clone(), "apex.test")
         .routes(RouteConfig::legacy())
         .admin_title("Acme Admin")
         .into_router()
@@ -804,10 +791,10 @@ async fn a_console_route_wins_over_a_tenant_prefix() {
     org.host_pattern = None;
     org.path_prefix = Some("/orgs".into());
     org.save(&env.registry).await.expect("set prefix");
-    rustango::tenancy::invalidate_org_cache();
+    tenancy::invalidate_org_cache();
     let (op, app) = builder_app(&env).await;
 
-    let out = rustango::testkit::CaptureWriter::default();
+    let out = CaptureWriter::default();
     let writer = out.clone();
     let sub = tracing_subscriber::fmt()
         .with_ansi(false)
@@ -833,9 +820,7 @@ async fn a_console_route_wins_over_a_tenant_prefix() {
     for _ in 0..2 {
         let page = apex_request(&app, "GET", "/orgs", &cookie, String::new()).await;
         assert_eq!(page.status(), StatusCode::OK);
-        let html = axum::body::to_bytes(page.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let html = body::to_bytes(page.into_body(), usize::MAX).await.unwrap();
         assert!(
             String::from_utf8_lossy(&html).contains(&env.slug),
             "not the console's tenant list"
@@ -844,9 +829,9 @@ async fn a_console_route_wins_over_a_tenant_prefix() {
     // The shadow check logs from a spawned task: wait for it, then make
     // sure it warned once, not once per request.
     let warned = |s: &str| s.matches("shadowed by an operator console route").count();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while warned(&out.contents()) == 0 && std::time::Instant::now() < deadline {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while warned(&out.contents()) == 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let logged = out.contents();
     assert_eq!(warned(&logged), 1, "{logged}");
@@ -864,13 +849,13 @@ async fn apex_requests_do_not_query_the_registry_each_time() {
     for path in paths {
         apex_request(&app, "GET", path, "", String::new()).await;
     }
-    let queries = rustango::testkit::assertions::QueryCounter::scope(async {
+    let queries = QueryCounter::scope(async {
         for _ in 0..5 {
             for path in paths {
                 apex_request(&app, "GET", path, "", String::new()).await;
             }
         }
-        rustango::testkit::assertions::QueryCounter::current()
+        QueryCounter::current()
     })
     .await;
     assert_eq!(queries, 0, "registry queries for 15 cached apex requests");
@@ -882,7 +867,7 @@ async fn apex_requests_do_not_query_the_registry_each_time() {
 async fn an_operator_password_change_ends_their_impersonation_session() {
     let env = boot().await;
     let (mut op, location) = start_impersonation(&env).await;
-    let first = |resp: &axum::response::Response, name| {
+    let first = |resp: &Response, name| {
         resp.headers()
             .get(name)
             .unwrap_or_else(|| panic!("response has {name}"))
@@ -907,9 +892,7 @@ async fn an_operator_password_change_ends_their_impersonation_session() {
         "the impersonation session works before the change"
     );
     // The sidebar names the operator by id, not by a name.
-    let html = axum::body::to_bytes(index.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let html = body::to_bytes(index.into_body(), usize::MAX).await.unwrap();
     let html = String::from_utf8_lossy(&html);
     let op_id = op.id.get().copied().unwrap();
     assert!(
@@ -920,8 +903,7 @@ async fn an_operator_password_change_ends_their_impersonation_session() {
     );
 
     // A reset: new hash, stamped now.
-    op.password_hash =
-        rustango::auth::passwords::hash(&secrets::password("operator-password-2")).unwrap();
+    op.password_hash = passwords::hash(&secrets::password("operator-password-2")).unwrap();
     op.password_changed_at = Some(chrono::Utc::now());
     op.save(&env.registry).await.expect("reset password");
 
@@ -1029,7 +1011,7 @@ fn admin_with_jti(
     env: &Env,
     store: Arc<dyn rustango::auth::jti_store::JtiStore>,
     store_first: bool,
-) -> axum::Router {
+) -> Router {
     let reg_url = format!(
         "sqlite://{}?mode=rwc",
         env._dir.path().join("reg.db").display()
@@ -1100,14 +1082,13 @@ async fn a_plugged_jti_store_backs_the_impersonation_revoke() {
 #[tokio::test]
 async fn a_short_new_password_is_refused_by_the_tenant_admin() {
     let env = boot().await;
-    let mut user = rustango::testkit::user();
+    let mut user = testkit::user();
     user.is_superuser = true;
-    user.password_hash =
-        rustango::auth::passwords::hash(&secrets::password("first-password")).unwrap();
+    user.password_hash = passwords::hash(&secrets::password("first-password")).unwrap();
     user.insert(&env.tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
     let login = TenantSessionPayload::new(
-        rustango::auth::UserId::new(uid),
+        UserId::new(uid),
         &env.bound,
         3600,
         PasswordFingerprint::of(&env.secret, &user.password_hash),
@@ -1144,7 +1125,7 @@ async fn a_short_new_password_is_refused_by_the_tenant_admin() {
     );
     let stored: Vec<User> = User::objects().fetch(&env.tenant).await.unwrap();
     assert!(
-        rustango::auth::passwords::verify(
+        passwords::verify(
             &secrets::password("first-password"),
             &stored[0].password_hash
         )
@@ -1160,14 +1141,13 @@ async fn tenant_pages_pass_a_strict_csp() {
     use rustango::testkit::{assert_strict_csp_page, with_strict_csp};
     let env = boot().await;
     let app = with_strict_csp(env.admin.clone());
-    let mut user = rustango::testkit::user();
+    let mut user = testkit::user();
     user.is_superuser = true;
-    user.password_hash =
-        rustango::auth::passwords::hash(&secrets::password("first-password")).unwrap();
+    user.password_hash = passwords::hash(&secrets::password("first-password")).unwrap();
     user.insert(&env.tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
     let login = TenantSessionPayload::new(
-        rustango::auth::UserId::new(uid),
+        UserId::new(uid),
         &env.bound,
         3600,
         PasswordFingerprint::of(&env.secret, &user.password_hash),
@@ -1229,7 +1209,6 @@ async fn tenant_pages_pass_a_strict_csp() {
 /// port another tenant routes on.
 #[tokio::test]
 async fn api_create_tenant_checks_the_host() {
-    use rustango::core::tenant::{BackendKind, StorageMode};
     use rustango::tenancy::manage::api::{create_tenant, CreateTenantOpts};
     use rustango::tenancy::TenancyError;
     let env = boot().await;
@@ -1293,7 +1272,7 @@ async fn an_impersonation_is_attributed_to_the_operator_id() {
     let env = boot().await;
     let (op, location) = start_impersonation(&env).await;
     let op_id = op.id.get().copied().unwrap();
-    let mut user = rustango::testkit::user();
+    let mut user = testkit::user();
     user.username = format!("operator:{}", op.username);
     user.insert(&env.tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
@@ -1346,18 +1325,15 @@ async fn a_path_prefix_tenant_login_lands_under_its_prefix() {
         .remove(0);
     org.path_prefix = Some("/t1".into());
     org.save(&env.registry).await.expect("set prefix");
-    rustango::tenancy::invalidate_org_cache();
-    let mut user = rustango::testkit::user();
-    user.password_hash =
-        rustango::auth::passwords::hash(&secrets::password("first-password")).unwrap();
+    tenancy::invalidate_org_cache();
+    let mut user = testkit::user();
+    user.password_hash = passwords::hash(&secrets::password("first-password")).unwrap();
     user.insert(&env.tenant).await.expect("seed user");
 
     // Opened directly: the form invents no `next`.
     let form = env.get("/t1/__login", "").await;
     assert_eq!(form.status(), StatusCode::OK);
-    let html = axum::body::to_bytes(form.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let html = body::to_bytes(form.into_body(), usize::MAX).await.unwrap();
     let html = String::from_utf8_lossy(&html);
     assert!(
         html.contains(r#"name="next" value="""#),
@@ -1409,17 +1385,14 @@ async fn a_path_prefix_tenant_login_lands_under_its_prefix() {
 async fn a_host_tenant_login_defaults_to_the_root() {
     let env = boot().await;
     let form = env.get("/__login", "").await;
-    let html = axum::body::to_bytes(form.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let html = body::to_bytes(form.into_body(), usize::MAX).await.unwrap();
     let html = String::from_utf8_lossy(&html);
     assert!(
         html.contains(r#"name="next" value="""#),
         "login form next: {html}"
     );
-    let mut user = rustango::testkit::user();
-    user.password_hash =
-        rustango::auth::passwords::hash(&secrets::password("first-password")).unwrap();
+    let mut user = testkit::user();
+    user.password_hash = passwords::hash(&secrets::password("first-password")).unwrap();
     user.insert(&env.tenant).await.expect("seed user");
     let resp = env
         .post(
@@ -1464,10 +1437,8 @@ async fn console_pages_speak_to_operators_and_impersonate_flashes_refusals() {
             .unwrap();
         async move { console.oneshot(req).await.unwrap() }
     };
-    let body = |resp: axum::response::Response| async move {
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
+    let body = |resp: Response| async move {
+        let bytes = body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
     };
     let edit = format!("/orgs/{}/edit", env.slug);
@@ -1520,23 +1491,28 @@ pub struct TaCtx {
     pub note: String,
 }
 
-static CTX_HOOK_ACTORS: std::sync::Mutex<Vec<Actor>> = std::sync::Mutex::new(Vec::new());
+static CTX_HOOK_ACTORS: Mutex<Vec<Actor>> = Mutex::new(Vec::new());
 
-fn ta_ctx_view(parts: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
+fn ta_ctx_view(parts: &Parts, row: Option<&Value>) -> bool {
     CTX_HOOK_ACTORS.lock().unwrap().push(Actor::of(parts));
-    row.and_then(|r| r.get("id").and_then(serde_json::Value::as_i64)) != Some(2)
+    row.and_then(|r| r.get("id").and_then(Value::as_i64)) != Some(2)
 }
 rustango::register_object_permission!("ta_ctx", "view", ta_ctx_view);
 
-type TaSeen = (Vec<rustango::core::SqlValue>, Actor, Option<String>);
-static TA_SEEN: std::sync::Mutex<Vec<TaSeen>> = std::sync::Mutex::new(Vec::new());
+type TaSeen = (Vec<SqlValue>, Actor, Option<String>);
+static TA_SEEN: Mutex<Vec<TaSeen>> = Mutex::new(Vec::new());
 
 /// Under the tenant admin, an action writes in the tenant's transaction
 /// with the checked rows, the signed-in user and the tenant.
 #[tokio::test]
 async fn a_tenant_action_gets_the_tenant_tx_rows_user_and_org() {
     use rustango::admin::{ActionCtx, ActionPerm, AdminActionFuture};
-    use rustango::core::{Assignment, Filter, Model as _, Op, SqlValue, UpdateQuery, WhereExpr};
+    use rustango::core::Assignment;
+    use rustango::core::Filter;
+    use rustango::core::Model as _;
+    use rustango::core::Op;
+    use rustango::core::UpdateQuery;
+    use rustango::core::WhereExpr;
     fn stamp(mut ctx: ActionCtx<'_>) -> AdminActionFuture<'_> {
         TA_SEEN.lock().unwrap().push((
             ctx.pks().to_vec(),
@@ -1558,7 +1534,7 @@ async fn a_tenant_action_gets_the_tenant_tx_rows_user_and_org() {
         })
     }
     let env = boot().await;
-    rustango::testkit::create_tables_for::<TaCtx>(&env.tenant)
+    testkit::create_tables_for::<TaCtx>(&env.tenant)
         .await
         .expect("ta_ctx table");
     for id in 1..=3 {
@@ -1570,12 +1546,12 @@ async fn a_tenant_action_gets_the_tenant_tx_rows_user_and_org() {
         .await
         .expect("seed");
     }
-    let mut user = rustango::testkit::user();
+    let mut user = testkit::user();
     user.is_superuser = true;
     user.insert(&env.tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
     let login = TenantSessionPayload::new(
-        rustango::auth::UserId::new(uid),
+        UserId::new(uid),
         &env.bound,
         3600,
         PasswordFingerprint::of(&env.secret, &user.password_hash),
@@ -1644,19 +1620,18 @@ async fn a_read_only_table_refuses_writes_in_the_tenant_admin() {
     org.host_pattern = None;
     org.path_prefix = Some("/acme".into());
     org.save(&env.registry).await.expect("prefix org");
-    rustango::tenancy::invalidate_org_cache();
-    let mut user = rustango::testkit::user();
+    tenancy::invalidate_org_cache();
+    let mut user = testkit::user();
     user.username = "ro-boss".into();
     user.is_superuser = true;
-    user.password_hash =
-        rustango::auth::passwords::hash(&secrets::password("ro-password-123")).unwrap();
+    user.password_hash = passwords::hash(&secrets::password("ro-password-123")).unwrap();
     user.insert(&env.tenant).await.expect("seed user");
     let create = |read_only: bool| {
         let reg_url = env.reg_url.clone();
         async move {
-            let registry = rustango::sql::SqlitePool::connect(&reg_url).await.unwrap();
-            let b = rustango::server::Builder::from_pool(registry, reg_url, "apex.test")
-                .routes(RouteConfig::legacy());
+            let registry = SqlitePool::connect(&reg_url).await.unwrap();
+            let b =
+                Builder::from_pool(registry, reg_url, "apex.test").routes(RouteConfig::legacy());
             let b = if read_only {
                 b.admin_read_only(["rustango_users"])
             } else {

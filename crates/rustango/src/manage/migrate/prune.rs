@@ -1,6 +1,11 @@
 //! `prune` and `audit-cleanup`.
 
 use super::*;
+use crate::orm::audit::Retention;
+use crate::orm::prunable;
+use crate::orm::prunable::PruneOptions;
+use std::sync::atomic::AtomicBool;
+use std::sync::{atomic, Arc};
 
 // =====================================================================
 // `manage prune` — bulk removal of stale rows from `Prunable` models.
@@ -20,40 +25,57 @@ pub(crate) struct PruneArgs {
 }
 
 pub(crate) fn parse_prune_args(args: &[String]) -> Result<PruneArgs, MigrateError> {
-    let mut out = PruneArgs::default();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--help" | "-h" => {
-                out.help = true;
-                return Ok(out);
-            }
-            "--pretend" | "--dry-run" => out.pretend = true,
-            "--model" => {
-                let v = iter.next().ok_or_else(|| missing_value("--model"))?;
-                out.only.push(v.clone());
-            }
-            "--except" => {
-                let v = iter.next().ok_or_else(|| missing_value("--except"))?;
-                out.except.push(v.clone());
-            }
-            "--batch" => {
-                let v = iter.next().ok_or_else(|| missing_value("--batch"))?;
-                out.batch = Some(v.parse().map_err(|_| {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        return Ok(PruneArgs {
+            help: true,
+            ..PruneArgs::default()
+        });
+    }
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "prune",
+            usage: "prune [--model <name>] [--except <name>] [--batch <N>] [--pretend]",
+            switches: &["--pretend", "--dry-run"],
+            valued: &["--model", "--except", "--batch"],
+            max_positionals: 0,
+        },
+    )?;
+    let names = |flag| parsed.values(flag).into_iter().map(str::to_owned).collect();
+    Ok(PruneArgs {
+        only: names("--model"),
+        except: names("--except"),
+        pretend: parsed.has("--pretend") || parsed.has("--dry-run"),
+        batch: parsed
+            .value("--batch")?
+            .map(|v| {
+                v.parse().map_err(|_| {
                     MigrateError::Validation(format!(
                         "--batch expects a number of rows from 1, got `{v}`"
                     ))
-                })?);
+                })
+            })
+            .transpose()?,
+        help: false,
+    })
+}
+
+/// Refuse a `--model` or `--except` that names no registered table: ignored,
+/// a mistyped `--except` would delete the rows it was to keep.
+pub(crate) fn check_prune_names(args: &PruneArgs) -> Result<(), MigrateError> {
+    let known = prunable::registered_names();
+    let named = args.only.iter().chain(&args.except);
+    if let Some(name) = named.into_iter().find(|n| !known.contains(&n.as_str())) {
+        return Err(MigrateError::Validation(format!(
+            "prune: no prunable table `{name}`; registered: {}",
+            if known.is_empty() {
+                "none".to_owned()
+            } else {
+                known.join(", ")
             }
-            other if other.starts_with('-') => {
-                return Err(unknown_flag(other));
-            }
-            other => {
-                return Err(unexpected_positional(other));
-            }
-        }
+        )));
     }
-    Ok(out)
+    Ok(())
 }
 
 /// `manage audit-cleanup [--days <N> | --keep-last <N>] [--yes]`: audit-log
@@ -65,30 +87,29 @@ pub(super) async fn audit_cleanup_cmd<W: Write>(
     w: &mut W,
 ) -> Result<(), MigrateError> {
     const USAGE: &str = "audit-cleanup [--days <N> | --keep-last <N>] [--yes]";
-    let (mut days, mut keep_last, mut yes) = (None, None, false);
-    let mut iter = args.iter();
-    let number = |flag: &str, v: Option<&String>| -> Result<i64, MigrateError> {
-        let raw = v.ok_or_else(|| missing_value(flag))?;
-        raw.parse::<i64>().map_err(|_| {
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "audit-cleanup",
+            usage: USAGE,
+            switches: &["--yes"],
+            valued: &["--days", "--keep-last"],
+            max_positionals: 0,
+        },
+    )?;
+    let number = |flag| -> Result<Option<i64>, MigrateError> {
+        let Some(raw) = parsed.value(flag)? else {
+            return Ok(None);
+        };
+        raw.parse().map(Some).map_err(|_| {
             MigrateError::Validation(format!("{flag} expects an integer, got `{raw}`"))
         })
     };
-    while let Some(flag) = iter.next() {
-        match flag.as_str() {
-            "--days" => days = Some(number("--days", iter.next())?),
-            "--keep-last" => keep_last = Some(number("--keep-last", iter.next())?),
-            "--yes" => yes = true,
-            "--help" | "-h" => {
-                writeln!(w, "{USAGE}")?;
-                return Ok(());
-            }
-            other => {
-                return Err(MigrateError::Validation(format!(
-                    "audit-cleanup: unexpected argument `{other}` — usage: {USAGE}"
-                )))
-            }
-        }
-    }
+    let (days, keep_last, yes) = (
+        number("--days")?,
+        number("--keep-last")?,
+        parsed.has("--yes"),
+    );
     let rule = audit_retention(days, keep_last, yes).map_err(MigrateError::Validation)?;
     let deleted = rule.prune(pool).await?;
     writeln!(w, "audit-cleanup done: deleted={deleted}")?;
@@ -101,19 +122,19 @@ pub(crate) fn audit_retention(
     days: Option<i64>,
     keep_last: Option<i64>,
     yes: bool,
-) -> Result<crate::orm::audit::Retention, String> {
+) -> Result<Retention, String> {
     let configured = if days.is_none() && keep_last.is_none() {
         configured_retention_days()?
     } else {
         None
     };
-    crate::orm::audit::Retention::from_flags(days, keep_last, yes, configured)
+    Retention::from_flags(days, keep_last, yes, configured)
 }
 
 fn configured_retention_days() -> Result<Option<i64>, String> {
     #[cfg(feature = "config")]
     {
-        match crate::config::Settings::load_from_env() {
+        match crate::config::in_use() {
             Ok(s) => Ok(s.audit.retention_days.map(i64::from)),
             Err(e) if e.is_missing_config() => Ok(None),
             Err(e) => Err(format!("audit-cleanup: {e}")),
@@ -171,7 +192,7 @@ pub(super) async fn prune_cmd<W: Write>(
             w,
             "  --pretend        Count matching rows; skip the DELETE."
         )?;
-        let names = crate::orm::prunable::registered_names();
+        let names = prunable::registered_names();
         if names.is_empty() {
             writeln!(w)?;
             writeln!(w, "  (no prunable models currently registered)")?;
@@ -181,7 +202,8 @@ pub(super) async fn prune_cmd<W: Write>(
         }
         return Ok(());
     }
-    let opts = crate::orm::prunable::PruneOptions {
+    check_prune_names(&parsed)?;
+    let opts = PruneOptions {
         only: parsed.only,
         except: parsed.except,
         batch: parsed.batch,
@@ -193,27 +215,27 @@ pub(super) async fn prune_cmd<W: Write>(
 /// Set once the process is asked to stop, so a batched prune ends after its
 /// running batch. One for a whole command: later tenants must see it too.
 pub(crate) struct PruneStop {
-    asked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    asked: Arc<AtomicBool>,
     listener: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl PruneStop {
     /// Without batches the signals keep their default: they end the process.
-    pub(crate) fn listen(opts: &crate::orm::prunable::PruneOptions, pretend: bool) -> Self {
-        let asked = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+    pub(crate) fn listen(opts: &PruneOptions, pretend: bool) -> Self {
+        let asked = Arc::<AtomicBool>::default();
         let listener = (opts.batch.is_some() && !pretend).then(|| {
-            let asked = std::sync::Arc::clone(&asked);
+            let asked = Arc::clone(&asked);
             let signal = crate::server::shutdown::stop_requested();
             tokio::spawn(async move {
                 signal.await;
-                asked.store(true, std::sync::atomic::Ordering::Relaxed);
+                asked.store(true, atomic::Ordering::Relaxed);
             })
         });
         Self { asked, listener }
     }
 
     fn asked(&self) -> bool {
-        self.asked.load(std::sync::atomic::Ordering::Relaxed)
+        self.asked.load(atomic::Ordering::Relaxed)
     }
 }
 
@@ -228,16 +250,16 @@ impl Drop for PruneStop {
 /// Prune (or with `pretend` count) what `opts` selects on `pool`, and report it.
 pub(crate) async fn run_prune<W: Write>(
     pool: &Pool,
-    opts: &crate::orm::prunable::PruneOptions,
+    opts: &PruneOptions,
     pretend: bool,
     stop: &PruneStop,
     w: &mut W,
 ) -> Result<(), MigrateError> {
     use std::ops::ControlFlow;
     if pretend {
-        let reports = crate::orm::prunable::prune_pretend(pool, opts)
+        let reports = prunable::prune_pretend(pool, opts)
             .await
-            .map_err(|e| MigrateError::Validation(format!("prune --pretend: {e}")))?;
+            .map_err(|e| MigrateError::during("prune --pretend", e))?;
         if reports.is_empty() {
             writeln!(w, "prune --pretend: no matching prunable models")?;
         } else {
@@ -254,7 +276,7 @@ pub(crate) async fn run_prune<W: Write>(
         }
         // Rows deleted per table so far, for a run that fails half-way.
         let mut done = std::collections::BTreeMap::new();
-        let result = crate::orm::prunable::prune_each_batch(pool, opts, |r| {
+        let result = prunable::prune_each_batch(pool, opts, |r| {
             done.insert(r.table.clone(), r.rows);
             if stop.asked() {
                 ControlFlow::Break(())
@@ -265,7 +287,8 @@ pub(crate) async fn run_prune<W: Write>(
         .await;
         let total: u64 = done.values().sum();
         let reports = result.map_err(|e| {
-            MigrateError::Validation(format!("prune: {e} ({total} row(s) were deleted before)"))
+            let text = format!("prune: {e} ({total} row(s) were deleted before)");
+            MigrateError::told(text, e)
         })?;
         if stop.asked() {
             return Err(MigrateError::Validation(format!(

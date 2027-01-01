@@ -11,7 +11,7 @@
 
 use rustango::core::{AggregateExpr, AggregateQuery, Model as _, SqlValue, WhereExpr};
 use rustango::sql::{fetch_aggregate_pool, Auto, Pool};
-use rustango::Model;
+use rustango::{sql, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "v045_cd_tag")]
@@ -24,7 +24,7 @@ pub struct CdTag {
 
 async fn pool_with_tags() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TABLE v045_cd_tag (id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL)",
         vec![],
         &pool,
@@ -33,7 +33,7 @@ async fn pool_with_tags() -> Pool {
     .unwrap();
     // 4 rows across 2 categories — duplicates intentional.
     for cat in ["rust", "rust", "elixir", "elixir", "rust", "go"] {
-        rustango::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             "INSERT INTO v045_cd_tag(category) VALUES (?)",
             vec![SqlValue::String(cat.to_owned())],
             &pool,

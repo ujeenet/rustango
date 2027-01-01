@@ -37,6 +37,7 @@
 //! [`redact`](crate::sql::connect_diagnosis::redact) is applied to every
 //! endpoint this module renders.
 
+use crate::http::url_codec;
 use std::fmt;
 
 /// What went wrong, in terms of what the operator has to change.
@@ -289,14 +290,14 @@ pub fn redact(url: &str) -> String {
         return ENCRYPTED_LABEL.to_owned();
     }
     let url = redact_userinfo(url);
-    // sqlx also reads `password=` from the query. Every `?`/`&` chunk is
+    // sqlx also reads `password=` from the query, a Redis client `pass=`. Every `?`/`&` chunk is
     // checked, so it is masked even if the userinfo pass ate the `?`.
     url.split_inclusive(['?', '&'])
         .map(|piece| {
             let chunk = piece.trim_end_matches(['?', '&']);
             let delim = &piece[chunk.len()..];
             match chunk.split_once('=') {
-                Some((k, _)) if crate::http::url_codec::url_decode(k) == "password" => {
+                Some((k, _)) if matches!(&*url_codec::url_decode(k), "password" | "pass") => {
                     format!("{k}=***{delim}")
                 }
                 _ => piece.to_owned(),
@@ -324,7 +325,7 @@ pub(crate) const TLS_QUERY_KEYS: &[&str] = &[
 pub(crate) fn query_pairs(query: &str) -> impl Iterator<Item = (String, &str)> {
     query.split('&').filter(|c| !c.is_empty()).map(|chunk| {
         let key = chunk.split_once('=').map_or(chunk, |(k, _)| k);
-        (crate::http::url_codec::url_decode(key), chunk)
+        (url_codec::url_decode(key), chunk)
     })
 }
 
@@ -384,15 +385,16 @@ fn redact_userinfo(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{error, io};
 
     #[derive(Debug)]
     struct Coded(&'static str);
-    impl std::fmt::Display for Coded {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    impl fmt::Display for Coded {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("refused")
         }
     }
-    impl std::error::Error for Coded {}
+    impl error::Error for Coded {}
     impl sqlx::error::DatabaseError for Coded {
         fn message(&self) -> &str {
             "refused"
@@ -400,18 +402,28 @@ mod tests {
         fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
             Some(self.0.into())
         }
-        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+        fn as_error(&self) -> &(dyn error::Error + Send + Sync + 'static) {
             self
         }
-        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+        fn as_error_mut(&mut self) -> &mut (dyn error::Error + Send + Sync + 'static) {
             self
         }
-        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+        fn into_error(self: Box<Self>) -> Box<dyn error::Error + Send + Sync + 'static> {
             self
         }
         fn kind(&self) -> sqlx::error::ErrorKind {
             sqlx::error::ErrorKind::Other
         }
+    }
+
+    /// Redis names the password `pass` in a query.
+    #[test]
+    fn a_redis_query_password_is_hidden() {
+        let shown = redact("redis://h/0?pass=s3cret&protocol=3");
+        assert!(
+            !shown.contains("s3cret") && shown.contains("protocol=3"),
+            "{shown}"
+        );
     }
 
     /// pg_hba refusals are not a password problem, so no secret fallback fires.
@@ -556,8 +568,8 @@ mod tests {
 
     #[test]
     fn a_refused_connection_reads_as_unreachable() {
-        let err = sqlx::Error::Io(std::io::Error::new(
-            std::io::ErrorKind::ConnectionRefused,
+        let err = sqlx::Error::Io(io::Error::new(
+            io::ErrorKind::ConnectionRefused,
             "Connection refused (os error 61)",
         ));
         let d = ConnectDiagnosis::of("postgres://app:pw@127.0.0.1:5999/x", &err);

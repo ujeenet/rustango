@@ -4,6 +4,420 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.5] — 2026-12-31
+
+### Added
+
+- `[server] runtime = "shared"` or `"per-core"` switches the server mode in the settings file. `RUSTANGO_SERVE_RUNTIME` wins over it.
+- `[server] max_connections`, `header_read_timeout_secs` and `keep_alive_timeout_secs`. Their environment variables win over them.
+- `[server] compression_level` (1 to 9) compresses the answers of your own routes. Unset compresses nothing.
+- Per-core mode logs one warning at start when the database pool is too small to split, with the size to set. `check --deploy` reports it too.
+- New projects show the new `[server]` keys as comments; an api project shows the environment variables.
+
+### Changed
+
+- Server: a connection keeps one copy of the app. Before, each request made its own.
+- `CompressionLayer` boxes a future only for an answer it compresses.
+- `CompressionLayer`: an answer of known size below `min_size_bytes` is sent on without reading it first.
+- `sanitize_filename` turns `.` and `..` into `_` and `__`.
+
+### Fixed
+
+- `testkit`: `TestClient` and `RequestFactory` panic when a request body cannot be built. Before, they sent an empty one.
+- `testkit`: `with_overridden` sends the second `setting_changed` signal also when the test panics.
+- `testkit`: `ScratchDb` reads an admin URL with a `/` in its query and keeps the query. `ScratchDb::owns_login` drops a login with the database.
+- `CompressionLayer`: `gzip;Q=0` with a capital Q refuses gzip, as `q=0` does.
+- Server: a connection timeout of many years in an environment variable is cut to one year. Before, it could make every connection fail.
+- Server: up to 4,096 clients can wait to be accepted, not 128. When many connected at once, some were turned away and waited a second.
+- Server: a connection that had just answered many requests at once could miss the stop signal and hold the shutdown up to its deadline.
+- After sign-in, a page whose path only begins like the login or logout page, such as `/admin/login_attempts`, is no longer skipped.
+- Postgres: a comment with a `\` is stored as written when `standard_conforming_strings` is off.
+- `http2` feature: requests over HTTP/2 have a `Host` header. Before, the CSRF check refused forms sent over HTTP/2, and links built from the request had no host.
+- Outbound calls also refuse `5f00::/16`, `2001::/23`, `100::/63` and `192.88.99.0/24`, which are not public. The allow list can let them in.
+- CSRF: `Forwarded: Proto=https` counts as HTTPS in any letter case.
+- `escapejs` also escapes `$` and `{`, so its output is safe in JavaScript template strings.
+- Webhook signatures in hex are read strictly: digits only.
+- `CsvResponse` sends its download header for a non-ASCII file name too, and replaces characters that disguise the extension with `_`.
+- CSV exports also defuse a cell that starts with a line feed or a wide `＝`, `＋`, `－` or `＠`.
+- `parse_cookie_header` keeps the first value of a repeated cookie name, as `cookie_value` does. Before, it kept the last.
+- `TotpSecret::from_base32` refuses letters outside ASCII. Before, it read some of them, such as `Ł`, as another letter.
+- Static files: a `Range` header with a `+` before a number is ignored, as other malformed ones are.
+- Tenant admin: the sign-in, two-factor, change-password and set-password forms read at most 64 KiB and answer `413` above it. Before, they had no limit of their own.
+- Admin SSO and MCP: the return address uses `X-Forwarded-Host` from a trusted proxy, and `http` on a loopback host, as member sign-in does. Behind a proxy that changes `Host`, check the address registered at your identity provider.
+- SSO: a public host always gets `https` unless a trusted proxy says otherwise. A request with no host is refused; before, member sign-in used `localhost`.
+- `reseal-tenant-secrets` skips only a table that is missing. Before, on PostgreSQL, other errors such as a missing column were skipped without a word.
+- A wrong two-factor code in the tenant admin, the JSON login and the admin's SSO sign-in is written to the audit log.
+- Admin: asking for the two-factor code no longer sends the `user_login_failed` signal.
+- `ListView`: a yes/no filter also reads `yes` and `no`, as the REST API does.
+- `Authorization: Basic` is read in any letter case.
+- Operator console: after sign-in, `next=/logout` goes to the home page.
+- `IdempotencyLayer`: the key uses the `Host` header before the HTTP/2 authority, as the rest of the app does.
+- Static files: `If-Modified-Since` in the two older HTTP date forms is read too.
+- Every yes/no environment variable reads `1`, `true`, `yes` and `on`, in any letter case.
+- Forms and the REST API read a date-time with a space instead of `T`, or with a fraction of a second, in the same way.
+- `inspectdb` and the generators escape a column or field named `gen`.
+- Password reset and the other account flows answer `503` when the database is locked by another writer, not `500`.
+- Purge: a tenant whose PostgreSQL URL names no database is checked by its user name, the database it really uses. Before, a database shared with another tenant could be dropped.
+- `remove-db-server` and the console look at the `url_template` too. Before, a tenant that uses it blocked the removal of every server.
+- Purge: a tenant whose database URL comes from `url_template` counts as a user of that database. Before, purging another tenant with the same SQLite file or MySQL database dropped it.
+- Data migration steps: `update` and `delete` respect `limit(n)`. Before, they changed every matching row.
+- `make:views`: the edit form keeps a stored `false` in an `Option<bool>` and a choice that is no longer listed. Run `make:views` again to get the new form.
+- `UpdateView`: an unticked checkbox saves `false` in an `Option<bool>` too. Before, it saved `NULL`.
+- Schema aliases: a new tenant can no longer take a database name that belongs to a tenant from `url_template`. Before, its first run could use that tenant's database.
+- Purge: a tenant whose PostgreSQL URL names no database keeps that database safe also when it cannot sign in at the moment.
+- A tenant suspended on another server is never put back into the tenant cache by a lookup that was already running.
+- Tenant webhook: a slug that no hostname can hold (over 63 characters, or a hyphen at either end) is refused at once. Before, it was accepted and the run failed later.
+- Tenant webhook: an empty `host_pattern` or `display_name` counts as not sent.
+- `run-server --apex` counts everywhere the apex domain is read, such as the check that no tenant takes the apex host.
+- A failed create on a saved server drops its new database also while a session is still open in it. If that fails, the run and the error say what is left.
+- `ensure-tenant-roles --adopt` waits 30 seconds before it drops the old login, also when it goes on after a stopped run. Before, other servers could lose their login.
+- Content type ids are read again after another server created or purged a tenant.
+- A saved server is found as a tenant's admin when the URL writes its host as `[::1]` or with a dot at the end.
+- A server is not removed while a tenant of an old, unlinked database record lives.
+- `POSTGRES://`, `PostgreSQL://` and `MySQL://` are read like the lowercase schemes in every place.
+- Two edits of one tenant at the same time can no longer leave it without a host, a path prefix and a port.
+- A create, resume or purge from the console keeps the migration lock timeout its caller set, and runs on the main runtime in per-core mode.
+- After a registry outage, the check for tenants in maintenance runs once, not once for each missed turn.
+- `migrate-tenant-storage` is recorded as a run. A purge, password change or setup can no longer start in the middle of a move, nor a move in the middle of them.
+- `migrate-tenant-storage` stops when the tenant was switched off or on meanwhile. Before, it could switch a suspended tenant on again.
+- `migrate-tenant-storage`: the run's step that moves the data ends as done or failed. Before, it stayed started.
+- Purge reads the tenant again after it opens its run, so a tenant moved meanwhile is not purged at its old place.
+- Operator console: a purge started there is written to the audit log when it fails too.
+- A tenant's base host can no longer be the apex domain. A tenant that already has it can still be edited.
+- Operator names follow one rule in the console and the CLI: trimmed, not empty, not too long, not taken.
+- `seed-permissions` and `sso-check` report a tenant row they cannot read and fail. Before, they skipped it.
+- MySQL: a database made by a tenant setup hook gets the same collation as the tenant's own.
+- A tenant whose migration failed is kept offline on every server, also with `boot = "off"`.
+- `RegisteredHostResolver` sees a tenant changed on another server.
+- A model with a sealed field and no key stops every server and worker at start, not only the multi-tenant server.
+- `AppBuilder` in production refuses a sign-in lockout that is not shared between servers, as `runserver` does.
+- PostgreSQL: `__in` and `__between` on a case-insensitive column over a relation ignore case, as `=` does.
+- A sum, average, minimum or maximum over many-to-many links reads a link table with `schema = "..."` in its schema.
+- `values_list` works after a union of queries that use `select_related`.
+- `values` and `values_list` keep a `select_related` join that an order or another join still reads. Before, the query failed.
+- `QuerySet::paginate` keeps a `limit` or `offset` set before it: `limit(100)` with pages of 20 ends after page 5. Before, it replaced them.
+- Relation filters and counts: a join inside the filter may have the name of the outer table, such as a table `author` and a field `Book.author`. Before, every row matched, also in an update or a delete.
+- `where_has_filter` and `where_doesnt_have_filter` with a union look at the row's own children in every part of it. Before, only in the first.
+- `annotate_count_children_on` leaves out soft-deleted children, as `annotate_count` does.
+- An `order_by` before `aggregate`, `annotate` or `values().annotate` sorts the result. One the result has no column for is refused; before, both were dropped without a word.
+- SQLite: `repeat(text, 0)` gives an empty text. Before, it gave the text once.
+- An audited `upsert` of a model with a `default_uuid_v7` key works, and the struct gets the key of the stored row.
+- Runtime models with an audit log: a delete, soft delete or restore by schema is written to it.
+- Fixtures: a row without its `default_uuid_v7`, `auto_now` or `auto_now_add` value gets one, as `insert` does.
+- Jobs: a worker that waits for a database connection keeps its job, also with a short `reclaim_stuck_after`.
+- The test and console mailers refuse a custom header that the SMTP mailer refuses.
+- A time zone offset such as `+0599` is refused, as `+05:99` is.
+- Derive: an unknown index method, an index with no column, and a `generic_fk` or `fk_composite` on a column the model does not have are compile errors.
+- `#[data_step]`: a `down` that is not `async` is a compile error. Before, it was left out without a word.
+- `dbmigrate` reads `--flag=value` like `--flag value`. Before, a single-database `down --database=reports` rolled back the main database.
+- Migrations v2: a file that creates a table and adds a required column to it in a later step applies, squashes and rolls back. Before, it was refused.
+- `dbmigrate apply --resume-forward --plan` only prints the plan. Before, it ran the half rolled back migration.
+- `dbmigrate down` in a tenancy project with a separate migrator login keeps the tenant login's rights on tables it renames or makes again (MySQL).
+- `dbmigrate down` stops on SIGTERM or Ctrl-C while it restores the rows of a data step without batches.
+- `dbmigrate make --merge` works in an app whose files name a configured database.
+- Migrations v2: a generated column can be added to a table with rows without a `--fill`. A `--fill` for it is refused, and an archive of it is not made: a rollback computes the values again.
+- `dbmigrate apply` in a tenancy project takes `--tenant <slug>`, `--registry`, `--accept-drift`, `--accept-step-change`, `--accept-archive-size`, `--accept-failover` and `--resume-forward`. Before, the errors named flags the command did not know.
+- `dbmigrate apply --plan` in a tenancy project makes the same checks as `apply`, and counts the registry's own new files.
+- `dbmigrate check --drift` also compares the tables that exist in every database, and lists temporary defaults in a tenancy project too.
+- `dbmigrate check` in a tenancy project no longer warns that applied tenant files are pending, and files of a configured database are looked up there.
+- `dbmigrate apply --tenant` or `--registry` keeps an unfinished `down` of all tenants open. Before, the same `down` run again took the finished tenants back one more step.
+- `dbmigrate apply --accept-step-change` works when the changed step belongs to a configured database.
+- Migrations v2: a file that asked for an archive of a generated column still loads.
+- `dbmigrate check` in a tenancy project warns about tenant files that no tenant has yet.
+- Tenancy: warnings of a migration are printed with the database's name, and logged at boot.
+- `migrate::v2::testing::at` tests data steps of registry, every-database and configured-database files.
+- Password changes and resets, and operator changes from the command line, are written to the audit log.
+- `change-password` and `change-operator-password` refuse a new password equal to the current one.
+- `prune` and `flush` refuse a table, app or model name that does not exist.
+- Generators see `tenancy` in a multi-line or renamed dependency, and `make:api_routes` picks the tenant form by itself. `--no-tenant` turns that off.
+- `make:worker` is refused in a tenancy project, where it would read a queue no tenant uses. Use `run-workers`.
+- A blank `RUSTANGO_BIND` or `RUSTANGO_APEX_DOMAIN` counts as not set.
+- `check --deploy` sees every loopback address, ignores `[server] bind` when `RUSTANGO_BIND` is set, and warns about a database that is not PostgreSQL only in a tenancy project.
+- `startapp` in a tenancy project prints the same report as in others.
+- `cargo rustango new` offers MariaDB in its menu.
+- MySQL: a unique key with the same name as a foreign key is read as its own. Before, drift checks could mix them up.
+- `UpdateView`: a field sent back as the form showed it keeps its stored value. Before, a save cut a date and time to whole seconds, turned an empty text into NULL and changed line breaks.
+- `ListView`: `filter_fields`, `search_fields` and `ordering_fields` accept a SQL column name, as documented. Before, such a filter was ignored and every row was listed.
+- `UpdateView` saves a row whose required JSON or list field is empty. Before, it said that the field is required.
+- `CreateView` stores text with LF line breaks and counts a line break once, as `UpdateView` does.
+- `make:views`: the edit form shows a short text with line breaks in a text area. Run `make:views` again to get the new form.
+- `UpdateView`: a save with nothing changed goes to the success page. Edited text is stored with LF line breaks.
+- `CreateView`, `UpdateView` and `DeleteView` refuse to mount on the tenant tables `rustango_orgs` and `rustango_org_hosts`. They cannot check that a host is free.
+- Translations editor: a save writes only the cells you changed. Before, it could undo what another person saved meanwhile.
+- Translations editor: a value with line breaks keeps them, and a form over 1 MiB is saved up to the app's own body limit. Before, a larger form was lost.
+- `SessionStore`: a user's session list lives as long as the sessions in use. Before, `sessions_of` and `revoke` could miss one after its first lifetime.
+- `oauth2_router`: over HTTPS the flow cookie is named `__Host-rustango_oauth_flow`, and a flow signs in once per process.
+- SSO: an ID token with a fractional `exp` or `nbf` is accepted, and one whose `nbf` is not a number is refused.
+- CSRF: an empty cookie is replaced with a new token. Before, every form failed until the cookie was deleted.
+- Admin SSO: the two-factor form accepts the origins in `trusted_origins`.
+- `EtagLayer`: a 304 keeps every line of a repeated header such as `Vary`.
+- `CspNonceLayer`: the nonce is written into every policy header, not only the first.
+- `CompressionLayer`: `no-transform` on a second `Cache-Control` line counts too.
+- `Vary` keeps the names of all its lines when a layer adds one.
+- `Accept`, `Accept-Language` and `Accept-Encoding` read a `q=` weight in the same way.
+- `PageKey::locale` lets `CachePageLayer::invalidate` delete the stored page of one language at once.
+- `FileCache`: `set_forever` entries are not evicted while they fit their own caps, as in `InMemoryCache`.
+- `InMemoryCache`: `incr` without a lifetime keeps a `set_forever` entry safe from eviction.
+- `get_or_set` computes the value again when the stored one does not fit the type. Before, it failed until the entry expired.
+- Admin: a new inline row gets its read-only time, as on the row's own page. Before, the save was refused.
+- Admin: Delete on a row's page follows the delete right, and Edit the change right.
+- Admin: before one row of a runtime table is deleted, the question names the rows that go with it.
+- Admin list: "Clear all" stays in the trash view, and with an action chosen in both bars the bar you pressed wins.
+- Admin: a linked row named by a number, a date or a yes/no field shows that name in lists and suggestions.
+- Admin: a slug filled in as you type is the one `slugify` makes, also for letters such as `ß` and `ø`. The same goes for the new-tenant page.
+- "Warehouse" page: your own imports stay in the list when other people import many files.
+- `slugify_unicode` keeps combining marks, so Hindi or Thai words are not split.
+- Audit log: a page past the end shows the last page.
+- Admin date filter: a day the month does not have, such as 31 February, is ignored.
+- Operator console: a logo or favicon up to the brand limit is accepted. Before, a form over 2 MiB answered "no file chosen".
+- Page links: a `?` inside a query value is kept.
+- MCP: with `allowed_origins`, a browser can read the 429 and 413 answers and the `Retry-After` and `WWW-Authenticate` headers. Preflight requests no longer count against the rate limit.
+- MCP: the protected-resource document names the issuer, as RFC 9728 asks, not the address of its metadata.
+- ViewSet OpenAPI: request bodies state the serializer's length and number limits, or the column's where they are stricter.
+- Media: moving or tagging a file that is missing or deleted answers `404`.
+- `HttpClient` honours a `Retry-After` given as a date.
+- Flat pages: a path with spaces or non-ASCII letters is found.
+- `reseal-jobs` and `reseal-tenant-secrets` also re-encrypt the queued jobs of switched-off tenants. Before, those jobs were lost once the old key was unset.
+- `check --deploy` in a tenancy project says to run `reseal-tenant-secrets --apply` before `RUSTANGO_SECRET_KEY_PREVIOUS` is unset, not only `reseal-jobs`.
+- Built-in commands no longer take the next flag as a value: `create-admin ann --password --superuser` is refused. Write `--password=--x` for a value that starts with `--`.
+- `create-tenant`, `drop-tenant` and the other tenant commands take `--flag=value` everywhere, and `--help` prints the usage of each.
+- A mistyped flag with a value, such as `--pasword=x`, is refused without printing the value.
+- The menu asks for every missing name instead of ending with a usage error.
+- The wizard no longer shows a password while you type it, and asks again when the two entries differ. It keeps the spaces around a password, piped ones too.
+- `create_operator_if_missing` and `create_user_if_missing` give the same account for a name with spaces around it and when two processes run them at once.
+- A lost database during `prune`, `clear-cache`, `createeventstable` or `create-admin` exits with code 1, so a Job tries again. Before it was 65.
+- `ensure-tenant-roles` goes on past a tenant that fails, then names every failed one and exits non-zero.
+- `ensure-tenant-roles --check` no longer stops at a tenant without a database URL.
+- `list-roles` is in name order.
+- `--help` in a tenancy project lists every command it runs.
+- First-admin links state their real validity, minutes too.
+- SSO and `oauth2_router`: a sign-in that fails because the identity provider is away no longer counts as a failed try. Before, users could still get `429` after it was back.
+- `oauth2_router`: a callback with a wrong state or an expired flow counts as a failed try, as in the built-in SSO sign-ins.
+- SSO: a callback answered with `429` works when it is loaded again later, for members, on the central host and on the way back from it.
+- SSO: a database that fails during the sign-in no longer says that the account may not sign in.
+- SSO: an error the identity provider sends back, such as `invalid_scope`, is written to the log at every sign-in page.
+- SSO through a central host or with a one-time code no longer deletes old used ids on every sign-in.
+- SSO `role_map`: a role in a list that has a comma in its name is refused. Before, it was read as two roles.
+- SSO: a role name in an invite that is too long for any role is written to the audit log as unknown. Before, the invite's whole list was dropped without a word.
+- Single-use password reset: a busy server or a failed database no longer uses up the link.
+- `confirm_password_reset_into` and its single-use form return `Expired` when the user is gone. Before, they said OK.
+- Single-use links: the used mark lasts five minutes longer than the link, so a server with a slow clock refuses it too. An in-memory cache is named in the log.
+- MCP: the token endpoints refuse a user key whose owner is switched off or deleted.
+- MCP: `create_skill` and `create_user_key` save everything or nothing, and a tool named twice is added once.
+- MCP: `completion/complete` also suggests the static resources.
+- `create_agent` and the console's new-operator form say that a name is taken also when another request took it at the same moment.
+- MySQL: a permission denied to a user while another request grants it is stored. Before, it could be dropped without an error.
+- `ensure-tenant-roles --rotate` can be run again on MySQL 8.0.14+: servers still on the previous secret keep their connections. Before, a second run dropped the old password.
+- `ensure-tenant-roles --rotate-generation` is refused while `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set. Before, it cut off servers still on that secret.
+- Registry admin: "New tenant" asks the app's `add` permission hook on `rustango_orgs`, as the admin's own add form does.
+- A tenant that failed at first and was then resumed can be switched off and on again.
+- `prune_runs` keeps every failed run of a tenant that still exists. Before, pruning let a half-made tenant be switched on.
+- A failed read of `rustango_org_hosts` answers 503 on extra tenant hosts, not 404.
+- A server you build by hand answers 503 for a tenant whose migrations failed, also when another process ran them.
+- Live events and the check for tenants in maintenance go on after a database that stopped answering is back.
+- Operator console: resetting an operator without a two-factor device, and testing a tenant's connection, are in the audit log.
+- Operator console: a logo sent for a tenant that was purged meanwhile is refused, not stored.
+- MySQL: a path prefix or `X-Org` header in another letter case finds no tenant, as on the other databases.
+- MCP: an open stream ends within about a minute after its tenant moved to another database, so the client connects again.
+- PostgreSQL frees the lock of an index build or a tenant login change about a minute after the machine holding it is lost.
+- `IdempotencyLayer`: one short cache error during a slow request no longer lets a retry run the handler a second time.
+- Feature flags: when the cache cannot be read, the flag is off. Before, a failed read could turn on a flag that was switched off.
+- `CsrfLayer`, `MethodOverrideLayer`, `HmacAuthLayer` and `SessionLayer` work over a service with a concurrency limit or a buffer. Before, a request could panic.
+- `MethodOverrideLayer`: a form field without `=` no longer hides `_method`. A refused body gets an error answer, not an empty one, and `413` also when an outer limit stopped it.
+- `HmacAuthLayer`: a request body that breaks off gets `400`, not `413`.
+- `SessionLayer`: signing out also removes a cookie named `__Host-` or set with `SameSite=None`.
+- `CacheRateLimitLayer`: a window with a part of a second is rounded up. Before, it was cut, and the limit was looser.
+- `FileCache`: counters start the clean-up too. Before, a rate limiter could fill the directory.
+- `DatabaseCache`: `add` does not take a key at the very moment it expires, and on MySQL taking an expired key counts towards the clean-up.
+- `CacheScope::global(..).app()`: `delete_prefix` refuses a prefix that covers every tenant's keys, as `clear` does.
+- Locks and semaphores: a release that is cut off is finished in the background. Before, the lock stayed until its time ran out.
+- Jobs: a job whose follow-up `enqueue` meets a busy or lost database is tried again. Before, it went to the dead letters at once.
+- Jobs: a dead-letter callback, an SSO sign-up hook or an SSO signal receiver that panics at once no longer stops the worker or the sign-in.
+- Jobs: the in-memory queue does not write the error text of a sealed job to the log.
+- `[jobs] concurrency = 0` starts one worker and logs a warning. Before, no job ever ran.
+- `check --deploy` warns when `[auth] lockout_duration_secs` is 0, as no account ever locks then.
+- Flash messages: with an empty secret no message is read back, as anyone could forge one.
+- MCP: too many open streams answer `429` with `Retry-After`, in the error format of the app.
+- Webhook, Slack and JWKS errors say why the connection failed.
+- Live events: a clean-up of old events that fails no longer makes every client load everything again.
+- Live reload: the documented setup no longer reloads the page for ever. Compressed, partial and very large pages are sent unchanged.
+- `DebugPanelState::default()` keeps 100 requests, as `new()` does.
+- PostgreSQL: a `distinct_on` query inside a subquery keeps its order, so the right row of each group is taken. Before, it could be any row.
+- PostgreSQL: `distinct_on` works on a column that a joined table has too, when the result leaves that column out. Before, the query failed.
+- PostgreSQL: `lpad`, `rpad`, `repeat`, `substr`, `round_to` and `make_interval` take `i64` numbers and columns. Before, the query failed.
+- PostgreSQL: `log_with_base` takes floats. Before, the query failed.
+- PostgreSQL: a condition inside `CASE WHEN` and `is_distinct_from` treat a column as a plain filter does: case-insensitive text, ranges, and `like` on a number.
+- PostgreSQL: a `CASE` in an update can write NULL, a range or an empty array to a column of any type. Before, the update failed.
+- PostgreSQL: an empty array works in `array_contains`, `array_contained_by` and `array_overlap`, and in a save after a row whose array was not empty. Before, both failed.
+- PostgreSQL: `values()`, `values_list()` and `raw_query_rows` read ranges, hstore, vectors and points, and arrays with a NULL in them. Before, `values()` gave NULL and the raw read failed.
+- SQLite: `sign` of NULL is NULL. Before, it was 0.
+- MySQL: `position(..)` and `json_array_length(..)` divided by a whole number give a whole number, as on the other databases.
+- SQLite: a `Decimal` divided by a whole number keeps its fraction: 7.00 / 2 is 3.5. Before, it was 3, also when an update saved it.
+- SQLite: `cast` to a whole number rounds, as on the other databases: 3.7 is 4. Before, it was 3, also when an update saved it.
+- SQLite: `cast` of a `DateTime` to `Date` or `Time` gives the day or the time. Before, it gave the whole text, which matched nothing.
+- PostgreSQL: `cast` of a `DateTime` to `Date` or `Time` counts in UTC, not in the zone of the session.
+- SQLite: `round_to` with negative places rounds to tens and hundreds. Before, it rounded to a whole number.
+- MySQL: `position` minds upper and lower case, and accents.
+- PostgreSQL: `eq_expr` and its kin with a plain value treat a column as a plain filter does: case-insensitive text and ranges.
+- PostgreSQL: `values()` and `raw_query_rows` read arrays of bool, uuid, float, decimal and date values, such as `array_agg` gives. Before, `values()` gave NULL and the raw read failed.
+- `where_has`, `where_doesnt_have`, `where_has_count` and `annotate_count` over a many-to-many leave out targets that a soft delete or a global scope hides.
+- `order_by` across a relation after a `union` is refused with a clear error. Before, the database refused the query.
+- MySQL and SQLite: a column default with a PostgreSQL cast of more than one word, such as `'x'::character varying`, loses the cast. Before, `CREATE TABLE` failed.
+- Sign-in: an account whose stored password hash cannot be read gets the same answer as a wrong password, and the cause is in the log. Before, some sign-in pages answered with an error.
+- Change password, in the pages and in the commands, accepts every password hash that sign-in accepts, such as PBKDF2 or bcrypt.
+- Account lockout: when the cache does not store a lock, the failed sign-ins stay counted and the error is logged. Before, the account got a new set of tries.
+- A locked sign-in's `Retry-After` is the time the lock has left, not its full length.
+- Failed API keys have their own limit per IP address. Before, a program with a dead key could lock out the people who share its address.
+- Admin: wrong two-factor codes at sign-in no longer count as wrong passwords, and a wrong code when setting up a new device is written to the audit log.
+- `CodeOwed::verify` writes a wrong code to the audit log.
+- Admin SSO and operator console: a logout also ends a sign-in that still waits for its two-factor code.
+- Admin: the session and the sign-in signal carry the username as it is stored, not as it was typed.
+- Tenant admin: a message on a page is bound to its tenant. Before, a link with a message from one tenant showed it on another.
+- Tenant admin: sign-in goes back to the page you asked for with its query, such as `?page=2`. After a form sent while signed out it goes to the start page, not to an address that answers `405`.
+- Tenant admin: a sign-in or code form left open too long is shown again with a message, not as a bare `403`.
+- `user_logged_out` carries the username for tenant admins and operators, and all auth signals carry the path the client asked for.
+- A `401` from the JSON sign-in, the route gates, the `Principal` extractor, the media routes, HMAC and the agent token has a `WWW-Authenticate` header.
+- Operator console: a form address opened as a page, and a sign-in after a form, go to the page the form is on.
+- Operator console: "Test connection" says why a new tenant's database or name cannot be used.
+- Operator console: the hosts page answers with an error, not `404`, when the registry cannot be read.
+- Operator console: pages fit the width of a phone.
+- `SessionUser` and `SessionOperator` log an error when the database cannot be read. The visitor still counts as signed out.
+- Generated passwords use every allowed character equally often.
+- Azure: a link to a file that a browser would run, such as `.xht` or `.shtml`, downloads it. Before, only some of these types did.
+- Azure: links of 7 days share one signing key. Before, each link asked Azure for a new one.
+- Azure: `create_container` returns an error for a container that is still being deleted. Before, it said the container exists.
+- S3 and Azure: an empty file can be saved on servers that need a `Content-Length`.
+- S3: a disk with only one of `access_key_id` and `secret_access_key` is refused at start.
+- Media: Word, Excel and PowerPoint files keep their type. Before, they were stored as unknown data.
+- Media: deleting a deleted file again keeps the first delete time, so the clean-up is not put off.
+- `[audit] redact_paths` also hides path parts in the lines of failed request transactions and of CSP reports.
+- `Debug` of the token request and answer types, `DbTarget` and `DatabaseUrlBuilder` hides passwords and tokens. A `pass=` in a Redis address is hidden too.
+- The refusals of the allowed hosts, the HTTPS redirect and an unreadable upload form follow the app's error format.
+- A `413` has the same message everywhere, and names the limit when it is known.
+- Sign-in, the tenant admin and the operator console answer `503` with `Retry-After` when the database cannot be read.
+- Tenant pages answer `HEAD`, and a `405` has an `Allow` header.
+- MCP: a busy database is logged once, not also as an error.
+- Translations: a second folder in `[i18n] locale_paths` adds to a language. Before, it replaced the whole language.
+- `pgettext` uses the text without a context in the reader's language before the text of another language.
+- Tenancy: a wrong setting stops the start before migrations and seeds run.
+- Tenancy: static files of the app get the CORS and compression settings.
+- Tenant admin: a custom view can read the mailer, the request id and the stop signal, and can upgrade to a WebSocket.
+- Stopping the server or the workers waits until the locks of stopped jobs are given back.
+- `run-workers` warns about caches that count in one process only, as the server does.
+- An environment variable with a blank value counts as not set for `RUST_LOG`, `RUSTANGO_PROBE_ADDR`, the tenant login secrets and the impersonation time.
+- `check --deploy` names a missing tenant login secret, and a `[database] backend` that is not the database in use.
+- `check --settings` marks database parts that the environment replaces, shows `RUST_LOG`, and says correctly who reads `[cache]`, `[mail]` and `[admin]`.
+- Commands and the operator console use the settings the app changed in code.
+- The start warning about settings that do nothing also names `[server] trusted_proxies` and `[routes] account_totp_url`.
+- New projects: the example environment file and the Dockerfile name `RUSTANGO_TENANT_ROLE_SECRET`.
+- Runtime tables: a write that sets the soft-delete mark returns the row. Before, the row was saved and the write answered with an error.
+- Runtime tables: a change to a table keeps a label that was set while the change ran.
+- Runtime tables: a table that a newer version of the app points at cannot be dropped or renamed by an older one.
+- Runtime tables: a formula that ends after `round(` or another function's `(` gets an error message. Before, the request panicked.
+- SQLite: an insert into a column that was dropped meanwhile reports a changed table.
+- SQLite: the first connection to a new database file no longer fails now and then with "database is locked".
+- Table and schedule pages: a busy or lost database answers `503` with `Retry-After`, not `500`. The REST API does so for the links of a runtime table too.
+- Table and schedule pages: Enter in a text field saves the form, or looks at the file again. Before, it pressed the first button of the form.
+- Table import: the upload time says it is UTC, and file sizes are rounded.
+- Admin staff: giving the same role or permission twice at the same moment is no error.
+- Telemetry: spans name the table of every framework query, not only of some.
+- `inspectdb`: a foreign key to a column other than `id` gets `on = ".."`. On PostgreSQL each column of a composite key names its own partner, and a read-only login sees foreign keys.
+- `inspectdb`: `numeric(12, 3)` gets `max_digits` and `decimal_places`, and `citext` gets `citext`.
+- `inspectdb`: on PostgreSQL a view that the login does not own no longer stops the run.
+- `inspectdb`: on SQLite only a lone `INTEGER` primary key is `Auto`. On MySQL a hidden auto-increment key is `Auto` too.
+- `inspectdb`, `dumpdata` and `flush`: on SQLite a table such as `sqliteish` is no longer taken for one of SQLite's own.
+- `inspectdb` and `startapp`: a table or app named `option`, `string` or `vec` gives code that compiles.
+- `loaddata` and data migrations: a whole number above 2^53 for a `Decimal` keeps every digit.
+- `startapp`: the starter model does not take the table of a model you already have.
+- `startapp --with-manage-bin`: the binary reads `.env`, and a tenancy one the settings files too. The command also names the `default-run` line that `Cargo.toml` then needs.
+- `Cli::nest_with`: two routers under the same prefix work. Before, the server stopped at start.
+- `make:notification`: the code no longer sends from `noreply@example.com`, so your configured sender is used.
+- Migration errors wrapped in `RustangoError` give the same exit code as bare ones.
+- `[database] sqlite_synchronous` is read in any letter case, as its environment variable is.
+- `cargo rustango new`: the `docker run` line in the `Dockerfile` fits the database of the project.
+- `ModelForm`, `ModelFormFor` and the admin's forms never set the soft-delete column. Before, a posted value could delete or restore a row.
+- `ModelFormFor`: a left-out field that has a column default is no longer required, and an update never sets the primary key.
+- `ModelFormFor::validate_unique_together` and `check_unique_together` no longer show the database's error text when the check itself fails. The cause is in the log.
+- ViewSet: a rule the database checks only at commit answers `409` for an update and a bulk create too. Before, it was a `500`.
+- ViewSet: a NUL byte in any list parameter is a `400`, also one that only a filter backend reads. The `Params` extractor refuses it too. Before, PostgreSQL answered with a `500`.
+- ViewSet: `Retry-After` of a throttled request rounds up. Before, a client could come back up to a second too early.
+- `ListView`: a page past the end shows the last page, as the admin does. Before, it was empty.
+- `?ordering=a, b` works with a space after the comma, and a `ListView` ignores spaces around the name.
+- `ListView`: a name in `filter_fields`, `search_fields` or `ordering_fields` that the model does not have is logged at start.
+- `DeleteView`: a refused delete answers in the app's error format. Before, it was plain text.
+- OpenAPI: a blank choice, a nullable item of a list or a map, and the JSON type of array, range, vector and hstore fields are described as the API sends them.
+- OpenAPI viewer pages work with a nonce in the `Content-Security-Policy`.
+- Template filters: `intcomma`, `format_number`, `format_currency` and `floatformat` format a `Decimal`. Before, they gave it back as it was.
+- Template filters: `ljust`, `rjust`, `center`, `striptags`, `capfirst`, `addslashes` and `urlizetrunc` take a number, and `length_is` and `urlizetrunc` take a named argument.
+- `truncatechars_html` keeps a text that is exactly as long as the limit.
+- Email templates: an error inside a template is reported as one. Before, it could be reported as a missing template.
+- `Translator::has_locale` finds the shorter forms that `translate` uses, such as `zh-Hant` for `zh-Hant-TW`.
+- `parse_duration` reads a lower-case `t`, as in `p1dt12h`.
+- Outbound HTTP: a failed name lookup is tried again under an egress guard too.
+- OAuth2 and SSO calls send a `User-Agent`; GitHub refuses calls without one. `client_credentials` token calls send the client's own.
+- `admin(...)`: a misspelled field or widget name, or an entry that cannot be read, is a compile error. Before, it was dropped.
+- Two `admin(...)` or two `audit(...)` attributes on one model add up. Before, the first was lost.
+- `ordering` in `admin(...)` and `#[viewset(...)]` takes `+field`, as `default_order` does.
+- A refused insert, upsert or `bulk_insert` puts the generated key and timestamps back. Before, a second try kept the old time.
+- `bulk_insert` fills `auto_now` and `auto_now_add` in the rows you gave it.
+- `find_or_insert` inserts a row that names its own key. Before, it answered `RowNotFound`.
+- `bulk_update` and `save_partial` take a field name or its column. Naming one twice is fine.
+- `delete_where` takes a lookup such as `"views__gte"`, as `update_where` does.
+- A model whose key is a Rust keyword (`r#type`) can use `fresh` and `increment`.
+- Audit log: an `auto_now_add` time changed only in memory is not logged as a change.
+- SQLite: the audit log has the old value of a `Decimal`, and a generated `Decimal` column is read back after an insert.
+- `reverse_has(child_fk_column = "...")` takes the child's field or its column everywhere.
+- A filter through a relation (`author__age`) and on part of a date (`created__year`) refuses a value of the wrong type.
+- `filter("views__icontains", "4")` works on a number, as `Q::like` does.
+- `where_raw`: a misspelled column in a comparison is an error before the query runs.
+- ViewSet: a field left out of a POST takes its column default. Before, the serializer rules could refuse it.
+- `#[derive(Form)]`: a value that cannot be read gets one error, not a second one about its size.
+- A name in a derive attribute that is no Rust name is a compile error at that name, not a panic.
+- `SsoError` gives its cause in `source()`; `OperatorError` and `CodeError` pass on the cause of the error they show.
+- Purge: on PostgreSQL a purge that cannot tell which database a tenant uses is refused, as on MySQL and SQLite. Before, it went on, and could drop a database another tenant uses.
+- Tenancy: a database URL template without `{slug}` is refused, by the provisioning webhook and by the tenant pools. Before, every tenant opened the same database.
+- Tenant create, setup, edit, deactivate and purge, and changes to hostnames and saved servers, write one audit row from the registry admin, the command line and the provisioning webhook too. Before, only the operator console wrote one.
+- `Range<T>`: reading an empty PostgreSQL range is an error. Before, it was read as a range with no limits, which holds every value.
+- Two-factor sign-in: turning it on in the operator console or the bare admin ends the user's other sessions, as in the tenant console. This browser stays signed in.
+- Migrations v2: `RUSTANGO_TENANT_MIGRATOR` that is set but is not `user:password` is refused. Before, tenants were migrated as their own login without a word.
+- Migrations v2: a rollback with `undo` puts back a deleted row that has a generated or a sealed column. Before, the rollback failed.
+- PostgreSQL: after `insert_ignore` or `upsert` with an explicit key in a data step, the sequence moves past that key, as after `insert`.
+- Migrations v2: a data step refuses a text longer than its column's `max_length` on every database. Before, SQLite stored it.
+- Migrations v2: a data step writes an automatic creation or update time that it leaves out. Before, the insert could fail on an old SQLite table.
+- Migrations v2: a data step that goes on after a read hit a lock timeout or a deadlock is tried again, as after a write.
+- Migrations v2: `squash --prune` only reads. Before, it made the missing schema of a new tenant.
+- Migrations v2: a `dbmigrate down` over tenants stops waiting for another run on SIGTERM, and exits 75.
+- Migrations v2: a database that is away during `dbmigrate` gives exit code 1, not 65, and the error names the tenant.
+- Migrations v2: a merge of two branches finds a conflict on a column that an index includes or filters by, or that a generated column is computed from.
+- Migrations v2: `make` writes an index for a foreign key that has only a partial index, and `adopt` knows the index MySQL adds for a composite foreign key.
+- Migrations v2: `squash` and `make` see a table that a `state_only` or `raw_sql` operation makes.
+- Migrations v2: `--app project` means the `migrations/` folder for every command, and `make --data-rust` writes no migration file when its stub exists.
+- Migrations v2: `make --fill` refuses a uuid for a project that also runs on SQLite, which could not read it back.
+- Migrations v2: `check` accepts number defaults such as `+1`, `.5` and `1e5`.
+- PostgreSQL: a tenant schema or a `db_schema` with capital letters is found.
+- MySQL: `ensure-tenant-roles` under a new secret keeps the previous password while `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set.
+- PostgreSQL: a start that waits over 30 seconds for another process to build an index says so in the log.
+- Admin, audit clean-up: an empty or wrong number is refused. Before, the form cleared by a default rule instead.
+- Admin: a read-only audit log table cannot be cleaned either.
+- Admin: `/__audit` shows an error when the log cannot be read. Before, it looked empty.
+- Audit log: the admin logs the stored value: JSON and arrays as JSON, decimals at their scale. A save that changes nothing there no longer logs a change.
+- Audit log: a field the admin shows as a password is also hidden in the entries the ORM writes.
+- Admin: audit entries and `post_save` / `post_delete` receivers run after a save even when the browser has gone away.
+- Admin: only a live superuser may edit translations or add invites in bulk. Before, a user who had lost the flag still could until the next sign-in.
+- Translations: a row saved or deleted on its own admin page shows in the running app at once, as from the editor.
+- Translations: the editor shows a read-only table without the form, and refuses a save.
+- Admin: a generic foreign key whose columns have other names than their fields shows its target.
+- Admin: a generic foreign key to a type that is gone keeps its value on save. Before, the form blanked it.
+- Admin home: "Recent actions" links a job to its page under Jobs.
+- Admin: read-only inline cells look as they do in the list.
+- Admin: an inline row refused for a missing permission says so. Before, it said the table is read-only.
+- ViewSets, HTML views, `ModelForm` and runtime tables refuse `.` and `..` as the key of a new row, as the admin does: no page could show it.
+- A blank `[admin] title`, `subtitle`, `logo_url` or `theme_mode` counts as unset, so the `[brand]` value is used.
+- Admin: deleting a tenant user also deletes its agent keys and passkeys.
+- Admin: the bulk-invite page looks like the rest of the admin, and keeps what you typed after an error.
+- Admin and operator console: password pages state the full rule, inputs have labels, and screen readers announce errors.
+- Operator console: two uploads of a tenant's logo at the same time no longer delete the file in use.
+
 ## [0.99.4] — 2026-12-28
 
 ### Added

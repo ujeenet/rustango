@@ -8,6 +8,7 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
+use rustango::sql::SqlitePool;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -65,7 +66,7 @@ async fn handler(mut t: Tenant<sqlx::Sqlite>) -> impl IntoResponse {
 
 #[tokio::test]
 async fn tenant_sqlite_extractor_resolves_and_queries() {
-    let registry: rustango::sql::SqlitePool = rustango::sql::SqlitePool::connect("sqlite::memory:")
+    let registry: SqlitePool = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry pool");
     let pools: TenantPools<sqlx::Sqlite> = TenantPools::new(registry);

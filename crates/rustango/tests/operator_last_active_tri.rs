@@ -8,7 +8,7 @@ use rustango::core::Column as _;
 use rustango::sql::{CounterPool as _, Pool};
 use rustango::tenancy::operators::{set_active, OperatorError, Outcome};
 use rustango::tenancy::Operator;
-use rustango::tri_dialect_test;
+use rustango::{sql, tri_dialect_test};
 
 async fn operator(pool: &Pool, username: String) -> Operator {
     let mut op = Operator::new(username, "x");
@@ -23,9 +23,7 @@ async fn mutual_deactivation_keeps_one_active(pool: &Pool) {
             .where_(Operator::id.gt(0))
             .compile_delete()
             .expect("delete all");
-        rustango::sql::delete_pool(&objs, pool)
-            .await
-            .expect("clear");
+        sql::delete_pool(&objs, pool).await.expect("clear");
         let a = operator(pool, format!("a{round}")).await;
         let b = operator(pool, format!("b{round}")).await;
         let (a_id, b_id) = (*a.id.get().unwrap(), *b.id.get().unwrap());
@@ -65,9 +63,7 @@ async fn a_stale_target_reports_already_so(pool: &Pool) {
         .where_(Operator::id.gt(0))
         .compile_delete()
         .expect("delete all");
-    rustango::sql::delete_pool(&objs, pool)
-        .await
-        .expect("clear");
+    sql::delete_pool(&objs, pool).await.expect("clear");
     let _keeper = operator(pool, "keeper".into()).await;
     let _other = operator(pool, "other".into()).await;
     let target = operator(pool, "target".into()).await;

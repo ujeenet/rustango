@@ -10,13 +10,17 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "passwords"))]
 
+use rustango::core::tenant::TenantSlug;
 use rustango::sql::Pool;
+#[cfg(feature = "api_keys")]
+use rustango::tenancy::auth_backends;
+use rustango::{tenancy, testkit};
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
 
-fn slug() -> rustango::core::tenant::TenantSlug {
-    rustango::core::tenant::TenantSlug::new(1, "t")
+fn slug() -> TenantSlug {
+    TenantSlug::new(1, "t")
 }
 
 async fn sqlite_pool() -> Pool {
@@ -27,7 +31,7 @@ async fn sqlite_pool() -> Pool {
     // Bootstrap rustango_users from `User::SCHEMA` via the same DDL
     // emitter the migration runner uses — no hand-written CREATE TABLE
     // to drift when the model gains a column.
-    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
+    testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("create users table");
     pool
@@ -38,7 +42,7 @@ async fn seed_user(pool: &Pool, username: &str, plaintext_password: &str, active
     // Insert through the model (sets created_at etc. from the struct)
     // rather than a raw INSERT that leaned on hand-written column
     // defaults.
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = username.into();
     u.password_hash = hash;
     u.active = active;
@@ -49,7 +53,7 @@ async fn seed_user(pool: &Pool, username: &str, plaintext_password: &str, active
 async fn authenticate_user_pool_returns_some_for_valid_credentials() {
     let pool = sqlite_pool().await;
     seed_user(&pool, "valid_user", &secrets::password("secret123"), true).await;
-    let user = rustango::tenancy::authenticate_user(
+    let user = tenancy::authenticate_user(
         &pool,
         &slug(),
         "valid_user",
@@ -57,7 +61,7 @@ async fn authenticate_user_pool_returns_some_for_valid_credentials() {
     )
     .await
     .expect("authenticate_user");
-    let user = rustango::testkit::password_verified(user).expect("user should authenticate");
+    let user = testkit::password_verified(user).expect("user should authenticate");
     assert_eq!(user.username, "valid_user");
     assert!(user.active);
 }
@@ -66,14 +70,9 @@ async fn authenticate_user_pool_returns_some_for_valid_credentials() {
 async fn authenticate_user_pool_returns_none_for_wrong_password() {
     let pool = sqlite_pool().await;
     seed_user(&pool, "wrong_pw", &secrets::password("secret123"), true).await;
-    let user = rustango::tenancy::authenticate_user(
-        &pool,
-        &slug(),
-        "wrong_pw",
-        &secrets::password("WRONG"),
-    )
-    .await
-    .expect("authenticate_user");
+    let user = tenancy::authenticate_user(&pool, &slug(), "wrong_pw", &secrets::password("WRONG"))
+        .await
+        .expect("authenticate_user");
     assert!(
         user.is_none(),
         "wrong password should return None, not an error"
@@ -83,14 +82,10 @@ async fn authenticate_user_pool_returns_none_for_wrong_password() {
 #[tokio::test]
 async fn authenticate_user_pool_returns_none_for_unknown_user() {
     let pool = sqlite_pool().await;
-    let user = rustango::tenancy::authenticate_user(
-        &pool,
-        &slug(),
-        "ghost",
-        &secrets::password("doesnotmatter"),
-    )
-    .await
-    .expect("authenticate_user");
+    let user =
+        tenancy::authenticate_user(&pool, &slug(), "ghost", &secrets::password("doesnotmatter"))
+            .await
+            .expect("authenticate_user");
     assert!(user.is_none(), "unknown user should return None");
 }
 
@@ -98,14 +93,10 @@ async fn authenticate_user_pool_returns_none_for_unknown_user() {
 async fn authenticate_user_pool_returns_none_for_inactive_user() {
     let pool = sqlite_pool().await;
     seed_user(&pool, "inactive", &secrets::password("secret123"), false).await;
-    let user = rustango::tenancy::authenticate_user(
-        &pool,
-        &slug(),
-        "inactive",
-        &secrets::password("secret123"),
-    )
-    .await
-    .expect("authenticate_user");
+    let user =
+        tenancy::authenticate_user(&pool, &slug(), "inactive", &secrets::password("secret123"))
+            .await
+            .expect("authenticate_user");
     assert!(
         user.is_none(),
         "inactive user should be rejected even with correct password"
@@ -116,11 +107,11 @@ async fn authenticate_user_pool_returns_none_for_inactive_user() {
 #[tokio::test]
 async fn ensure_api_keys_table_pool_creates_and_is_idempotent_on_sqlite() {
     let pool = sqlite_pool().await;
-    rustango::tenancy::auth_backends::ensure_api_keys_table(&pool)
+    auth_backends::ensure_api_keys_table(&pool)
         .await
         .expect("first call");
     // Second call should be a no-op (IF NOT EXISTS semantics).
-    rustango::tenancy::auth_backends::ensure_api_keys_table(&pool)
+    auth_backends::ensure_api_keys_table(&pool)
         .await
         .expect("second call idempotent");
     // Probe — the table exists.

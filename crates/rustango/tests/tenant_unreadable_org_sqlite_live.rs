@@ -11,11 +11,14 @@ use http::Request;
 use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::tenancy::{for_each_tenant, OrgResolver, SubdomainResolver, TenantPools};
+use rustango::{sql, testkit};
+use std::sync::OnceLock;
+use tokio::sync::Mutex;
 
 /// Resolver state is process-global.
-fn lock() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    M.get_or_init(|| tokio::sync::Mutex::new(()))
+fn lock() -> &'static Mutex<()> {
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(()))
 }
 
 fn host(h: &str) -> Parts {
@@ -44,14 +47,14 @@ async fn registry(column: &str, value: &str) -> Reg {
         .await
         .expect("sqlite");
     let pool = Pool::Sqlite(sq.clone());
-    rustango::testkit::migrate_framework(&pool)
+    testkit::migrate_framework(&pool)
         .await
         .expect("framework tables");
     for slug in ["good", "bad"] {
         let db = dir.path().join(format!("{slug}.db"));
         // Provisioned: sweeps open an existing file and never create one.
         std::fs::File::create(&db).expect("tenant file");
-        let mut org = rustango::testkit::org_with(|o| {
+        let mut org = testkit::org_with(|o| {
             o.id = Auto::Unset;
             o.slug = slug.into();
             o.storage_mode = StorageMode::Database;
@@ -61,15 +64,15 @@ async fn registry(column: &str, value: &str) -> Reg {
         });
         org.insert(&pool).await.expect("insert org");
     }
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         &format!("UPDATE rustango_orgs SET {column} = '{value}' WHERE slug = 'bad'"),
         Vec::new(),
         &pool,
     )
     .await
     .expect("corrupt the row");
-    rustango::testkit::reset_registry_breaker();
-    rustango::testkit::reset_org_cache();
+    testkit::reset_registry_breaker();
+    testkit::reset_org_cache();
     Reg {
         url,
         pool,
@@ -98,7 +101,7 @@ async fn a_bad_row_fails_its_tenant_only() {
         err.contains("unknown value `shard` for StorageMode"),
         "{err}"
     );
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
     assert_eq!(
         resolve(&reg.pool, "good.app.test").await,
         Ok(Some("good".to_owned())),
@@ -106,7 +109,7 @@ async fn a_bad_row_fails_its_tenant_only() {
     );
     // Not cached as a miss: still the decode error, then the fixed row.
     assert!(resolve(&reg.pool, "bad.app.test").await.is_err());
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "UPDATE rustango_orgs SET storage_mode = 'database' WHERE slug = 'bad'",
         Vec::new(),
         &reg.pool,
@@ -199,7 +202,7 @@ async fn manage(reg: &Reg, args: &[&str]) -> (Result<(), String>, String) {
 async fn cli_lists_checks_and_repairs_a_bad_row() {
     let _g = lock().lock().await;
     let reg = registry("storage_mode", "Database").await;
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "UPDATE rustango_orgs SET backend_kind = 'sqlite3' WHERE slug = 'good'",
         Vec::new(),
         &reg.pool,
@@ -255,14 +258,14 @@ async fn cli_lists_checks_and_repairs_a_bad_row() {
 async fn repair_to_schema_mode_refuses_a_claimed_schema() {
     let _g = lock().lock().await;
     let reg = registry("storage_mode", "Schema ").await;
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "UPDATE rustango_orgs SET backend_kind = 'postgres' WHERE slug = 'bad'",
         Vec::new(),
         &reg.pool,
     )
     .await
     .unwrap();
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "UPDATE rustango_orgs SET storage_mode = 'schema', backend_kind = 'postgres', \
          schema_name = 'bad' WHERE slug = 'good'",
         Vec::new(),
@@ -315,7 +318,7 @@ async fn repair_refuses_a_mode_the_url_contradicts() {
     let _g = lock().lock().await;
     let reg = registry("storage_mode", "Typo").await;
     let sql = |sql: &'static str| async {
-        rustango::sql::raw_execute_pool(sql, Vec::new(), &reg.pool)
+        sql::raw_execute_pool(sql, Vec::new(), &reg.pool)
             .await
             .unwrap();
     };

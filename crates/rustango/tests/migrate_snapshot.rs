@@ -4,6 +4,7 @@ use rustango::migrate::{
     detect_changes, render_changes, SchemaChange, SchemaSnapshot, TableSnapshot,
 };
 use rustango::Model;
+use serde_json::json;
 
 #[derive(Model)]
 #[allow(dead_code)]
@@ -49,7 +50,7 @@ fn empty_snapshot() -> SchemaSnapshot {
 }
 
 fn user_table() -> TableSnapshot {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "name": "snap_user",
         "model": "SnapUser",
         "fields": [
@@ -79,7 +80,7 @@ fn diff_detects_dropped_table() {
 fn diff_detects_added_column() {
     let prev = SchemaSnapshot::new(vec![user_table()]);
     let mut current = prev.clone();
-    current.tables[0].fields.push(serde_json::from_value(serde_json::json!({
+    current.tables[0].fields.push(serde_json::from_value(json!({
         "name": "email", "column": "email", "ty": "string", "nullable": true, "primary_key": false, "max_length": 100
     })).unwrap());
     current.tables[0]
@@ -99,7 +100,7 @@ fn diff_detects_added_column() {
 #[test]
 fn diff_detects_dropped_column() {
     let mut prev = SchemaSnapshot::new(vec![user_table()]);
-    prev.tables[0].fields.push(serde_json::from_value(serde_json::json!({
+    prev.tables[0].fields.push(serde_json::from_value(json!({
         "name": "email", "column": "email", "ty": "string", "nullable": true, "primary_key": false
     })).unwrap());
     prev.tables[0]
@@ -149,7 +150,7 @@ fn render_drop_table_emits_cascade() {
 fn render_add_nullable_column() {
     let mut current = SchemaSnapshot::new(vec![user_table()]);
     current.tables[0].fields.push(
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value(json!({
             "name": "bio", "column": "bio", "ty": "string", "nullable": true, "primary_key": false
         }))
         .unwrap(),
@@ -173,7 +174,7 @@ fn render_add_nullable_column() {
 fn render_add_not_null_column_is_rejected() {
     let mut current = SchemaSnapshot::new(vec![user_table()]);
     current.tables[0].fields.push(
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value(json!({
             "name": "score", "column": "score", "ty": "i32", "nullable": false, "primary_key": false
         }))
         .unwrap(),
@@ -213,7 +214,7 @@ fn render_drop_column_emits_alter() {
 fn render_add_not_null_with_default_is_permitted() {
     let mut current = SchemaSnapshot::new(vec![user_table()]);
     current.tables[0].fields.push(
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value(json!({
             "name": "score", "column": "score", "ty": "i32",
             "nullable": false, "primary_key": false,
             "default": "0"
@@ -239,7 +240,7 @@ fn render_add_not_null_with_default_is_permitted() {
 fn render_create_table_with_default_emits_default_clause() {
     let mut current = SchemaSnapshot::new(vec![user_table()]);
     // Simulate a fresh `snap_post` with `status` carrying a default.
-    let post: TableSnapshot = serde_json::from_value(serde_json::json!({
+    let post: TableSnapshot = serde_json::from_value(json!({
         "name": "snap_post",
         "model": "SnapPost",
         "fields": [
@@ -267,7 +268,7 @@ fn render_add_not_null_without_default_still_rejected() {
     // Regression: only the *combination* of NOT NULL + no default is the error.
     let mut current = SchemaSnapshot::new(vec![user_table()]);
     current.tables[0].fields.push(
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value(json!({
             "name": "score", "column": "score", "ty": "i32",
             "nullable": false, "primary_key": false
         }))
@@ -292,7 +293,7 @@ fn render_add_not_null_without_default_still_rejected() {
 #[test]
 fn render_create_with_fk_emits_alter_after() {
     let mut current = SchemaSnapshot::new(vec![user_table()]);
-    let post: TableSnapshot = serde_json::from_value(serde_json::json!({
+    let post: TableSnapshot = serde_json::from_value(json!({
         "name": "snap_post",
         "model": "SnapPost",
         "fields": [

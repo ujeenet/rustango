@@ -17,6 +17,7 @@ use rustango::core::{FieldType, Model as _, ModelSchema};
 use rustango::orm::audit::{self, AuditFilter, AuditLog};
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::TenantDb;
+use rustango::testkit;
 use rustango::testkit::matrix::drop_table;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango_dynmodels::{
@@ -471,9 +472,7 @@ async fn a_tenant_sees_only_its_own_tables<DB: TenantDb>(tt: &TwoTenants<DB>) {
         "ud_bare",
         vec![key(), column("city", FieldType::String, Some(40))],
     );
-    rustango::testkit::create_tables(&ddl, &[bare])
-        .await
-        .unwrap();
+    testkit::create_tables(&ddl, &[bare]).await.unwrap();
     assert_eq!(a.get("/ud_bare").await.status, 404);
 }
 
@@ -529,9 +528,7 @@ async fn a_table_may_change_or_go_between_two_requests<DB: TenantDb>(tt: &TwoTen
     // The table changed and its spec row did not: the page says what is wrong.
     let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.unwrap();
     drop_table(&ddl, PARTS).await;
-    rustango::testkit::create_tables(&ddl, &[parts_a()])
-        .await
-        .unwrap();
+    testkit::create_tables(&ddl, &[parts_a()]).await.unwrap();
     let drifted = a.get("/ud_parts").await;
     assert_eq!(drifted.status, 409, "{}", drifted.body);
     assert!(
@@ -1053,6 +1050,19 @@ async fn a_delete_asks_for_the_rights_behind_its_links<DB: TenantDb>(tt: &TwoTen
         "2 rows of Notes lose their link",
     ] {
         assert!(asked.body.contains(line), "{line}: {}", asked.body);
+    }
+    // One row's own pages ask with the same words.
+    grant("ud_parts.change").await;
+    for page in ["", "/edit"] {
+        let page = site.get(&format!("/ud_parts/{}{page}", ids[0])).await;
+        assert_eq!(page.status, 200, "{}", page.location);
+        for line in [
+            "1 row of Orders is deleted too",
+            "2 rows of Lines are deleted too",
+            "1 row of Notes loses its link",
+        ] {
+            assert!(page.body.contains(line), "{line}: {}", page.body);
+        }
     }
     site.post(&one, "").await.saved();
     let rest = format!("action=delete_selected&_selected={}", ids[1]);

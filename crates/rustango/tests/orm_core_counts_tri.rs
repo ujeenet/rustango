@@ -8,13 +8,14 @@
 use rustango::core::joins::{aliased, col_filter};
 use rustango::core::{
     AggregateExpr, BulkInsertQuery, CountQuery, Join, Model as _, Op, QueryError, SqlValue,
-    WhereExpr,
+    TypedExpr, WhereExpr,
 };
 use rustango::sql::{
-    atomic, bulk_insert_pool, raw_query_pool, CounterPool as _, ExecError, ExistsPool as _,
-    FetcherPool as _, ForeignKey, Pool,
+    atomic, bulk_insert_pool, raw_query_pool, CounterPool as _, DialectKind, ExecError,
+    ExistsPool as _, FetcherPool as _, ForeignKey, Pool,
 };
-use rustango::{tri_dialect_test, Model};
+use rustango::testkit::matrix;
+use rustango::{sql, tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "occ_author")]
@@ -108,14 +109,14 @@ pub struct ShelfBook {
 /// Ada: books 1 (10.75, 100 pages) and 2 (0.5, 200). Bob: book 3 (3.0, 300).
 /// Shelf 1 holds books 1 and 2.
 async fn seeded(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Book::SCHEMA.table).await;
-    rustango::testkit::matrix::drop_table(pool, RenamedFkBook::SCHEMA.table).await;
-    rustango::testkit::matrix::drop_table(pool, RawFkBook::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Author>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Book>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Wide>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Shelf>(pool).await;
-    rustango::testkit::matrix::fresh_table::<ShelfBook>(pool).await;
+    matrix::drop_table(pool, Book::SCHEMA.table).await;
+    matrix::drop_table(pool, RenamedFkBook::SCHEMA.table).await;
+    matrix::drop_table(pool, RawFkBook::SCHEMA.table).await;
+    matrix::fresh_table::<Author>(pool).await;
+    matrix::fresh_table::<Book>(pool).await;
+    matrix::fresh_table::<Wide>(pool).await;
+    matrix::fresh_table::<Shelf>(pool).await;
+    matrix::fresh_table::<ShelfBook>(pool).await;
     Shelf { id: 1 }.insert(pool).await.expect("seed shelf");
     for (id, book_id) in [(1, 1), (2, 2)] {
         ShelfBook {
@@ -151,7 +152,7 @@ async fn seeded(pool: &Pool) {
 
 /// A renamed FK column loads through select_related, prefetch and the reverse helper.
 async fn renamed_fk_column_loads_on_every_path(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<RenamedFkBook>(pool).await;
+    matrix::fresh_table::<RenamedFkBook>(pool).await;
     for (id, writer) in [(1, 1), (2, 2), (3, 1)] {
         RenamedFkBook {
             id,
@@ -176,7 +177,7 @@ async fn renamed_fk_column_loads_on_every_path(pool: &Pool) {
         [Some("Ada".into()), Some("Bob".into()), Some("Ada".into())]
     );
 
-    let grouped = rustango::sql::fetch_with_prefetch::<Author, RenamedFkBook>(
+    let grouped = sql::fetch_with_prefetch::<Author, RenamedFkBook>(
         Author::objects().order_by(&[("id", false)]),
         "writer",
         pool,
@@ -197,7 +198,7 @@ async fn renamed_fk_column_loads_on_every_path(pool: &Pool) {
 
 /// `r#ref` loads through select_related("ref"), prefetch and the reverse helper.
 async fn raw_ident_fk_loads_on_every_path(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<RawFkBook>(pool).await;
+    matrix::fresh_table::<RawFkBook>(pool).await;
     for (id, author) in [(1, 1), (2, 2), (3, 1)] {
         RawFkBook {
             id,
@@ -222,7 +223,7 @@ async fn raw_ident_fk_loads_on_every_path(pool: &Pool) {
         [Some("Ada".into()), Some("Bob".into()), Some("Ada".into())]
     );
 
-    let grouped = rustango::sql::fetch_with_prefetch::<Author, RawFkBook>(
+    let grouped = sql::fetch_with_prefetch::<Author, RawFkBook>(
         Author::objects().order_by(&[("id", false)]),
         "ref",
         pool,
@@ -558,7 +559,7 @@ fn names(rows: Vec<std::collections::HashMap<String, SqlValue>>) -> Vec<(SqlValu
 
 /// `having` on a joined column named the alias the derived rows hid.
 async fn grouped_aggregate_join_column_having(pool: &Pool) {
-    let ada = rustango::core::TypedExpr::from_where_expr(col_filter("a", "name", Op::Eq, "Ada"));
+    let ada = TypedExpr::from_where_expr(col_filter("a", "name", Op::Eq, "Ada"));
     let rows = Book::objects()
         .join(author_join())
         .distinct()
@@ -612,8 +613,8 @@ async fn grouped_aggregate_order_by_ungrouped_join_column(pool: &Pool) {
         .fetch(pool)
         .await;
     let strict = match pool.dialect().kind() {
-        rustango::sql::DialectKind::Sqlite => false,
-        rustango::sql::DialectKind::Mysql => {
+        DialectKind::Sqlite => false,
+        DialectKind::Mysql => {
             let mode: Vec<(String,)> =
                 raw_query_pool("SELECT CAST(@@SESSION.sql_mode AS CHAR)", vec![], pool)
                     .await
@@ -658,7 +659,7 @@ async fn grouped_aggregate_having_subquery_alias(pool: &Pool) {
         .distinct()
         .values(&["a.name"])
         .annotate("n", AggregateExpr::Count(None))
-        .having(rustango::core::TypedExpr::from_where_expr(
+        .having(TypedExpr::from_where_expr(
             rustango::core::subquery::exists(bob),
         ))
         .order_by(&[("a.name", false)])
@@ -856,10 +857,7 @@ fn deep_self_fk_path_is_refused_per_query() {
     let deep = ["parent"; 7].join("__") + "__id";
     let err = Node::objects().filter(&deep, 1_i64).compile().unwrap_err();
     assert!(
-        matches!(
-            err,
-            rustango::core::QueryError::RelationPathTooDeep { max: 6, .. }
-        ),
+        matches!(err, QueryError::RelationPathTooDeep { max: 6, .. }),
         "{err:?}"
     );
     let ok = ["parent"; 6].join("__") + "__id";
@@ -916,6 +914,7 @@ tri_dialect_test! {
 mod decimal {
     use super::*;
     use rust_decimal::Decimal;
+    use rustango::core::Expr;
 
     #[derive(Model, Debug, Clone)]
     #[rustango(table = "occ_ledger")]
@@ -960,7 +959,7 @@ mod decimal {
     /// Scale 28: `rust_decimal`'s full fraction survives a store and a
     /// MySQL `CAST(.. AS DECIMAL)`.
     async fn decimal_keeps_28_fractional_digits(pool: &Pool) {
-        use rustango::core::{Expr, FieldType};
+        use rustango::core::FieldType;
         let v: Decimal = "0.1234567890123456789012345678".parse().unwrap();
         Ledger { id: 1, amount: v }
             .insert(pool)
@@ -982,7 +981,7 @@ mod decimal {
 
     /// Only integer division becomes MySQL `DIV`.
     async fn decimal_division_keeps_fraction(pool: &Pool) {
-        use rustango::core::{BinOp, Expr};
+        use rustango::core::BinOp;
         use rustango::sql::UpdaterPool as _;
         Ledger {
             id: 1,

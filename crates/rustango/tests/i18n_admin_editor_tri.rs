@@ -7,18 +7,26 @@
     feature = "testkit"
 ))]
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt as _;
+use rustango::admin::Builder;
 use rustango::i18n::admin::{apply_edits, apply_form, editor_rows};
-use rustango::i18n::db::ensure_table;
+use rustango::i18n::db::{all, ensure_table};
+use rustango::i18n::{db, Locale, Translator};
 use rustango::prelude::*;
-use rustango::sql::Pool;
-use rustango::tri_dialect_test;
+use rustango::sql::{DialectKind, Pool};
+use rustango::testkit::matrix;
+use rustango::{sql, tri_dialect_test};
+use std::sync::Arc;
+use tower::ServiceExt as _;
 
 /// A table whose FK pins a translation row, so deleting that row fails.
 const PIN: &str = "i18n_editor_pin";
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, PIN).await;
-    rustango::testkit::matrix::drop_table(pool, "rustango_translations").await;
+    matrix::drop_table(pool, PIN).await;
+    matrix::drop_table(pool, "rustango_translations").await;
     ensure_table(pool).await.expect("ensure_table");
 }
 
@@ -76,7 +84,7 @@ async fn stale_blank_keeps_an_override_filled_meanwhile(pool: &Pool) {
 
 /// Keys differing only in case or accents are two overrides, as on PG/SQLite.
 async fn keys_compare_case_sensitively(pool: &Pool) {
-    use rustango::i18n::db::{all, upsert};
+    use rustango::i18n::db::upsert;
     for key in ["Key", "key", "kéy"] {
         upsert(pool, "en", key, key, "alice")
             .await
@@ -94,12 +102,12 @@ async fn keys_compare_case_sensitively(pool: &Pool) {
 
 /// MySQL: a table an older release made under a `_ci` collation is moved.
 async fn an_older_case_insensitive_table_is_upgraded(pool: &Pool) {
-    if pool.dialect().kind() != rustango::sql::DialectKind::Mysql {
+    if pool.dialect().kind() != DialectKind::Mysql {
         return;
     }
     let old = "ALTER TABLE `rustango_translations` MODIFY COLUMN `key` VARCHAR(200) \
                CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL";
-    rustango::sql::raw_execute_pool(old, Vec::new(), pool)
+    sql::raw_execute_pool(old, Vec::new(), pool)
         .await
         .expect("old collation");
     ensure_table(pool).await.expect("upgrade");
@@ -111,7 +119,7 @@ async fn key_collation(pool: &Pool) -> String {
     let sql = "SELECT CAST(COLLATION_NAME AS CHAR) FROM information_schema.COLUMNS \
                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rustango_translations' \
                AND COLUMN_NAME = 'key'";
-    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(sql, Vec::new(), pool)
+    let rows: Vec<(String,)> = sql::raw_query_pool(sql, Vec::new(), pool)
         .await
         .expect("collation");
     rows.into_iter().next().expect("key column").0
@@ -121,13 +129,13 @@ async fn key_collation(pool: &Pool) -> String {
 /// the pool does not retry, a new one does.
 async fn a_refused_upgrade_only_warns(pool: &Pool) {
     use rustango::sql::raw_execute_pool as exec;
-    if pool.dialect().kind() != rustango::sql::DialectKind::Mysql {
+    if pool.dialect().kind() != DialectKind::Mysql {
         return;
     }
     let old = "ALTER TABLE `rustango_translations` MODIFY COLUMN `key` VARCHAR(200) \
                CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL";
     exec(old, Vec::new(), pool).await.expect("old collation");
-    let db: Vec<(String,)> = rustango::sql::raw_query_pool("SELECT DATABASE()", Vec::new(), pool)
+    let db: Vec<(String,)> = sql::raw_query_pool("SELECT DATABASE()", Vec::new(), pool)
         .await
         .expect("db name");
     let db = &db[0].0;
@@ -169,8 +177,7 @@ async fn a_refused_upgrade_only_warns(pool: &Pool) {
 /// A catalog key longer than the column is skipped: the rest still seed,
 /// and an editor save with it writes its other rows.
 async fn a_long_key_does_not_fail_the_rest(pool: &Pool) {
-    use rustango::i18n::db::{all, seed_from_translator};
-    use rustango::i18n::{Locale, Translator};
+    use rustango::i18n::db::seed_from_translator;
     let long = "x".repeat(366);
     let t = Translator::new(Locale::new("en"));
     let catalog = [("short", "court"), (long.as_str(), "long fr")]
@@ -229,7 +236,6 @@ async fn a_cleared_cell_entered_again_is_kept(pool: &Pool) {
 
 /// A database error part-way rolls back the writes before it.
 async fn a_database_error_rolls_the_save_back(pool: &Pool) {
-    use rustango::i18n::db::all;
     use rustango::sql::raw_execute_pool as exec;
     let seed = [edit("en", "greet", "Hello"), edit("fr", "greet", "Salut")];
     apply_edits(pool, &seed, "alice").await.expect("seed");
@@ -261,8 +267,8 @@ async fn a_database_error_rolls_the_save_back(pool: &Pool) {
 /// `pt-BR` and `pt-br` are one locale: one editor column, the newest row wins,
 /// an edit or a delete reaches every spelling.
 async fn locale_spellings_are_one_locale(pool: &Pool) {
-    use rustango::i18n::db::{all, delete_override, Translation};
-    use rustango::i18n::{Locale, Translator};
+    use rustango::i18n::db::delete_override;
+    use rustango::i18n::db::Translation;
     use rustango::sql::Auto;
     // A seeded file row, then an operator's `pt-BR` row added in the admin form.
     apply_edits(pool, &[edit("pt-br", "greet", "Oi")], "seed")
@@ -286,9 +292,7 @@ async fn locale_spellings_are_one_locale(pool: &Pool) {
         "one column, the newest row"
     );
     let t = Translator::new(Locale::new("en"));
-    rustango::i18n::db::refresh_overrides(&t, pool)
-        .await
-        .expect("refresh");
+    db::refresh_overrides(&t, pool).await.expect("refresh");
     assert_eq!(t.gettext("pt-BR", "greet"), "Olá");
     // An edit lands on the one row.
     apply_edits(pool, &[edit("pt-br", "greet", "Tchau")], "bob")
@@ -312,12 +316,9 @@ async fn locale_spellings_are_one_locale(pool: &Pool) {
 
 /// The admin's add form takes a translation without "Updated by".
 async fn the_add_form_leaves_updated_by_optional(pool: &Pool) {
-    use axum::body::Body;
-    use axum::http::{header, Request};
-    use http_body_util::BodyExt as _;
-    use tower::ServiceExt as _;
+    use axum::http::header;
     let app = || {
-        rustango::admin::Builder::new(pool.clone())
+        Builder::new(pool.clone())
             .admin_prefix("")
             .registry_mode()
             .build()
@@ -351,13 +352,128 @@ async fn the_add_form_leaves_updated_by_optional(pool: &Pool) {
         "{status}: {}",
         String::from_utf8_lossy(&bytes)
     );
-    let rows = rustango::i18n::db::all(pool).await.expect("rows");
+    let rows = db::all(pool).await.expect("rows");
     assert_eq!(rows.len(), 1, "{rows:?}");
+}
+
+/// A cell posted back as shown keeps what someone else wrote meanwhile, and
+/// line breaks as a browser sends them are no change.
+async fn an_untouched_cell_is_not_written(pool: &Pool) {
+    let text = "a\nb";
+    apply_edits(
+        pool,
+        &[edit("en", "greet", "Hello"), edit("en", "body", text)],
+        "alice",
+    )
+    .await
+    .expect("seed");
+    apply_edits(pool, &[edit("en", "greet", "Hi there")], "carol")
+        .await
+        .expect("meanwhile");
+    let form: Vec<_> = [
+        cell("en", "greet", "Hello", "Hello"),
+        cell("en", "body", "a\r\nb", text),
+    ]
+    .concat();
+    apply_form(pool, &form, "bob").await.expect("save");
+    let mut rows = editor_rows(pool).await.expect("rows");
+    rows.sort();
+    assert_eq!(
+        rows,
+        [edit("en", "body", text), edit("en", "greet", "Hi there")]
+    );
+
+    // An edited cell is saved with LF, and the page shows it whole.
+    apply_form(pool, &cell("en", "body", "a\r\nc", text), "bob")
+        .await
+        .expect("save");
+    let rows = editor_rows(pool).await.expect("rows");
+    assert!(rows.contains(&edit("en", "body", "a\nc")), "{rows:?}");
+}
+
+/// A long catalog posts more than one MiB.
+async fn a_large_form_is_saved(pool: &Pool) {
+    let app = Builder::new(pool.clone())
+        .admin_prefix("")
+        .registry_mode()
+        .build();
+    let filler = "x".repeat(1 << 20);
+    let body = format!("tr%3Aen%3Agreet=Hello&orig%3Aen%3Aother={filler}");
+    let req = Request::post("/rustango_translations/editor")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(body))
+        .unwrap();
+    let status = app.oneshot(req).await.unwrap().status();
+    assert!(status.is_redirection(), "{status}");
+    let rows = editor_rows(pool).await.expect("rows");
+    assert_eq!(rows, [edit("en", "greet", "Hello")]);
+}
+
+/// A row saved or deleted on its own page reaches the running app too.
+async fn a_row_page_save_reaches_the_live_translator(pool: &Pool) {
+    let t = Arc::new(Translator::new(Locale::new("en")));
+    db::register_live_translator(&t);
+    let post = |uri: String, form: &'static str| async move {
+        let app = Builder::new(pool.clone())
+            .admin_prefix("")
+            .registry_mode()
+            .build();
+        let req = Request::post(uri)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(form))
+            .unwrap();
+        let status = app.oneshot(req).await.unwrap().status();
+        assert!(status.is_redirection(), "{form}: {status}");
+    };
+    let table = "/rustango_translations";
+    post(
+        table.to_owned(),
+        "locale=de&key=greet&value=Hallo&updated_by=",
+    )
+    .await;
+    assert_eq!(t.gettext("de", "greet"), "Hallo");
+    let id = all(pool).await.expect("rows")[0].id;
+    let id = id.get().expect("pk");
+    let form = "locale=de&key=greet&value=Moin&updated_by=";
+    post(format!("{table}/{id}"), form).await;
+    assert_eq!(t.gettext("de", "greet"), "Moin");
+    post(format!("{table}/{id}/delete"), "").await;
+    assert_eq!(t.gettext("de", "greet"), "greet");
+}
+
+/// Where the table is read-only the grid has no form, and a post is refused.
+async fn a_read_only_table_is_shown_not_edited(pool: &Pool) {
+    let seed = [edit("en", "greet", "Hello <b>")];
+    apply_edits(pool, &seed, "alice").await.expect("seed");
+    let app = || {
+        Builder::new(pool.clone())
+            .admin_prefix("")
+            .registry_mode()
+            .read_only(["rustango_translations"])
+            .build()
+    };
+    let uri = "/rustango_translations/editor";
+    let page = Request::get(uri).body(Body::empty()).unwrap();
+    let res = app().oneshot(page).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8_lossy(&bytes);
+    assert!(html.contains("Hello &lt;b&gt;"), "{html}");
+    assert!(!html.contains("tr:en:greet"), "{html}");
+    let save = Request::post(uri)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("tr%3Aen%3Agreet=Hi&orig%3Aen%3Agreet=Hello"))
+        .unwrap();
+    let res = app().oneshot(save).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(editor_rows(pool).await.expect("rows"), seed);
 }
 
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        an_untouched_cell_is_not_written,
+        a_large_form_is_saved,
         the_add_form_leaves_updated_by_optional,
         emptied_cell_drops_that_locales_override,
         stale_blank_keeps_an_override_filled_meanwhile,
@@ -369,5 +485,7 @@ tri_dialect_test! {
         a_cleared_cell_entered_again_is_kept,
         a_database_error_rolls_the_save_back,
         locale_spellings_are_one_locale,
+        a_row_page_save_reaches_the_live_translator,
+        a_read_only_table_is_shown_not_edited,
     ],
 }

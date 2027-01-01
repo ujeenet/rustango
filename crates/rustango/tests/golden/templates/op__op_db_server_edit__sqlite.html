@@ -1,7 +1,8 @@
 <!doctype html>
 <html lang="en" data-theme="auto">
 <head>
-  <meta charset="utf-8"><meta name="csrf-token" content="">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="csrf-token" content="">
   <meta name="console-prefix" content="/op">
   <script nonce="NONCE">
     function csrfToken() {
@@ -59,6 +60,23 @@
         }
       }
       out.replaceChildren(el);
+    }
+    // Posts one probe and shows its result in `out`; `button` waits for it.
+    async function runProbe(button, out, path, body) {
+      button.disabled = true;
+      out.textContent = "checking…";
+      try {
+        const res = await fetch(consoleUrl(path), {
+          method: "POST",
+          headers: { "X-CSRF-Token": csrfToken() },
+          body,
+        });
+        await showProbe(out, res);
+      } catch (err) {
+        out.textContent = "could not reach the console: " + err;
+      } finally {
+        button.disabled = false;
+      }
     }
 // Delegated handlers: a strict CSP blocks inline on* attributes.
 document.addEventListener('submit',function(e){var m=e.target.getAttribute('data-confirm');if(m&&!confirm(m))e.preventDefault();});
@@ -210,6 +228,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
 
 
 
+
 <form method="post" action="/op/db-servers/local/edit" class="edit-form" autocomplete="off">
   <input type="hidden" name="csrf_token" value="TOKEN">
   <input type="hidden" name="version" value="">
@@ -221,21 +240,24 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
         <td><code>sqlite</code></td>
       </tr>
       
-      <tr>
-        <th><label for="sqlite_dir">sqlite_dir label</label></th>
-        <td>
-          <input type="text" id="sqlite_dir" name="sqlite_dir" required value="">
-          <div class="field-helper">About <code>sqlite_dir</code></div>
-        </td>
-      </tr>
       
-      <tr>
-        <th><label for="active">active label</label></th>
-        <td>
-          <input type="checkbox" id="active" name="active">
-          <div class="field-helper">About <code>active</code></div>
-        </td>
-      </tr>
+<tr>
+  <th><label for="sqlite_dir">sqlite_dir label</label></th>
+  <td>
+    <input type="text" id="sqlite_dir" name="sqlite_dir" required
+           value="">
+    <div class="field-helper">About <code>sqlite_dir</code></div>
+  </td>
+</tr>
+
+<tr>
+  <th><label for="active">active label</label></th>
+  <td>
+    <input type="checkbox" id="active" name="active">
+    <div class="field-helper">About <code>active</code></div>
+  </td>
+</tr>
+
     </table>
   </fieldset>
   <p class="form-actions">

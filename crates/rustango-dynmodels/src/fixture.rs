@@ -2,6 +2,10 @@
 //! every tenancy arm, plus two untagged pools (two SQLite files; two PG
 //! schemas of one database, picked by `search_path`).
 
+use rustango::sql;
+#[cfg(all(feature = "postgres", feature = "tenancy"))]
+use rustango::sql::sqlx::Postgres;
+use rustango::testkit::matrix;
 use std::any::Any;
 
 use rustango::sql::Pool;
@@ -34,8 +38,8 @@ pub(crate) async fn pairs(test: &str) -> Vec<Pair> {
 #[cfg(feature = "sqlite")]
 async fn untagged_sqlite() -> Pair {
     let (a, b) = (
-        rustango::testkit::matrix::sqlite_file_pool().await,
-        rustango::testkit::matrix::sqlite_file_pool().await,
+        matrix::sqlite_file_pool().await,
+        matrix::sqlite_file_pool().await,
     );
     Pair {
         label: "sqlite untagged",
@@ -52,7 +56,7 @@ async fn untagged_pg_schemas(test: &str) -> Option<Pair> {
     let db = rustango::testkit::matrix::ScratchDb::create(&admin, "rgo_dyn_fx").await;
     let setup = Pool::connect(db.url()).await.expect("connect scratch db");
     for s in ["fx_a", "fx_b"] {
-        rustango::sql::raw_execute_pool(&format!("CREATE SCHEMA {s}"), Vec::new(), &setup)
+        sql::raw_execute_pool(&format!("CREATE SCHEMA {s}"), Vec::new(), &setup)
             .await
             .expect("create schema");
     }
@@ -113,19 +117,19 @@ async fn tenants(test: &str, out: &mut Vec<Pair>) {
     }
     #[cfg(feature = "postgres")]
     {
-        if let Some(tt) = TwoTenants::<rustango::sql::sqlx::Postgres>::database(test)
+        if let Some(tt) = TwoTenants::<Postgres>::database(test)
             .await
             .expect("pg db tenants")
         {
             out.push(pair("pg database tenants", tt).await);
         }
-        if let Some(tt) = TwoTenants::<rustango::sql::sqlx::Postgres>::schema(test)
+        if let Some(tt) = TwoTenants::<Postgres>::schema(test)
             .await
             .expect("pg schema tenants")
         {
             out.push(pair("pg schema tenants", tt).await);
         }
-        if let Some(tt) = TwoTenants::<rustango::sql::sqlx::Postgres>::schema_without_roles(test)
+        if let Some(tt) = TwoTenants::<Postgres>::schema_without_roles(test)
             .await
             .expect("pg schema tenants without roles")
         {
@@ -138,7 +142,7 @@ async fn tenants(test: &str, out: &mut Vec<Pair>) {
 #[tokio::test]
 async fn pairs_keep_one_table_name_apart() {
     use rustango::__dynmodels::TablePlace;
-    let _g = rustango::testkit::matrix::live_lock().lock().await;
+    let _g = matrix::live_lock().lock().await;
     for p in pairs("pairs_keep_one_table_name_apart").await {
         for (pool, col) in [(&p.ddl[0], "only_a"), (&p.ddl[1], "only_b")] {
             let q = |s: &str| pool.dialect().quote_ident(s);
@@ -148,7 +152,7 @@ async fn pairs_keep_one_table_name_apart() {
                 q("id"),
                 q(col)
             );
-            rustango::sql::raw_execute_pool(&sql, Vec::new(), pool)
+            sql::raw_execute_pool(&sql, Vec::new(), pool)
                 .await
                 .unwrap_or_else(|e| panic!("{}: {e}", p.label));
         }
@@ -159,7 +163,7 @@ async fn pairs_keep_one_table_name_apart() {
             assert_eq!(names, ["id", col], "{}", p.label);
         }
         for pool in &p.ddl {
-            rustango::testkit::matrix::drop_table(pool, "dyn_fx").await;
+            matrix::drop_table(pool, "dyn_fx").await;
         }
     }
 }

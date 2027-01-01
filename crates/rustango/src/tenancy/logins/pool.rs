@@ -5,8 +5,9 @@
 use crate::core::tenant::BackendKind;
 use crate::sql::connect_diagnosis::{classify, ConnectDiagnosis, ConnectFault};
 use crate::sql::server::TENANT_LOGIN_PREFIX;
-use crate::sql::{sqlx, PoolError};
+use crate::sql::{connect_diagnosis, sqlx, PoolError};
 use crate::tenancy::error::TenancyError;
+use std::fmt;
 
 use super::auth::{AuthSource, LoginSupport, TenantAuth};
 use super::url::url_parts;
@@ -36,17 +37,17 @@ pub(crate) enum PoolLogin {
 #[derive(Clone)]
 pub(crate) struct StoredUrl(String);
 
-impl std::fmt::Debug for StoredUrl {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for StoredUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("StoredUrl")
-            .field(&crate::sql::connect_diagnosis::redact(&self.0))
+            .field(&connect_diagnosis::redact(&self.0))
             .finish()
     }
 }
 
-impl std::fmt::Display for StoredUrl {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&crate::sql::connect_diagnosis::redact(&self.0))
+impl fmt::Display for StoredUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&connect_diagnosis::redact(&self.0))
     }
 }
 
@@ -94,8 +95,8 @@ pub(crate) enum ConnectError<E> {
     Open(E),
 }
 
-impl<E: std::fmt::Display> std::fmt::Display for ConnectError<E> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<E: fmt::Display> fmt::Display for ConnectError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Login(e) => e.fmt(f),
             Self::Open(e) => e.fmt(f),

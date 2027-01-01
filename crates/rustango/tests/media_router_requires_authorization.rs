@@ -33,12 +33,17 @@
 //! These tests assert the *closed* behaviour. Run them against the
 //! unguarded router and the first one returns 200 with a body.
 
-use std::sync::Arc;
+use axum::extract::Path;
+use axum::http::request::Parts;
+use axum::{body, Router};
+use rustango::testkit::assertions;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{header, Request, Response, StatusCode};
 use rustango::media::{MediaManager, SaveOpts};
-use rustango::sql::Pool;
+use rustango::sql::{Auto, Pool};
 use rustango::storage::{InMemoryStorage, StorageRegistry};
 use tower::ServiceExt as _;
 
@@ -80,12 +85,12 @@ async fn seed(mgr: &MediaManager) -> i64 {
                 .with_key_prefix("secret/".into())
                 .with_uploaded_by_id(Some(1))
                 .with_collection_id(None)
-                .with_metadata(serde_json::json!({})),
+                .with_metadata(json!({})),
         )
         .await
         .expect("seed media row");
     match m.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => panic!("seeded row has no id"),
     }
 }
@@ -193,7 +198,7 @@ struct DenyAll;
 
 #[async_trait::async_trait]
 impl MediaAuthorizer for DenyAll {
-    async fn authorize(&self, _: &axum::http::request::Parts, _: MediaAction) -> MediaDecision {
+    async fn authorize(&self, _: &Parts, _: MediaAction) -> MediaDecision {
         MediaDecision::Forbidden
     }
 }
@@ -207,7 +212,7 @@ struct AllowAll;
 
 #[async_trait::async_trait]
 impl MediaAuthorizer for AllowAll {
-    async fn authorize(&self, _: &axum::http::request::Parts, _: MediaAction) -> MediaDecision {
+    async fn authorize(&self, _: &Parts, _: MediaAction) -> MediaDecision {
         MediaDecision::Allow
     }
 }
@@ -238,15 +243,11 @@ async fn an_authorized_read_still_works() {
 
 /// Records every action the authorizer is handed, and allows, so the
 /// handler still runs and the two can be compared.
-struct Recorder(Arc<std::sync::Mutex<Vec<MediaAction>>>);
+struct Recorder(Arc<Mutex<Vec<MediaAction>>>);
 
 #[async_trait::async_trait]
 impl MediaAuthorizer for Recorder {
-    async fn authorize(
-        &self,
-        _: &axum::http::request::Parts,
-        action: MediaAction,
-    ) -> MediaDecision {
+    async fn authorize(&self, _: &Parts, action: MediaAction) -> MediaDecision {
         self.0.lock().unwrap().push(action);
         MediaDecision::Allow
     }
@@ -257,7 +258,7 @@ impl MediaAuthorizer for Recorder {
 async fn action_for(uri: &str, method: &str) -> (Vec<MediaAction>, StatusCode) {
     let mgr = manager().await;
     let _ = seed(&mgr).await;
-    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = Arc::new(Mutex::new(Vec::new()));
     let app = media_router_with(mgr, Recorder(Arc::clone(&log)));
     let resp = app
         .oneshot(
@@ -283,7 +284,7 @@ async fn action_for(uri: &str, method: &str) -> (Vec<MediaAction>, StatusCode) {
 async fn the_authorizer_receives_the_object_id() {
     let mgr = manager().await;
     let id = seed(&mgr).await;
-    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = Arc::new(Mutex::new(Vec::new()));
     let app = media_router_with(mgr, Recorder(Arc::clone(&log)));
 
     let _ = app
@@ -521,17 +522,17 @@ async fn a_plus_in_a_slug_is_not_a_space() {
 /// a measurement rather than an assumption about axum.
 #[tokio::test]
 async fn axum_path_decoding_is_what_the_gate_must_match() {
-    async fn echo(axum::extract::Path(slug): axum::extract::Path<String>) -> String {
+    async fn echo(Path(slug): Path<String>) -> String {
         slug
     }
-    let app = axum::Router::new().route("/tags/{slug}/media", axum::routing::get(echo));
+    let app = Router::new().route("/tags/{slug}/media", axum::routing::get(echo));
     for (uri, expect) in [("/tags/a+b/media", "a+b"), ("/tags/a%2Bb/media", "a+b")] {
         let resp = app
             .clone()
             .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
             .await
             .unwrap();
-        let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let body = body::to_bytes(resp.into_body(), 4096).await.unwrap();
         assert_eq!(
             String::from_utf8_lossy(&body),
             expect,
@@ -662,9 +663,8 @@ async fn head_is_classified_as_the_read_it_becomes() {
 async fn the_documented_nested_mount_works() {
     let mgr = manager().await;
     let id = seed(&mgr).await;
-    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let app =
-        axum::Router::new().nest("/media", media_router_with(mgr, Recorder(Arc::clone(&log))));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new().nest("/media", media_router_with(mgr, Recorder(Arc::clone(&log))));
 
     let resp = app
         .oneshot(
@@ -718,11 +718,11 @@ async fn a_boxed_authorizer_can_be_mounted() {
 // to the next caller of the same URI.
 // =====================================================================
 
-fn cache_control(resp: &axum::http::Response<Body>) -> String {
-    header_of(resp, axum::http::header::CACHE_CONTROL)
+fn cache_control(resp: &Response<Body>) -> String {
+    header_of(resp, header::CACHE_CONTROL)
 }
 
-fn header_of(resp: &axum::http::Response<Body>, name: axum::http::HeaderName) -> String {
+fn header_of(resp: &Response<Body>, name: axum::http::HeaderName) -> String {
     resp.headers()
         .get(name)
         .and_then(|v| v.to_str().ok())
@@ -843,27 +843,27 @@ async fn seed_n(mgr: &MediaManager, collection_id: Option<i64>, n: usize) -> Vec
                 .with_key_prefix("bulk/".into())
                 .with_uploaded_by_id(Some(1))
                 .with_collection_id(collection_id)
-                .with_metadata(serde_json::json!({})),
+                .with_metadata(json!({})),
             )
             .await
             .expect("seed");
-        if let rustango::sql::Auto::Set(v) = m.id {
+        if let Auto::Set(v) = m.id {
             ids.push(v);
         }
     }
     ids
 }
 
-async fn contents_len(app: axum::Router, uri: &str) -> usize {
+async fn contents_len(app: Router, uri: &str) -> usize {
     let resp = app
         .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
         .await
         .expect("router answers");
     assert_eq!(resp.status(), StatusCode::OK, "{uri} did not serve");
-    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024 * 1024)
+    let bytes = body::to_bytes(resp.into_body(), 64 * 1024 * 1024)
         .await
         .expect("body");
-    serde_json::from_slice::<Vec<serde_json::Value>>(&bytes)
+    serde_json::from_slice::<Vec<Value>>(&bytes)
         .expect("json array")
         .len()
 }
@@ -877,15 +877,15 @@ async fn the_contents_listing_is_bounded_by_default() {
         .await
         .expect("collection");
     let cid = match c.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => panic!("no id"),
     };
     seed_n(&mgr, Some(cid), 150).await;
     let app = media_router_with(mgr, AllowAll);
 
     let n = contents_len(app, &format!("/collections/{cid}/contents")).await;
-    assert!(
-        n <= 100,
+    assert_eq!(
+        n, 100,
         "an unpaged contents listing returned {n} rows — the row count is set by how \
          much media the deployment holds, not by the server"
     );
@@ -900,7 +900,7 @@ async fn a_contents_limit_is_honoured_and_clamped() {
         .await
         .expect("collection");
     let cid = match c.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => panic!("no id"),
     };
     seed_n(&mgr, Some(cid), 40).await;
@@ -944,7 +944,7 @@ async fn a_contents_offset_pages() {
         .await
         .expect("collection");
     let cid = match c.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => panic!("no id"),
     };
     seed_n(&mgr, Some(cid), 12).await;
@@ -1032,7 +1032,7 @@ async fn a_presigned_response_varies_on_the_credential() {
         .await
         .expect("router answers");
 
-    let vary = header_of(&resp, axum::http::header::VARY);
+    let vary = header_of(&resp, header::VARY);
     assert!(
         vary.contains("Cookie"),
         "no `Vary: Cookie`, so a shared cache keys on method+URI alone. \
@@ -1133,7 +1133,7 @@ async fn paging_the_contents_partitions_it() {
         .await
         .expect("collection");
     let cid = match c.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => panic!("no id"),
     };
     // Seeded in one go, so `uploaded_at` ties across the whole set —
@@ -1150,10 +1150,10 @@ async fn paging_the_contents_partitions_it() {
             .await
             .expect("router answers");
         assert_eq!(resp.status(), StatusCode::OK, "{uri}");
-        let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+        let bytes = body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
             .await
             .expect("body");
-        let rows: Vec<serde_json::Value> = serde_json::from_slice(&bytes).expect("json");
+        let rows: Vec<Value> = serde_json::from_slice(&bytes).expect("json");
         for r in rows {
             seen.push(r["id"].as_i64().expect("id"));
         }
@@ -1206,11 +1206,7 @@ struct MayDeleteOneCollection;
 
 #[async_trait::async_trait]
 impl MediaAuthorizer for MayDeleteOneCollection {
-    async fn authorize(
-        &self,
-        _: &axum::http::request::Parts,
-        action: MediaAction,
-    ) -> MediaDecision {
+    async fn authorize(&self, _: &Parts, action: MediaAction) -> MediaDecision {
         matches!(action, MediaAction::Delete(MediaTarget::Collection(_))).into()
     }
 }
@@ -1223,7 +1219,7 @@ async fn deleting_one_collection_does_not_authorize_a_subtree() {
         .await
         .expect("parent");
     let pid = match parent.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => panic!("no id"),
     };
     let app = media_router_with(mgr, MayDeleteOneCollection);
@@ -1256,11 +1252,7 @@ struct MayDeleteSubtrees;
 
 #[async_trait::async_trait]
 impl MediaAuthorizer for MayDeleteSubtrees {
-    async fn authorize(
-        &self,
-        _: &axum::http::request::Parts,
-        action: MediaAction,
-    ) -> MediaDecision {
+    async fn authorize(&self, _: &Parts, action: MediaAction) -> MediaDecision {
         matches!(
             action,
             MediaAction::Delete(MediaTarget::CollectionSubtree(_))
@@ -1277,7 +1269,7 @@ async fn an_explicit_subtree_grant_still_deletes() {
         .await
         .expect("parent");
     let pid = match parent.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => panic!("no id"),
     };
     let app = media_router_with(mgr, MayDeleteSubtrees);
@@ -1327,11 +1319,7 @@ struct MayCreateTagsOnly;
 
 #[async_trait::async_trait]
 impl MediaAuthorizer for MayCreateTagsOnly {
-    async fn authorize(
-        &self,
-        _: &axum::http::request::Parts,
-        action: MediaAction,
-    ) -> MediaDecision {
+    async fn authorize(&self, _: &Parts, action: MediaAction) -> MediaDecision {
         matches!(action, MediaAction::Add(MediaTarget::NewTag { .. })).into()
     }
 }
@@ -1368,11 +1356,7 @@ struct MayCreateCollectionsOnly;
 
 #[async_trait::async_trait]
 impl MediaAuthorizer for MayCreateCollectionsOnly {
-    async fn authorize(
-        &self,
-        _: &axum::http::request::Parts,
-        action: MediaAction,
-    ) -> MediaDecision {
+    async fn authorize(&self, _: &Parts, action: MediaAction) -> MediaDecision {
         matches!(action, MediaAction::Add(MediaTarget::NewCollection { .. })).into()
     }
 }
@@ -1435,7 +1419,7 @@ struct NeedsIdentity;
 
 #[async_trait::async_trait]
 impl MediaAuthorizer for NeedsIdentity {
-    async fn authorize(&self, parts: &axum::http::request::Parts, _: MediaAction) -> MediaDecision {
+    async fn authorize(&self, parts: &Parts, _: MediaAction) -> MediaDecision {
         if parts.headers.contains_key("x-test-user") {
             MediaDecision::Forbidden
         } else {
@@ -1466,6 +1450,7 @@ async fn an_anonymous_refusal_is_401_and_a_permission_refusal_is_403() {
         "a policy that said `Unauthenticated` got a 403, so a token client never \
          refreshes and the member is silently logged out"
     );
+    assert_eq!(anon.headers()["www-authenticate"], "Bearer");
 
     let known = app
         .oneshot(
@@ -1523,15 +1508,11 @@ async fn a_bare_false_is_still_403_not_401() {
 // to make. It is the only route whose body the gate reads.
 
 /// Records the `NewUpload` target it is handed, and allows.
-struct UploadRecorder(Arc<std::sync::Mutex<Vec<String>>>);
+struct UploadRecorder(Arc<Mutex<Vec<String>>>);
 
 #[async_trait::async_trait]
 impl MediaAuthorizer for UploadRecorder {
-    async fn authorize(
-        &self,
-        _: &axum::http::request::Parts,
-        action: MediaAction,
-    ) -> MediaDecision {
+    async fn authorize(&self, _: &Parts, action: MediaAction) -> MediaDecision {
         self.0.lock().unwrap().push(format!("{action:?}"));
         MediaDecision::Allow
     }
@@ -1539,7 +1520,7 @@ impl MediaAuthorizer for UploadRecorder {
 
 async fn upload_seen(body: &str) -> String {
     let mgr = manager().await;
-    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = Arc::new(Mutex::new(Vec::new()));
     let app = media_router_with(mgr, UploadRecorder(Arc::clone(&log)));
     let _ = app
         .oneshot(
@@ -1585,11 +1566,7 @@ struct OnlyOneDisk;
 
 #[async_trait::async_trait]
 impl MediaAuthorizer for OnlyOneDisk {
-    async fn authorize(
-        &self,
-        _: &axum::http::request::Parts,
-        action: MediaAction,
-    ) -> MediaDecision {
+    async fn authorize(&self, _: &Parts, action: MediaAction) -> MediaDecision {
         matches!(
             action,
             MediaAction::Add(MediaTarget::NewUpload { ref disk, ref key_prefix, .. })
@@ -1781,7 +1758,7 @@ async fn tags_for_many_is_one_query_not_one_per_row() {
             .expect("tag");
     }
 
-    rustango::testkit::assertions::assert_num_queries(1, async {
+    assertions::assert_num_queries(1, async {
         let got = mgr.tags_for_many(&ids).await.expect("batched");
         assert_eq!(got.len(), 4, "control: every tagged id came back");
     })
@@ -1804,7 +1781,7 @@ async fn the_tag_listing_route_does_not_query_per_row() {
     }
     let app = media_router_with(mgr, AllowAll);
 
-    rustango::testkit::assertions::assert_num_queries(2, async {
+    assertions::assert_num_queries(2, async {
         let resp = app
             .oneshot(
                 Request::builder()
@@ -1824,11 +1801,7 @@ struct MayChangeMedia;
 
 #[async_trait::async_trait]
 impl MediaAuthorizer for MayChangeMedia {
-    async fn authorize(
-        &self,
-        _: &axum::http::request::Parts,
-        action: MediaAction,
-    ) -> MediaDecision {
+    async fn authorize(&self, _: &Parts, action: MediaAction) -> MediaDecision {
         matches!(action, MediaAction::Change(MediaTarget::Media(_))).into()
     }
 }

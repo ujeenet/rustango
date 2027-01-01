@@ -1,6 +1,9 @@
 //! What the seam promises the tenant rules rest on, and its list of names.
 
 use super::*;
+use crate::migrate::v2;
+#[cfg(feature = "sqlite")]
+use crate::testkit::matrix;
 
 /// Every name `rustango-dynmodels` can reach. A new one is a new way into
 /// core: add it here only when that crate cannot do without it.
@@ -10,6 +13,7 @@ const NAMES: &[&str] = &[
     "enum CallerNeed",
     "enum ChangeError",
     "enum FunctionChange",
+    "enum LinksError",
     "enum RequestRefused",
     "enum Stopped",
     "enum TriggerChange",
@@ -139,8 +143,8 @@ fn the_seam_has_these_names_and_no_other() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn a_pin_gives_no_statement_on_another_pool() {
-    let own = crate::testkit::matrix::sqlite_file_pool().await;
-    let other = crate::testkit::matrix::sqlite_file_pool().await;
+    let own = matrix::sqlite_file_pool().await;
+    let other = matrix::sqlite_file_pool().await;
     let pin = TenantPin::of(&own);
     assert!(pin.on(&own).is_some() && pin.on(&other).is_none());
     assert!(!pin.same(&TenantPin::of(&other)));
@@ -154,7 +158,7 @@ async fn a_pin_gives_no_statement_on_another_pool() {
 #[tokio::test]
 async fn ddl_names_its_columns_and_has_an_end() {
     use crate::core::{funcs, DateKind, Expr, Op, WhereExpr};
-    let pool = crate::testkit::matrix::sqlite_file_pool().await;
+    let pool = matrix::sqlite_file_pool().await;
     let ddl = DdlTarget::own(&pool).unwrap();
     let day = Expr::Column(column_slot(1, FieldType::Date).unwrap());
     let text = ddl.expr(&day, &["a", "b"]).unwrap();
@@ -180,13 +184,13 @@ async fn ddl_names_its_columns_and_has_an_end() {
 #[test]
 fn runtime_schemas_leave_the_migrations_budget_alone() {
     static OWN: Interner = Interner::new("seam test", usize::MAX);
-    let before = crate::migrate::v2::leaked_bytes();
+    let before = v2::leaked_bytes();
     let built = OWN.0.get_or_build(intern::key(&[b"seam"]), |leak| {
         let name = leak.str("seam_t");
         Ok::<_, ()>(ModelSchema::new(name, name))
     });
     assert!(built.is_ok() && OWN.used() > 0);
-    assert_eq!(crate::migrate::v2::leaked_bytes(), before);
+    assert_eq!(v2::leaked_bytes(), before);
 }
 
 /// In schema mode a model's statements name the tenant's schema, and one

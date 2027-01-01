@@ -29,7 +29,8 @@
 //! - `application/json`, or any `…+json` suffix → `serde_json`.
 //! - anything else → `415 Unsupported Media Type`.
 //!
-//! Any other method gets `405`. Body size is capped upstream by the
+//! A NUL byte in a key or value is a `400` on either transport. Any other
+//! method gets `405`. Body size is capped upstream by the
 //! body-limit layer.
 //!
 //! ## Arrays and nested criteria
@@ -42,12 +43,15 @@
 //!
 //! [`Params<T>`]: crate::http::params::Params
 
+use crate::http::content_negotiation;
+use crate::query::list_params::{self, NulInValue};
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
 use axum::http::header::CONTENT_TYPE;
-use axum::http::Method;
+use axum::http::{HeaderMap, Method};
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
+use std::fmt;
 
 use crate::http::api_errors::{ApiError, ErrorCode};
 
@@ -67,6 +71,7 @@ where
 
         if method == Method::GET || method == Method::HEAD {
             let query = req.uri().query().unwrap_or_default();
+            list_params::reject_nul_urlencoded(query.as_bytes())?;
             // Querystring parse failure → 400, matching axum's `Query`.
             let value = serde_urlencoded::from_str(query)
                 .map_err(|e| ParamsRejection::DeserializeQuery(e.to_string()))?;
@@ -75,18 +80,11 @@ where
 
         if method == *crate::http::query_string::QUERY {
             // Read Content-Type first: `Bytes::from_request` consumes `req`.
-            let kind = body_kind(&req)?;
+            let kind = BodyKind::of(req.headers())?;
             let bytes = Bytes::from_request(req, state)
                 .await
                 .map_err(|e| ParamsRejection::BodyRead(Box::new(e.into_response())))?;
-            // Body parse failure → 422, matching axum's `Form`.
-            let value = match kind {
-                BodyKind::UrlEncoded => serde_urlencoded::from_bytes(&bytes)
-                    .map_err(|e| ParamsRejection::DeserializeBody(e.to_string()))?,
-                BodyKind::Json => serde_json::from_slice(&bytes)
-                    .map_err(|e| ParamsRejection::DeserializeBody(e.to_string()))?,
-            };
-            return Ok(Params(value));
+            return kind.parse(&bytes).map(Params);
         }
 
         Err(ParamsRejection::MethodNotAllowed)
@@ -94,29 +92,52 @@ where
 }
 
 /// How a QUERY request body should be parsed, resolved from `Content-Type`.
-enum BodyKind {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BodyKind {
     UrlEncoded,
     Json,
 }
 
-/// Classify a QUERY body by its `Content-Type`; unsupported types get
-/// `415`. A missing header means urlencoded, like an HTML form post. A
-/// header that is present but unreadable is a 415, never a silent
-/// downgrade to urlencoded.
-fn body_kind(req: &Request) -> Result<BodyKind, ParamsRejection> {
-    let Some(ct) = req.headers().get(CONTENT_TYPE) else {
-        return Ok(BodyKind::UrlEncoded);
-    };
-    let Ok(ct_str) = ct.to_str() else {
-        return Err(ParamsRejection::UnsupportedMediaType(
-            "<non-ascii Content-Type>".to_owned(),
-        ));
-    };
-    let essence = crate::http::content_negotiation::media_type(ct_str);
-    match essence.as_str() {
-        "" | "application/x-www-form-urlencoded" => Ok(BodyKind::UrlEncoded),
-        json if crate::http::content_negotiation::is_json(json) => Ok(BodyKind::Json),
-        other => Err(ParamsRejection::UnsupportedMediaType(other.to_owned())),
+impl BodyKind {
+    /// Classify a QUERY body by its `Content-Type`; unsupported types get
+    /// `415`. A missing header means urlencoded, like an HTML form post. A
+    /// header that is present but unreadable is a 415, never a silent
+    /// downgrade to urlencoded.
+    pub(crate) fn of(headers: &HeaderMap) -> Result<Self, ParamsRejection> {
+        let Some(ct) = headers.get(CONTENT_TYPE) else {
+            return Ok(Self::UrlEncoded);
+        };
+        let Ok(ct_str) = ct.to_str() else {
+            return Err(ParamsRejection::UnsupportedMediaType(
+                "<non-ascii Content-Type>".to_owned(),
+            ));
+        };
+        let essence = content_negotiation::media_type(ct_str);
+        match essence.as_str() {
+            "" | "application/x-www-form-urlencoded" => Ok(Self::UrlEncoded),
+            json if content_negotiation::is_json(json) => Ok(Self::Json),
+            other => Err(ParamsRejection::UnsupportedMediaType(other.to_owned())),
+        }
+    }
+
+    /// The body as `T`: a NUL byte is a `400`, a wrong shape a `422`, matching
+    /// axum's `Form`.
+    pub(crate) fn parse<T: DeserializeOwned>(self, bytes: &[u8]) -> Result<T, ParamsRejection> {
+        let bad = |e: &dyn fmt::Display| ParamsRejection::DeserializeBody(e.to_string());
+        match self {
+            Self::UrlEncoded => {
+                list_params::reject_nul_urlencoded(bytes)?;
+                serde_urlencoded::from_bytes(bytes).map_err(|e| bad(&e))
+            }
+            Self::Json => {
+                // JSON spells NUL only as this escape; most bodies are parsed once.
+                if bytes.windows(6).any(|w| w == b"\\u0000") {
+                    let value = serde_json::from_slice(bytes).map_err(|e| bad(&e))?;
+                    list_params::reject_nul_json(&value)?;
+                }
+                serde_json::from_slice(bytes).map_err(|e| bad(&e))
+            }
+        }
     }
 }
 
@@ -134,15 +155,23 @@ pub enum ParamsRejection {
     UnsupportedMediaType(String),
     /// The request used a method other than GET / HEAD / QUERY (`405`).
     MethodNotAllowed,
+    /// A key or value holds a NUL byte (`400`): Postgres refuses it in text.
+    NulInValue,
     /// The body could not be read (size limit, IO). Carries the `Bytes`
     /// rejection response as-is. Boxed to keep the enum small.
     BodyRead(Box<Response>),
 }
 
+impl From<NulInValue> for ParamsRejection {
+    fn from(_: NulInValue) -> Self {
+        Self::NulInValue
+    }
+}
+
 // Hand-written because the `BodyRead` payload is an axum `Response`,
 // which is not `Debug`.
-impl std::fmt::Debug for ParamsRejection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ParamsRejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ParamsRejection::DeserializeQuery(m) => {
                 f.debug_tuple("DeserializeQuery").field(m).finish()
@@ -154,6 +183,7 @@ impl std::fmt::Debug for ParamsRejection {
                 f.debug_tuple("UnsupportedMediaType").field(m).finish()
             }
             ParamsRejection::MethodNotAllowed => f.write_str("MethodNotAllowed"),
+            ParamsRejection::NulInValue => f.write_str("NulInValue"),
             ParamsRejection::BodyRead(r) => f.debug_tuple("BodyRead").field(&r.status()).finish(),
         }
     }
@@ -189,6 +219,9 @@ impl IntoResponse for ParamsRejection {
                     axum::http::HeaderValue::from_static("GET,HEAD,QUERY"),
                 );
                 resp
+            }
+            ParamsRejection::NulInValue => {
+                ApiError::bad_request(NulInValue.to_string()).into_response()
             }
             ParamsRejection::BodyRead(resp) => *resp,
         }
@@ -317,6 +350,25 @@ mod tests {
         let (s, b) = text(send(app(), "QUERY", "/s", None, "q=hi").await).await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(b, "q=hi;page=None");
+    }
+
+    /// Postgres refuses NUL in text, so it never reaches the handler.
+    #[tokio::test]
+    async fn a_nul_byte_is_a_400_on_both_transports() {
+        let form = Some("application/x-www-form-urlencoded");
+        let json = Some("application/json");
+        for (method, uri, ct, body) in [
+            ("GET", "/s?q=a%00b", None, ""),
+            ("GET", "/s?q=a&unknown=%00", None, ""),
+            ("QUERY", "/s", form, "q=a%00b"),
+            ("QUERY", "/s", json, r#"{"q":"a\u0000b"}"#),
+        ] {
+            let (s, b) = text(send(app(), method, uri, ct, body).await).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{method} {uri} {body}: {b}");
+        }
+        // An escaped backslash before `u0000` is plain text.
+        let (s, _) = text(send(app(), "QUERY", "/s", json, r#"{"q":"\\u0000"}"#).await).await;
+        assert_eq!(s, StatusCode::OK);
     }
 
     #[tokio::test]

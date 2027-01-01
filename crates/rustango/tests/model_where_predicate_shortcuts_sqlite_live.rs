@@ -3,6 +3,7 @@
 //! model-level `where_in` / `where_not_in` / `where_null` /
 //! `where_not_null` / `where_between` shortcuts.
 
+use rustango::core::SqlValue;
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
@@ -62,7 +63,7 @@ async fn where_in_pool_filters_matching_rows() {
     let rows = Post::objects()
         .filter(
             "status__in",
-            rustango::core::SqlValue::List(vec!["draft".into(), "published".into()]),
+            SqlValue::List(vec!["draft".into(), "published".into()]),
         )
         .fetch(&pool)
         .await
@@ -75,7 +76,7 @@ async fn where_in_pool_empty_returns_no_rows() {
     let pool = make_pool().await;
     seed(&pool).await;
     let rows: Vec<Post> = Post::objects()
-        .filter("status__in", rustango::core::SqlValue::List(Vec::new()))
+        .filter("status__in", SqlValue::List(Vec::new()))
         .fetch(&pool)
         .await
         .unwrap();
@@ -87,10 +88,7 @@ async fn where_not_in_pool_excludes_listed_values() {
     let pool = make_pool().await;
     seed(&pool).await;
     let rows = Post::objects()
-        .filter(
-            "status__not_in",
-            rustango::core::SqlValue::List(vec!["archived".into()]),
-        )
+        .filter("status__not_in", SqlValue::List(vec!["archived".into()]))
         .fetch(&pool)
         .await
         .unwrap();
@@ -107,7 +105,7 @@ async fn where_not_in_pool_empty_returns_all_rows() {
     let pool = make_pool().await;
     seed(&pool).await;
     let rows: Vec<Post> = Post::objects()
-        .filter("status__not_in", rustango::core::SqlValue::List(Vec::new()))
+        .filter("status__not_in", SqlValue::List(Vec::new()))
         .fetch(&pool)
         .await
         .unwrap();
@@ -140,7 +138,7 @@ async fn where_between_pool_inclusive_bounds() {
     let rows = Post::objects()
         .filter(
             "views__between",
-            rustango::core::SqlValue::List(vec![20_i64.into(), 40_i64.into()]),
+            SqlValue::List(vec![20_i64.into(), 40_i64.into()]),
         )
         .fetch(&pool)
         .await

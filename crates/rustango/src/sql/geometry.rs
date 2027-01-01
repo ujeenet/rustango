@@ -1,5 +1,7 @@
 //! `Point`: PostGIS `geometry(Point, SRID)` column; see [`Point`](crate::sql::Point).
 
+use crate::core::{Expr, SqlValue};
+
 /// The default spatial reference identifier — WGS 84 (GPS lat/long),
 /// PostGIS's most common SRID.
 pub const SRID_WGS84: u32 = 4326;
@@ -86,9 +88,9 @@ impl Default for Point {
 
 // ---- `Point` → `SqlValue` (INSERT / UPDATE bind, via SqlValue::Geometry) ----
 
-impl From<Point> for crate::core::SqlValue {
+impl From<Point> for SqlValue {
     fn from(p: Point) -> Self {
-        crate::core::SqlValue::Geometry {
+        SqlValue::Geometry {
             x: p.x,
             y: p.y,
             srid: p.srid,
@@ -98,15 +100,15 @@ impl From<Point> for crate::core::SqlValue {
 
 // A `Point` literal in an expression tree — lets the spatial function
 // builders (`st_distance(F("loc"), point)`) accept a bare `Point`.
-impl From<Point> for crate::core::Expr {
+impl From<Point> for Expr {
     fn from(p: Point) -> Self {
-        crate::core::Expr::Literal(p.into())
+        Expr::Literal(p.into())
     }
 }
 
 impl crate::core::column::seal::ModelExpr for Point {}
 impl<M: crate::core::Model> crate::core::IntoModelExpr<M> for Point {
-    fn into_model_expr(self) -> crate::core::Expr {
+    fn into_model_expr(self) -> Expr {
         self.into()
     }
 }
@@ -261,22 +263,11 @@ impl sqlx::Decode<'_, sqlx::Postgres> for Point {
             sqlx::postgres::PgValueFormat::Binary => decode_ewkb_point(value.as_bytes()?),
             sqlx::postgres::PgValueFormat::Text => {
                 let hex = value.as_str()?.trim();
-                let raw = decode_hex(hex)?;
+                let raw = crate::hex::hex_decode(hex)?;
                 decode_ewkb_point(&raw)
             }
         }
     }
-}
-
-#[cfg(feature = "postgres")]
-fn decode_hex(s: &str) -> Result<Vec<u8>, sqlx::error::BoxDynError> {
-    if !s.len().is_multiple_of(2) {
-        return Err("EWKB hex: odd length".into());
-    }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(Into::into))
-        .collect()
 }
 
 #[cfg(feature = "mysql")]
@@ -320,9 +311,9 @@ mod tests {
 
     #[test]
     fn into_sqlvalue_geometry() {
-        let sv: crate::core::SqlValue = Point::with_srid(1.0, 2.0, 3857).into();
+        let sv: SqlValue = Point::with_srid(1.0, 2.0, 3857).into();
         match sv {
-            crate::core::SqlValue::Geometry { x, y, srid } => {
+            SqlValue::Geometry { x, y, srid } => {
                 assert_eq!((x, y, srid), (1.0, 2.0, 3857));
             }
             _ => panic!("expected SqlValue::Geometry"),
@@ -348,7 +339,8 @@ mod tests {
         encode_ewkb_point(&p, &mut buf);
         // Byte-for-byte equal to PostGIS `ST_AsEWKB(ST_SetSRID(ST_MakePoint(1.5,-2.25),4326))`:
         // 0101000020e6100000000000000000f83f00000000000002c0
-        let expected = decode_hex("0101000020e6100000000000000000f83f00000000000002c0").unwrap();
+        let expected =
+            crate::hex::hex_decode("0101000020e6100000000000000000f83f00000000000002c0").unwrap();
         assert_eq!(buf, expected, "EWKB encoding must match PostGIS");
         assert_eq!(decode_ewkb_point(&buf).unwrap(), p);
     }

@@ -7,6 +7,7 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use rustango::auth::passwords;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -50,9 +51,7 @@ async fn login(app: &axum::Router, ip: &str, user: &str) -> (StatusCode, bool, V
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_full_queue_answers_busy_for_known_and_unknown_users() {
-    assert!(rustango::auth::passwords::configure_hash_wait(
-        Duration::from_millis(50)
-    ));
+    assert!(passwords::configure_hash_wait(Duration::from_millis(50)));
     let p = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
@@ -109,7 +108,7 @@ async fn a_full_queue_answers_busy_for_known_and_unknown_users() {
             let run = Arc::clone(&run);
             tokio::spawn(async move {
                 while run.load(Ordering::Relaxed) {
-                    let _ = rustango::auth::passwords::hash_async(&secrets::password("hog")).await;
+                    let _ = passwords::hash_async(&secrets::password("hog")).await;
                 }
             })
         })

@@ -1,6 +1,9 @@
 //! `flush`.
 
 use super::*;
+use crate::core::{ModelEntry, ModelSchema};
+use crate::sql;
+use crate::sql::ExecError;
 
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct FlushArgs {
@@ -55,9 +58,9 @@ pub(crate) enum FlushScope<'a> {
 }
 
 /// The DETAIL line of a Postgres error, if there is one.
-pub(super) fn pg_error_detail(e: &crate::sql::ExecError) -> Option<String> {
+pub(super) fn pg_error_detail(e: &ExecError) -> Option<String> {
     #[cfg(feature = "postgres")]
-    if let crate::sql::ExecError::Driver(sqlx::Error::Database(db)) = e {
+    if let ExecError::Driver(sqlx::Error::Database(db)) = e {
         return db
             .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()
             .and_then(|pg| pg.detail())
@@ -69,7 +72,7 @@ pub(super) fn pg_error_detail(e: &crate::sql::ExecError) -> Option<String> {
 
 /// `s` holds the specs of runtime tables, which no manage verb moves: its
 /// rows stay with them.
-pub(super) fn registers_tables(s: &crate::core::ModelSchema) -> bool {
+pub(super) fn registers_tables(s: &ModelSchema) -> bool {
     #[cfg(feature = "_dynmodels")]
     return crate::__dynmodels::is_register(s.table);
     #[cfg(not(feature = "_dynmodels"))]
@@ -80,7 +83,7 @@ pub(super) fn registers_tables(s: &crate::core::ModelSchema) -> bool {
 }
 
 /// `flush` may touch this model: managed, not a view, in scope.
-pub(super) fn flush_eligible(s: &crate::core::ModelSchema, scope: FlushScope<'_>) -> bool {
+pub(super) fn flush_eligible(s: &ModelSchema, scope: FlushScope<'_>) -> bool {
     s.managed
         && !s.is_view
         && !registers_tables(s)
@@ -89,12 +92,12 @@ pub(super) fn flush_eligible(s: &crate::core::ModelSchema, scope: FlushScope<'_>
 
 /// Auto-created M2M junctions whose source or destination is a target.
 pub(super) fn flush_junctions(
-    targets: &[&'static crate::core::ModelSchema],
+    targets: &[&'static ModelSchema],
     scope: FlushScope<'_>,
-) -> Vec<&'static crate::core::ModelSchema> {
+) -> Vec<&'static ModelSchema> {
     let is_target = |t: &str| targets.iter().any(|s| s.table == t);
-    let mut out: Vec<&'static crate::core::ModelSchema> = Vec::new();
-    for entry in inventory::iter::<crate::core::ModelEntry>() {
+    let mut out: Vec<&'static ModelSchema> = Vec::new();
+    for entry in inventory::iter::<ModelEntry>() {
         let s = entry.schema;
         if !flush_eligible(s, scope) {
             continue;
@@ -118,7 +121,7 @@ pub(super) fn flush_junctions(
 /// FK and one-to-one links out of `s`: the target table, and the column
 /// when it may be set to NULL. Composite links never can.
 pub(super) fn fk_edges(
-    s: &crate::core::ModelSchema,
+    s: &ModelSchema,
 ) -> impl Iterator<Item = (&'static str, Option<&'static str>)> + '_ {
     use crate::core::Relation;
     let single = s.fields.iter().filter_map(|f| match f.relation {
@@ -134,13 +137,10 @@ pub(super) fn fk_edges(
 /// edge `binds` keeps (self-links never count). Returns the order and the
 /// nodes left in a cycle.
 pub(super) fn children_first(
-    nodes: &[&'static crate::core::ModelSchema],
-    binds: impl Fn(&crate::core::ModelSchema, Option<&'static str>) -> bool,
-) -> (
-    Vec<&'static crate::core::ModelSchema>,
-    Vec<&'static crate::core::ModelSchema>,
-) {
-    let links = |from: &crate::core::ModelSchema, to: &str| {
+    nodes: &[&'static ModelSchema],
+    binds: impl Fn(&ModelSchema, Option<&'static str>) -> bool,
+) -> (Vec<&'static ModelSchema>, Vec<&'static ModelSchema>) {
+    let links = |from: &ModelSchema, to: &str| {
         from.table != to && fk_edges(from).any(|(t, col)| t == to && binds(from, col))
     };
     let mut done = vec![false; nodes.len()];
@@ -161,14 +161,14 @@ pub(super) fn children_first(
 /// How `flush` empties `targets` without a table-wide FK bypass.
 pub(super) struct FlushPlan {
     /// Nullable links to clear first: self-links, and links inside a cycle.
-    pub(super) unlink: Vec<(&'static crate::core::ModelSchema, Vec<&'static str>)>,
+    pub(super) unlink: Vec<(&'static ModelSchema, Vec<&'static str>)>,
     /// Children before parents.
-    pub(super) order: Vec<&'static crate::core::ModelSchema>,
+    pub(super) order: Vec<&'static ModelSchema>,
     /// Tables in a cycle of NOT NULL links: no delete order exists.
     pub(super) stuck: Vec<&'static str>,
 }
 
-pub(super) fn flush_plan(targets: &[&'static crate::core::ModelSchema]) -> FlushPlan {
+pub(super) fn flush_plan(targets: &[&'static ModelSchema]) -> FlushPlan {
     let (mut order, cyclic) = children_first(targets, |_, _| true);
     // Inside a cycle only NOT NULL links bind; nullable ones are cleared first.
     let (rest, stuck) = children_first(&cyclic, |_, col| col.is_none());
@@ -196,7 +196,7 @@ pub(super) fn flush_plan(targets: &[&'static crate::core::ModelSchema]) -> Flush
 /// Run `plan` after clearing `junctions`, in one transaction; on error nothing commits.
 pub(super) async fn delete_all_in_tx(
     pool: &Pool,
-    junctions: &[&'static crate::core::ModelSchema],
+    junctions: &[&'static ModelSchema],
     plan: &FlushPlan,
 ) -> Result<(), (String, String)> {
     use crate::core::{Assignment, DeleteQuery, SqlValue, UpdateQuery, WhereExpr};
@@ -206,12 +206,12 @@ pub(super) async fn delete_all_in_tx(
         let why = "they reference each other through NOT NULL foreign keys; no delete order exists";
         return Err((tables, why.to_owned()));
     }
-    let mut tx = crate::sql::own_transaction(pool)
+    let mut tx = sql::own_transaction(pool)
         .await
         .map_err(|e| ("BEGIN".to_owned(), e.to_string()))?;
     // SQLite: FK checks wait for COMMIT, for this transaction only.
     if let Some(sql) = defer {
-        crate::sql::raw_execute_tx(sql, Vec::new(), &mut tx)
+        sql::raw_execute_tx(sql, Vec::new(), &mut tx)
             .await
             .map_err(|e| ("BEGIN".to_owned(), e.to_string()))?;
     }
@@ -227,7 +227,7 @@ pub(super) async fn delete_all_in_tx(
             where_clause: WhereExpr::And(Vec::new()),
             table_lock_wait: None,
         };
-        crate::sql::update_tx(&unlink, &mut tx)
+        sql::update_tx(&unlink, &mut tx)
             .await
             .map_err(|e| (schema.table.to_owned(), e.to_string()))?;
     }
@@ -236,7 +236,7 @@ pub(super) async fn delete_all_in_tx(
             model: schema,
             where_clause: WhereExpr::And(Vec::new()),
         };
-        crate::sql::delete_tx(&all, &mut tx)
+        sql::delete_tx(&all, &mut tx)
             .await
             .map_err(|e| (schema.table.to_owned(), e.to_string()))?;
     }
@@ -301,30 +301,38 @@ pub(crate) async fn flush_cmd<W: Write>(
     }
 
     // Collect target tables in inventory order.
-    let mut targets: Vec<&'static crate::core::ModelSchema> = Vec::new();
-    for entry in inventory::iter::<crate::core::ModelEntry>() {
+    let mut targets: Vec<&'static ModelSchema> = Vec::new();
+    // Names still to be found: a typo must not flush the rest.
+    let mut unknown_apps: Vec<&String> = parsed.apps.iter().collect();
+    let mut unknown_models: Vec<&String> = parsed.models.iter().collect();
+    for entry in inventory::iter::<ModelEntry>() {
         let schema = entry.schema;
-        if !flush_eligible(schema, scope) {
-            continue;
-        }
         let app = entry.resolved_app_label().unwrap_or("");
         let dotted = if app.is_empty() {
             schema.name.to_owned()
         } else {
             format!("{app}.{}", schema.name)
         };
+        let named = |m: &String| *m == dotted || m == schema.name;
+        unknown_apps.retain(|a| *a != app);
+        unknown_models.retain(|m| !named(m));
+        if !flush_eligible(schema, scope) {
+            continue;
+        }
         if !parsed.apps.is_empty() && !parsed.apps.iter().any(|a| a == app) {
             continue;
         }
-        if !parsed.models.is_empty()
-            && !parsed
-                .models
-                .iter()
-                .any(|m| m == &dotted || m == schema.name)
-        {
+        if !parsed.models.is_empty() && !parsed.models.iter().any(named) {
             continue;
         }
         targets.push(schema);
+    }
+    for (what, names) in [("app", unknown_apps), ("model", unknown_models)] {
+        if let Some(name) = names.first() {
+            return Err(MigrateError::Validation(format!(
+                "flush: no {what} `{name}`; nothing was changed"
+            )));
+        }
     }
     if targets.is_empty() {
         writeln!(w, "flush: no tables match the filter (nothing to do)")?;
@@ -363,7 +371,7 @@ pub(crate) async fn flush_cmd<W: Write>(
             .collect();
         // No CASCADE: a table outside the targets that references one makes PG refuse.
         let sql = format!("TRUNCATE TABLE {} RESTART IDENTITY", quoted.join(", "));
-        match crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await {
+        match sql::raw_execute_pool(&sql, Vec::new(), pool).await {
             Ok(_) => cleared = quoted.len(),
             // PG's DETAIL names the blocking table; the message alone does not.
             Err(e) => failures.push((

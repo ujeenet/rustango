@@ -54,7 +54,12 @@
 //! [`UrlPolicy::Template`]: crate::tenancy::provision_webhook::UrlPolicy::Template
 //! [`UrlPolicy::CallerSupplied`]: crate::tenancy::provision_webhook::UrlPolicy::CallerSupplied
 
+use super::first_admin::Handover;
+use super::provision_hooks::HostFrom;
+use super::TenancyError;
 use crate::core::TextEnum as _;
+use crate::sql::UnsavedRow;
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -62,13 +67,15 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Json, Router};
 
 use crate::http::webhook::{verify_signature, SignatureFormat};
 
+use super::pools::fill_url_template;
 use super::preflight::Preflight;
 use super::provision::{DatabaseSource, ProvisionRequest, TenantProvisioner, TenantStorage};
 use super::provision_store::{self as store, RunState};
+use super::registry_audit::{self, Door};
 use crate::core::tenant::{BackendKind, StorageMode};
 
 /// Where a new tenant's database URL comes from.
@@ -82,7 +89,7 @@ pub enum UrlPolicy {
     /// ```
     ///
     /// The default, and the safe one: the caller names a tenant, not a
-    /// host. See the module docs.
+    /// host. See the module docs. A template without `{slug}` is refused.
     Template(String),
 
     /// Take `database_url` from the payload.
@@ -250,8 +257,8 @@ pub struct ProvisionPayload {
 }
 
 /// The password in `database_url` is masked.
-impl std::fmt::Debug for ProvisionPayload {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ProvisionPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProvisionPayload")
             .field("event_id", &self.event_id)
             .field("timestamp", &self.timestamp)
@@ -292,11 +299,11 @@ enum Refusal {
     Internal(String),
 }
 
-impl From<super::TenancyError> for Refusal {
+impl From<TenancyError> for Refusal {
     /// Only a cause worth sending again answers 5xx: a sender retries those.
-    fn from(e: super::TenancyError) -> Self {
+    fn from(e: TenancyError) -> Self {
         match (&e, e.refusal()) {
-            (super::TenancyError::InUse { .. }, Some(m)) => Self::Busy(m),
+            (TenancyError::InUse { .. }, Some(m)) => Self::Busy(m),
             (_, Some(m)) => Self::Policy(m),
             (_, None) => Self::Internal(e.to_string()),
         }
@@ -378,11 +385,9 @@ async fn handle(
         .map_err(|e| Refusal::Malformed(format!("payload is not the expected JSON: {e}")))?;
 
     // ---- 3. Replay window ----
-    let age = chrono::Utc::now().timestamp() - payload.timestamp;
-    let tolerance = i64::try_from(state.config.timestamp_tolerance.as_secs()).unwrap_or(i64::MAX);
     // Both directions: a timestamp far in the *future* is as much a
     // sign of a forged or misconfigured sender as a stale one.
-    if age.abs() > tolerance {
+    if !crate::core::clock::within_age(payload.timestamp, state.config.timestamp_tolerance) {
         return Err(Refusal::Stale);
     }
 
@@ -422,7 +427,7 @@ async fn handle(
             .map(str::trim)
             .filter(|n| !n.is_empty())
             .ok_or_else(|| Refusal::Malformed("send `slug` or `display_name`".to_owned()))?;
-        let host = super::provision_hooks::HostFrom::of(&payload.host_pattern, &None);
+        let host = HostFrom::of(&payload.host_pattern, &None);
         let kept = match retried_slug {
             Some((slug, org_id)) => retried_slug_still_ours(&registry, slug, org_id, host)
                 .await
@@ -504,24 +509,27 @@ async fn handle(
     let provisioner = Arc::clone(&state.provisioner);
     let slug = request.slug.clone();
     crate::serve_core::spawn_on_main(async move {
+        let registry = provisioner.registry();
+        let audit = |slug: String, verb: &'static str| {
+            let detail = registry_audit::entry("run_id", run_id);
+            let registry = &registry;
+            async move {
+                registry_audit::tenant_or_log(registry, Door::Webhook, &slug, verb, detail).await;
+            }
+        };
         // Into the run opened above — `provision_in_run`, not
         // `provision`, or the task would open a second run for the
         // same tenant and the caller's id would point at a run that
         // never progresses.
         match provisioner.provision_in_run(run_id, &request).await {
             Ok(mut outcome) => {
+                audit(outcome.slug.clone(), "create").await;
                 if let Some(handover) = provisioner.first_admin_handover() {
                     let handed = handover
-                        .hand_over_outcome(&provisioner.registry(), &mut outcome, None)
+                        .hand_over_outcome(&registry, &mut outcome, None)
                         .await;
                     let mailed = outcome.first_admin.as_ref().is_none_or(|a| {
-                        matches!(
-                            a.handover,
-                            Some(
-                                super::first_admin::Handover::Mailed { .. }
-                                    | super::first_admin::Handover::ByApp
-                            )
-                        )
+                        matches!(a.handover, Some(Handover::Mailed { .. } | Handover::ByApp))
                     });
                     // Never the link: name the verb that issues a new one.
                     if handed.is_err() || !mailed {
@@ -535,7 +543,7 @@ async fn handle(
                             let note =
                                 store::RunText::handover_lost(&outcome.slug, &admin.username);
                             let noted = store::append_note(
-                                &provisioner.registry(),
+                                &registry,
                                 run_id,
                                 super::provision::ProvisionStep::CreateAdmin.as_str(),
                                 "failed",
@@ -550,6 +558,7 @@ async fn handle(
                 }
             }
             Err(e) => {
+                audit(request.slug.clone(), "create_failed").await;
                 // The run itself already records this; the log line is for
                 // an operator tailing the app, who has no reason to be
                 // watching the console.
@@ -579,13 +588,9 @@ async fn retried_slug_still_ours(
     registry: &crate::sql::Pool,
     slug: String,
     org_id: Option<i64>,
-    host: super::provision_hooks::HostFrom,
-) -> Result<Option<String>, super::TenancyError> {
-    use crate::core::Column as _;
-    let org = crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
-        .first(registry)
-        .await?;
+    host: HostFrom,
+) -> Result<Option<String>, TenancyError> {
+    let org = crate::core::tenant::Org::by_slug(registry, &slug).await?;
     if let Some(org) = org {
         let ours = org_id.is_some() && org.id.get().copied() == org_id;
         return Ok(ours.then_some(slug));
@@ -604,18 +609,9 @@ fn build_request(
             "send `slug` or `display_name`".to_owned(),
         ));
     }
-    // A slug becomes a database name, a schema name and a subdomain
-    // label. Anything outside this set is either a quoting problem
-    // waiting to happen or a hostname that cannot exist.
-    if !payload
-        .slug
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        return Err(Refusal::Malformed(
-            "`slug` may contain only lowercase letters, digits and hyphens".to_owned(),
-        ));
-    }
+    super::provision::validate_slug(&payload.slug).map_err(Refusal::Malformed)?;
+    // Blank counts as not sent, as on every other way to make a tenant.
+    let given = |v: &Option<String>| v.clone().filter(|v| !v.trim().is_empty());
 
     let database_url = match (&config.url_policy, &payload.database_url) {
         // Refused, not ignored: a caller who sent a URL believes it
@@ -633,7 +629,9 @@ fn build_request(
                     "no tenant database URL template is configured on this endpoint".to_owned(),
                 ));
             }
-            Some(template.replace("{slug}", &payload.slug))
+            let url = fill_url_template(template, &payload.slug)
+                .map_err(|why| Refusal::Policy(why.to_owned()))?;
+            Some(url)
         }
         (UrlPolicy::SchemaMode | UrlPolicy::Server(_), None) => None,
         (UrlPolicy::CallerSupplied, url) => {
@@ -681,8 +679,8 @@ fn build_request(
     };
     Ok(ProvisionRequest {
         backend: config.backend,
-        display_name: payload.display_name.clone(),
-        host_pattern: payload.host_pattern.clone(),
+        display_name: given(&payload.display_name),
+        host_pattern: given(&payload.host_pattern),
         preflight: Preflight::default(),
         first_admin,
         ..ProvisionRequest::new(payload.slug.clone(), storage)
@@ -700,14 +698,14 @@ fn build_request(
 ///
 /// Layer your rate limiter on the returned router — see the module
 /// docs for why one is not baked in.
-pub fn router(path: &str, state: WebhookState) -> axum::Router {
-    axum::Router::new()
+pub fn router(path: &str, state: WebhookState) -> Router {
+    Router::new()
         .route(path, axum::routing::post(provision_webhook))
         .with_state(state)
 }
 
-impl From<crate::sql::UnsavedRow> for Refusal {
-    fn from(e: crate::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for Refusal {
+    fn from(e: UnsavedRow) -> Self {
         Self::Internal(e.to_string())
     }
 }
@@ -745,7 +743,7 @@ mod tests {
     /// A sender retries a 5xx: only what another try can fix answers one.
     #[test]
     fn only_a_passing_cause_is_worth_a_retry() {
-        use crate::tenancy::{NamingError, TenancyError};
+        use crate::tenancy::NamingError;
         let status = |e: TenancyError| Refusal::from(e).into_response().status();
         let taken = NamingError::SlugsTaken {
             base: "acme".into(),
@@ -836,13 +834,30 @@ mod tests {
             "acme/../etc", // path traversal
             "acme'",       // quote
             "",            // empty
+            "-acme",       // no hostname label starts or ends with a hyphen
+            "acme-",
+            &"a".repeat(64), // longer than a hostname label
         ] {
             assert!(
-                build_request(&c, &payload(bad, None)).is_err(),
+                matches!(
+                    build_request(&c, &payload(bad, None)),
+                    Err(Refusal::Malformed(_))
+                ),
                 "slug `{bad}` should have been refused"
             );
         }
         assert!(build_request(&c, &payload("acme-2", None)).is_ok());
+    }
+
+    /// A blank field is one not sent, so the tenant gets the defaults.
+    #[test]
+    fn blank_fields_count_as_not_sent() {
+        let c = config(UrlPolicy::SchemaMode);
+        let mut p = payload("acme", None);
+        p.host_pattern = Some(String::new());
+        p.display_name = Some("  ".to_owned());
+        let r = build_request(&c, &p).expect("valid");
+        assert_eq!((r.host_pattern, r.display_name), (None, None));
     }
 
     /// Signup creates the database itself on a saved server; the caller

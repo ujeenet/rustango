@@ -4,10 +4,14 @@
 //!
 //! Hand-written per backend, as the ledger: these are server catalog calls.
 
+use crate::core::SqlValue;
 use crate::migrate::LockWaitScope as Scope;
 use crate::migrate::MigrateError;
-use crate::sql::Pool;
+use crate::sql;
+use crate::sql::{DialectKind, ExecError, Pool};
 use crate::sql::{PoolConn, PooledConn};
+use std::fmt;
+use std::time::{Duration, Instant};
 
 /// The server session an autocommit unit ran on; stored in the ledger's
 /// `session` column while the unit runs. SQLite has none.
@@ -36,8 +40,8 @@ pub(crate) enum Session {
     },
 }
 
-impl std::fmt::Display for Session {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Postgres { pid, .. } => write!(f, "pid {pid}"),
             Self::Mysql { id, .. } => write!(f, "thread {id}"),
@@ -122,15 +126,12 @@ impl DdlConn {
 /// What lifts the statement timeout for a schema unit: a role or database
 /// default (`statement_timeout`, `max_execution_time`) must not kill a long
 /// DDL or index build. Data units set their own. SQLite has none.
-pub(crate) fn no_statement_timeout(
-    kind: crate::sql::DialectKind,
-    scope: Scope,
-) -> Option<&'static str> {
+pub(crate) fn no_statement_timeout(kind: DialectKind, scope: Scope) -> Option<&'static str> {
     match (kind, scope) {
-        (crate::sql::DialectKind::Postgres, Scope::Tx) => Some("SET LOCAL statement_timeout = 0"),
-        (crate::sql::DialectKind::Postgres, Scope::Session) => Some("SET statement_timeout = 0"),
+        (DialectKind::Postgres, Scope::Tx) => Some("SET LOCAL statement_timeout = 0"),
+        (DialectKind::Postgres, Scope::Session) => Some("SET statement_timeout = 0"),
         // Always the session's: its connection closes after the unit.
-        (crate::sql::DialectKind::Mysql, _) => Some("SET SESSION max_execution_time = 0"),
+        (DialectKind::Mysql, _) => Some("SET SESSION max_execution_time = 0"),
         _ => None,
     }
 }
@@ -190,7 +191,7 @@ pub(crate) enum ReapError {
     )]
     NoRights(Session, &'static str),
     #[error("previous DDL session {0} still running after {1:?}; the ledger is untouched")]
-    StillRunning(Session, std::time::Duration),
+    StillRunning(Session, Duration),
     #[error(
         "the recorded DDL session ({0}) is not provably the one there now: {1}; it was not \
          ended, and the ledger is untouched"
@@ -217,7 +218,7 @@ pub(crate) enum Reaped {
 pub(crate) async fn reap(
     pool: &Pool,
     s: &Session,
-    wait: std::time::Duration,
+    wait: Duration,
     accept_failover: bool,
 ) -> Result<Reaped, ReapError> {
     match s {
@@ -226,18 +227,13 @@ pub(crate) async fn reap(
             backend_start,
             statements,
         } => {
-            let binds = || {
-                vec![
-                    crate::core::SqlValue::I64(*pid),
-                    crate::core::SqlValue::String(backend_start.clone()),
-                ]
-            };
+            let binds = || vec![SqlValue::I64(*pid), SqlValue::String(backend_start.clone())];
             const PG_GRANT: &str = "GRANT pg_signal_backend, pg_read_all_stats TO the migrate role";
             // Another role's session shows its pid but hides its start: it
             // cannot be told from a reused pid, so it is never taken as gone.
-            let seen: Vec<(Option<String>, Option<String>)> = crate::sql::raw_query_pool(
+            let seen: Vec<(Option<String>, Option<String>)> = sql::raw_query_pool(
                 "SELECT backend_start::text, query FROM pg_stat_activity WHERE pid = $1",
-                vec![crate::core::SqlValue::I64(*pid)],
+                vec![SqlValue::I64(*pid)],
                 pool,
             )
             .await
@@ -258,7 +254,7 @@ pub(crate) async fn reap(
                 Some(_) => {}
             }
             // Only when pid and start still match: a pid alone may be reused.
-            let ended: Result<Vec<(bool,)>, _> = crate::sql::raw_query_pool(
+            let ended: Result<Vec<(bool,)>, _> = sql::raw_query_pool(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
                  WHERE pid = $1 AND backend_start::text = $2",
                 binds(),
@@ -272,7 +268,7 @@ pub(crate) async fn reap(
                 return Err(MigrateError::from(e).into());
             }
             gone(wait, s, || async {
-                let n: Vec<(i64,)> = crate::sql::raw_query_pool(
+                let n: Vec<(i64,)> = sql::raw_query_pool(
                     "SELECT COUNT(*) FROM pg_stat_activity \
                      WHERE pid = $1 AND backend_start::text = $2",
                     binds(),
@@ -360,11 +356,9 @@ pub(crate) async fn reap(
             }
             drop(conn);
             gone(wait, s, || async {
-                let n: Vec<(i64,)> = crate::sql::raw_query_pool(
+                let n: Vec<(i64,)> = sql::raw_query_pool(
                     "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ?",
-                    vec![crate::core::SqlValue::I64(
-                        i64::try_from(*id).unwrap_or(i64::MAX),
-                    )],
+                    vec![SqlValue::I64(i64::try_from(*id).unwrap_or(i64::MAX))],
                     pool,
                 )
                 .await
@@ -427,30 +421,26 @@ struct MysqlNow {
     seen: Option<(String, Option<String>)>,
 }
 
-async fn gone<F, Fut>(
-    wait: std::time::Duration,
-    s: &Session,
-    is_gone: F,
-) -> Result<Reaped, ReapError>
+async fn gone<F, Fut>(wait: Duration, s: &Session, is_gone: F) -> Result<Reaped, ReapError>
 where
     F: Fn() -> Fut,
     Fut: std::future::Future<Output = Result<bool, MigrateError>>,
 {
-    let until = std::time::Instant::now() + wait;
+    let until = Instant::now() + wait;
     loop {
         if is_gone().await? {
             return Ok(Reaped::Gone);
         }
-        if std::time::Instant::now() >= until {
+        if Instant::now() >= until {
             return Err(ReapError::StillRunning(s.clone(), wait));
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
-fn sqlstate(e: &crate::sql::ExecError) -> Option<String> {
+fn sqlstate(e: &ExecError) -> Option<String> {
     match e {
-        crate::sql::ExecError::Driver(sqlx::Error::Database(d)) => d.code().map(|c| c.into_owned()),
+        ExecError::Driver(sqlx::Error::Database(d)) => d.code().map(|c| c.into_owned()),
         _ => None,
     }
 }

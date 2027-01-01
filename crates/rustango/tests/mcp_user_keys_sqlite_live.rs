@@ -14,9 +14,13 @@
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "testkit"))]
 #![allow(irrefutable_let_patterns)]
 
+use rustango::api::openapi::Schema;
+use rustango::core::tenant::TenantSlug;
+use rustango::mcp;
+use rustango::testkit::assertions;
 use std::sync::Arc;
 
-use rustango::auth::permissions::set_user_perm;
+use rustango::auth::permissions::{set_user_perm, Grantor, UserId};
 use rustango::mcp::{
     call_tool, issue_agent_token, list_tools, verify_agent_token, McpContext, McpError,
 };
@@ -43,9 +47,9 @@ struct NoteInput {
 }
 
 impl rustango::api::openapi::OpenApiSchema for NoteInput {
-    fn openapi_schema() -> rustango::api::openapi::Schema {
-        rustango::api::openapi::Schema::object()
-            .property("note", rustango::api::openapi::Schema::string())
+    fn openapi_schema() -> Schema {
+        Schema::object()
+            .property("note", Schema::string())
             .required(["note"])
     }
 }
@@ -131,15 +135,9 @@ async fn permission_grants_flow_into_a_user_key() {
     let uid = make_user(&pool, "alice").await;
 
     // Owner holds the coaching permission (direct grant).
-    set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        rustango::auth::permissions::UserId::new(uid),
-        "mcp.coach",
-        true,
-        &pool,
-    )
-    .await
-    .expect("grant perm");
+    set_user_perm(Grantor::System, UserId::new(uid), "mcp.coach", true, &pool)
+        .await
+        .expect("grant perm");
 
     // A skill bundling the tool, mapped to that permission.
     create_skill(
@@ -188,20 +186,16 @@ async fn permission_grants_flow_into_a_user_key() {
     let token = issue_agent_token(
         &jwt,
         rustango::auth::AgentId::new(agent_id),
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+        &TenantSlug::new(1, "acme"),
         &skills,
         &tools,
         Some(rustango::auth::UserId::new(uid)),
         &agent_row.secret_prefix,
     )
     .expect("issue");
-    let agent = verify_agent_token(
-        &jwt,
-        &token,
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
-    )
-    .await
-    .expect("verify");
+    let agent = verify_agent_token(&jwt, &token, &TenantSlug::new(1, "acme"))
+        .await
+        .expect("verify");
     assert_eq!(agent.user_id, Some(rustango::auth::UserId::new(uid)));
     assert_eq!(agent.tools, vec!["coach_log"]);
 
@@ -442,18 +436,12 @@ async fn user_key_can_be_scoped_to_a_skillset() {
     map_skill_to_permission(&pool, "billing", "mcp.billing")
         .await
         .expect("map billing");
+    set_user_perm(Grantor::System, UserId::new(uid), "mcp.coach", true, &pool)
+        .await
+        .expect("perm coach");
     set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        rustango::auth::permissions::UserId::new(uid),
-        "mcp.coach",
-        true,
-        &pool,
-    )
-    .await
-    .expect("perm coach");
-    set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        rustango::auth::permissions::UserId::new(uid),
+        Grantor::System,
+        UserId::new(uid),
         "mcp.billing",
         true,
         &pool,
@@ -518,29 +506,18 @@ async fn scoped_key_without_grants_gets_nothing() {
         map_skill_to_permission(&pool, skill, perm)
             .await
             .expect("map");
-        set_user_perm(
-            rustango::auth::permissions::Grantor::System,
-            rustango::auth::permissions::UserId::new(uid),
-            perm,
-            true,
-            &pool,
-        )
-        .await
-        .expect("perm");
+        set_user_perm(Grantor::System, UserId::new(uid), perm, true, &pool)
+            .await
+            .expect("perm");
     }
 
     let scoped = create_user_key(&pool, uid, "coach-only", &["coach".into()])
         .await
         .expect("scoped");
     let agent_id = scoped.agent.id.get().copied().unwrap();
-    rustango::tenancy::revoke_skill(
-        &pool,
-        &rustango::core::tenant::TenantSlug::new(1, ""),
-        &scoped.agent.name,
-        "coach",
-    )
-    .await
-    .expect("revoke last skill");
+    rustango::tenancy::revoke_skill(&pool, &TenantSlug::new(1, ""), &scoped.agent.name, "coach")
+        .await
+        .expect("revoke last skill");
     let (skills, tools) = resolve_user_agent_grants(&pool, agent_id, uid)
         .await
         .expect("resolve");
@@ -574,15 +551,9 @@ async fn a_pinned_user_key_never_widens() {
     map_skill_to_permission(&pool, "coach", "mcp.coach")
         .await
         .expect("map");
-    set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        rustango::auth::permissions::UserId::new(uid),
-        "mcp.coach",
-        true,
-        &pool,
-    )
-    .await
-    .expect("perm");
+    set_user_perm(Grantor::System, UserId::new(uid), "mcp.coach", true, &pool)
+        .await
+        .expect("perm");
     let empty = |agent: i64, owner: i64| {
         let pool = pool.clone();
         async move {
@@ -596,22 +567,12 @@ async fn a_pinned_user_key_never_widens() {
     // Unscoped, then granted and revoked.
     let key = create_user_key(&pool, uid, "k", &[]).await.unwrap();
     let id = key.agent.id.get().copied().unwrap();
-    grant_skill(
-        &pool,
-        &rustango::core::tenant::TenantSlug::new(1, ""),
-        &key.agent.name,
-        "coach",
-    )
-    .await
-    .unwrap();
-    revoke_skill(
-        &pool,
-        &rustango::core::tenant::TenantSlug::new(1, ""),
-        &key.agent.name,
-        "coach",
-    )
-    .await
-    .unwrap();
+    grant_skill(&pool, &TenantSlug::new(1, ""), &key.agent.name, "coach")
+        .await
+        .unwrap();
+    revoke_skill(&pool, &TenantSlug::new(1, ""), &key.agent.name, "coach")
+        .await
+        .unwrap();
     assert!(empty(id, uid).await, "a granted-then-revoked key widened");
 
     // Minted before the flag existed: no `scoped` in its data.
@@ -627,14 +588,9 @@ async fn a_pinned_user_key_never_widens() {
         .remove(0);
     row.data = json!({ "kind": "user_key", "label": "old" });
     row.save(&pool).await.unwrap();
-    revoke_skill(
-        &pool,
-        &rustango::core::tenant::TenantSlug::new(1, ""),
-        &key.agent.name,
-        "coach",
-    )
-    .await
-    .unwrap();
+    revoke_skill(&pool, &TenantSlug::new(1, ""), &key.agent.name, "coach")
+        .await
+        .unwrap();
     assert!(empty(id, uid).await, "a pre-flag scoped key widened");
 
     // A superuser's scoped key.
@@ -642,14 +598,9 @@ async fn a_pinned_user_key_never_widens() {
         .await
         .unwrap();
     let id = key.agent.id.get().copied().unwrap();
-    revoke_skill(
-        &pool,
-        &rustango::core::tenant::TenantSlug::new(1, ""),
-        &key.agent.name,
-        "coach",
-    )
-    .await
-    .unwrap();
+    revoke_skill(&pool, &TenantSlug::new(1, ""), &key.agent.name, "coach")
+        .await
+        .unwrap();
     assert!(empty(id, root).await, "a superuser's scoped key widened");
 }
 
@@ -658,15 +609,9 @@ async fn a_pinned_user_key_never_widens() {
 async fn a_user_key_request_reads_each_row_once() {
     let pool = world().await;
     let uid = make_user(&pool, "uksq_carol").await;
-    set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        rustango::auth::permissions::UserId::new(uid),
-        "uksq.count",
-        true,
-        &pool,
-    )
-    .await
-    .expect("perm");
+    set_user_perm(Grantor::System, UserId::new(uid), "uksq.count", true, &pool)
+        .await
+        .expect("perm");
     create_skill(&pool, "uksq_count", "Count", "", "", &["coach_log".into()])
         .await
         .expect("skill");
@@ -677,11 +622,11 @@ async fn a_user_key_request_reads_each_row_once() {
         .await
         .expect("key");
     // The first call runs the hash check and fills the raw-key cache.
-    let acme = rustango::core::tenant::TenantSlug::new(1, "acme");
-    let verify = || rustango::mcp::verify_raw_agent_credential(&pool, &acme, &issued.token);
+    let acme = TenantSlug::new(1, "acme");
+    let verify = || mcp::verify_raw_agent_credential(&pool, &acme, &issued.token);
     verify().await.expect("verify").expect("valid");
     // Agent, owner, permissions, skill mappings, pinned grants, skills with tools.
-    let agent = rustango::testkit::assertions::assert_num_queries(6, verify())
+    let agent = assertions::assert_num_queries(6, verify())
         .await
         .expect("verify")
         .expect("valid");
@@ -698,11 +643,11 @@ async fn a_superuser_key_request_skips_the_permission_lookups() {
         .await
         .expect("skill");
     let issued = create_user_key(&pool, uid, "root", &[]).await.expect("key");
-    let acme = rustango::core::tenant::TenantSlug::new(1, "acme");
-    let verify = || rustango::mcp::verify_raw_agent_credential(&pool, &acme, &issued.token);
+    let acme = TenantSlug::new(1, "acme");
+    let verify = || mcp::verify_raw_agent_credential(&pool, &acme, &issued.token);
     verify().await.expect("verify").expect("valid");
     // Agent, owner, pinned grants, skills with tools.
-    let agent = rustango::testkit::assertions::assert_num_queries(4, verify())
+    let agent = assertions::assert_num_queries(4, verify())
         .await
         .expect("verify")
         .expect("valid");

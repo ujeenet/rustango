@@ -6,15 +6,19 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+#[cfg(feature = "totp")]
+use rustango::admin::totp_store;
+use serde_json::Value;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::response::Response;
 use axum::Router;
-use rustango::admin::AdminUser;
+use rustango::admin::{AdminUser, Builder};
 use rustango::auth::signed_cookie::SessionSecret;
-use rustango::auth::User;
+use rustango::auth::{passwords, User};
 use rustango::server::DocsLink;
 use rustango::sql::Pool;
 use rustango::tenancy::operator_console::OperatorConsole;
@@ -149,12 +153,10 @@ async fn setup(pool: &Pool) {
         .await
         .expect("framework tables");
     #[cfg(feature = "totp")]
-    rustango::admin::totp_store::ensure_table(pool)
-        .await
-        .expect("totp table");
+    totp_store::ensure_table(pool).await.expect("totp table");
 }
 
-fn bare(builder: rustango::admin::Builder) -> Site {
+fn bare(builder: Builder) -> Site {
     Site {
         app: builder.admin_prefix("").with_session_auth(secret()).build(),
         host: "admin.test".into(),
@@ -168,7 +170,6 @@ async fn admin_user(pool: &Pool) -> AdminUser {
 }
 
 async fn the_bare_admin_links_the_docs_after_sign_in(pool: &Pool) {
-    use rustango::admin::Builder;
     let admin = admin_user(pool).await;
     let own = "https://wiki.example.com/a?x=1&y=\"><script>";
     for (link, shown) in [
@@ -196,9 +197,7 @@ async fn the_bare_admin_links_the_docs_after_sign_in(pool: &Pool) {
 /// An admin with no sign-in shows its version to nobody.
 async fn an_open_admin_has_no_docs_link(pool: &Pool) {
     let site = Site {
-        app: rustango::admin::Builder::new(pool.clone())
-            .admin_prefix("")
-            .build(),
+        app: Builder::new(pool.clone()).admin_prefix("").build(),
         host: "admin.test".into(),
     };
     let res = site.get("/", "").await;
@@ -216,14 +215,12 @@ async fn tenant_site<DB: TenantDb>(tt: &TwoTenants<DB>, routes: RouteConfig) -> 
         {
             // A schema tenant's own role cannot create tables.
             let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
-            rustango::admin::totp_store::ensure_table(&ddl)
-                .await
-                .expect("totp table");
+            totp_store::ensure_table(&ddl).await.expect("totp table");
         }
         let seeded = User::objects().filter("username", "alice");
         use rustango::sql::FetcherPool as _;
         if seeded.fetch(&pool).await.unwrap().is_empty() {
-            let hash = rustango::auth::passwords::hash(&password()).unwrap();
+            let hash = passwords::hash(&password()).unwrap();
             let mut user = User::new("alice", hash);
             user.is_superuser = true;
             user.insert(&pool).await.unwrap();
@@ -247,10 +244,10 @@ async fn tenant_site<DB: TenantDb>(tt: &TwoTenants<DB>, routes: RouteConfig) -> 
 async fn console_site<DB: TenantDb>(tt: &TwoTenants<DB>, link: DocsLink) -> (Site, Operator) {
     let registry = tt.registry();
     #[cfg(feature = "totp")]
-    rustango::admin::totp_store::ensure_table(&registry)
+    totp_store::ensure_table(&registry)
         .await
         .expect("totp table");
-    let hash = rustango::auth::passwords::hash(&password()).unwrap();
+    let hash = passwords::hash(&password()).unwrap();
     let mut op = Operator::new(unique("op"), hash);
     op.insert(&registry).await.expect("seed operator");
     let app = OperatorConsole::new(Arc::clone(tt.pools()), secret())
@@ -300,7 +297,7 @@ async fn the_operator_console_links_the_docs_after_sign_in<DB: TenantDb>(tt: &Tw
 
 /// Long enough that no slow machine reaches it, or its tenth, by itself.
 const LIMIT_SECS: i64 = 7200;
-const LIMIT: std::time::Duration = std::time::Duration::from_secs(7200);
+const LIMIT: Duration = Duration::from_secs(7200);
 const REASON: &str = "You were signed out after 120 minutes without activity";
 
 /// One admin with an idle limit, and how to sign in to it.
@@ -355,7 +352,7 @@ impl Door {
 
     /// `cookie` signed again with its payload changed by `edit`: the stored
     /// format, as a cookie from another time holds it.
-    fn edited(&self, cookie: &str, edit: impl FnOnce(&mut serde_json::Value)) -> String {
+    fn edited(&self, cookie: &str, edit: impl FnOnce(&mut Value)) -> String {
         use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
         use base64::Engine as _;
         let mut payload = payload_of(cookie);
@@ -408,7 +405,7 @@ fn now() -> i64 {
 }
 
 /// What a session cookie says.
-fn payload_of(cookie: &str) -> serde_json::Value {
+fn payload_of(cookie: &str) -> Value {
     use base64::Engine as _;
     let body = cookie.split_once('=').unwrap().1.split_once('.').unwrap().0;
     let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -418,14 +415,14 @@ fn payload_of(cookie: &str) -> serde_json::Value {
 }
 
 /// `cookie`'s payload without its last activity.
-fn identity_of(cookie: &str) -> serde_json::Value {
+fn identity_of(cookie: &str) -> Value {
     let mut payload = payload_of(cookie);
     payload.as_object_mut().unwrap().remove("seen");
     payload
 }
 
 async fn bare_door(pool: &Pool) -> Door {
-    let builder = rustango::admin::Builder::new(pool.clone()).idle_timeout(LIMIT);
+    let builder = Builder::new(pool.clone()).idle_timeout(LIMIT);
     let admin = admin_user(pool).await;
     Door::bare(bare(builder), admin.username)
 }
@@ -681,8 +678,8 @@ async fn check_off(door: &Door) {
 }
 
 async fn bare_idle_is_off_by_default(pool: &Pool) {
-    let builder = || rustango::admin::Builder::new(pool.clone());
-    let zero = std::time::Duration::ZERO;
+    let builder = || Builder::new(pool.clone());
+    let zero = Duration::ZERO;
     for builder in [builder(), builder().idle_timeout(zero)] {
         let admin = admin_user(pool).await;
         check_off(&Door::bare(bare(builder), admin.username)).await;
@@ -690,7 +687,7 @@ async fn bare_idle_is_off_by_default(pool: &Pool) {
 }
 
 async fn tenant_idle_is_off_by_default<DB: TenantDb>(tt: &TwoTenants<DB>) {
-    let zero = RouteConfig::default().with_tenant_idle_timeout(Some(std::time::Duration::ZERO));
+    let zero = RouteConfig::default().with_tenant_idle_timeout(Some(Duration::ZERO));
     for routes in [RouteConfig::default(), zero] {
         check_off(&Door::tenant(tenant_site(tt, routes).await)).await;
     }
@@ -715,7 +712,7 @@ async fn a_bare_idle_sign_out_keeps_the_query(pool: &Pool) {
 /// visit there is activity.
 async fn protected_pages_have_the_limit(pool: &Pool) {
     let builder = || {
-        rustango::admin::Builder::new(pool.clone())
+        Builder::new(pool.clone())
             .idle_timeout(LIMIT)
             .admin_prefix("")
             .with_session_auth(secret())

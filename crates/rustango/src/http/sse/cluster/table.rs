@@ -1,8 +1,10 @@
 //! The table transport: `rustango_events` rows, read by one poller per
 //! table and process, and only while this process has a subscriber.
 
+use crate::{serve_core, sql};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
+use std::mem;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -13,7 +15,7 @@ use tokio::sync::watch;
 use super::{BusError, KeyedEventBus};
 use crate::auth::signed_cookie::SessionSecret;
 use crate::core::SqlValue;
-use crate::sql::{DialectKind, ExecError, Pool};
+use crate::sql::{BootIndex, DialectKind, ExecError, Pool};
 
 /// The table every table-transport bus writes to.
 const TABLE: &str = crate::core::framework_table("rustango_events");
@@ -183,13 +185,13 @@ impl Link {
             SqlValue::String(wire.to_string()),
             SqlValue::String(payload.to_owned()),
         ];
-        let id = crate::sql::raw_insert_id(&insert, binds, "id", pool).await?;
+        let id = sql::raw_insert_id(&insert, binds, "id", pool).await?;
         let written = format!(
             "SELECT created_at FROM {TABLE} WHERE id = {}",
             d.placeholder(1)
         );
         let at: Vec<(DateTime<Utc>,)> =
-            crate::sql::raw_query_pool(&written, vec![SqlValue::I64(id)], pool).await?;
+            sql::raw_query_pool(&written, vec![SqlValue::I64(id)], pool).await?;
         let Some((at,)) = at.into_iter().next() else {
             return Err(sqlx::Error::RowNotFound.into());
         };
@@ -199,7 +201,7 @@ impl Link {
             d.placeholder(1),
             d.placeholder(2)
         );
-        crate::sql::raw_write(pool, &sign, vec![SqlValue::String(mac), SqlValue::I64(id)]).await?;
+        sql::raw_write(pool, &sign, vec![SqlValue::String(mac), SqlValue::I64(id)]).await?;
         purge_after_publish(pool);
         Ok(())
     }
@@ -224,8 +226,8 @@ fn purge_after_publish(pool: &Pool) {
         purged.insert(pool.scope_key(), Instant::now());
     }
     let own = pool.clone();
-    crate::sql::after_commit_on(pool, move || {
-        crate::serve_core::spawn_on_main(async move {
+    sql::after_commit_on(pool, move || {
+        serve_core::spawn_on_main(async move {
             loop {
                 match purge(&own).await {
                     Ok(true) => tokio::task::yield_now().await,
@@ -324,7 +326,7 @@ impl Poller {
         }
         // Weak: a running poller must not keep its buses' table alive.
         let me = Arc::downgrade(self);
-        *task = Some(crate::serve_core::spawn_on_main(run(me)));
+        *task = Some(serve_core::spawn_on_main(run(me)));
     }
 
     /// Stop when no bus here has a subscriber. Decided under the task lock
@@ -481,7 +483,7 @@ async fn run(poller: Weak<Poller>) {
         if cursor.as_ref().is_some_and(Cursor::away) {
             (cursor, missed) = (None, true);
         }
-        match step(&p, &mut cursor).await {
+        match poll(&p, &mut cursor).await {
             Ok(()) => {
                 failing = false;
                 match cursor.as_mut() {
@@ -489,12 +491,12 @@ async fn run(poller: Weak<Poller>) {
                     // The table was made anew: start again.
                     None => missed = true,
                 }
-                if cursor.is_some() && std::mem::take(&mut missed) {
+                if cursor.is_some() && mem::take(&mut missed) {
                     p.resync_all();
                 }
             }
             Err(e) => {
-                if !std::mem::replace(&mut failing, true) {
+                if !mem::replace(&mut failing, true) {
                     tracing::warn!(target: "rustango::sse::table", error = %e, "event poll failed; retrying");
                 }
                 missed |= cursor.is_none();
@@ -503,6 +505,17 @@ async fn run(poller: Weak<Poller>) {
         drop(p);
         tokio::time::sleep(POLL_EVERY).await;
     }
+}
+
+/// [`step`] with a time limit: a database gone silent must not stop events
+/// for good. Cut off half way it leaves no cursor, as what it skipped is unknown.
+async fn poll(p: &Poller, cursor: &mut Option<Cursor>) -> Result<(), ExecError> {
+    let pool = lock(&p.pool).clone();
+    let polled = sql::within(&pool, step(p, cursor)).await;
+    if polled.is_err() {
+        *cursor = None;
+    }
+    polled?
 }
 
 /// One poll: new rows, then the missing ones, then now and then a purge.
@@ -523,8 +536,7 @@ async fn step(p: &Poller, cursor: &mut Option<Cursor>) -> Result<(), ExecError> 
         d.placeholder(1),
         ROWS_PER_POLL + 1
     );
-    let rows: Vec<RawRow> =
-        crate::sql::raw_query_pool(&sql, vec![SqlValue::I64(c.last)], pool).await?;
+    let rows: Vec<RawRow> = sql::raw_query_pool(&sql, vec![SqlValue::I64(c.last)], pool).await?;
     let mut lost = false;
     if rows.len() > ROWS_PER_POLL {
         // One loud channel must not hold the rest back.
@@ -572,7 +584,11 @@ async fn step(p: &Poller, cursor: &mut Option<Cursor>) -> Result<(), ExecError> 
     }
     c.polls = c.polls.wrapping_add(1);
     if c.purge_due {
-        c.purge_due = purge(pool).await?;
+        // The rows are delivered: a purge that fails must not count as a failed poll.
+        c.purge_due = purge(pool).await.unwrap_or_else(|error| {
+            tracing::debug!(target: "rustango::sse::table", %error, "event purge failed; tried again later");
+            false
+        });
     }
     Ok(())
 }
@@ -583,7 +599,7 @@ async fn start(pool: &Pool) -> Result<Cursor, ExecError> {
     let step = match pool.dialect().kind() {
         DialectKind::Mysql => {
             let sql = "SELECT CAST(@@auto_increment_increment AS SIGNED)";
-            let rows: Vec<(i64,)> = crate::sql::raw_query_pool(sql, Vec::new(), pool).await?;
+            let rows: Vec<(i64,)> = sql::raw_query_pool(sql, Vec::new(), pool).await?;
             rows.first().map_or(1, |r| r.0)
         }
         _ => 1,
@@ -604,7 +620,7 @@ async fn look_back(pool: &Pool, c: &mut Cursor, from: i64) -> Result<(), ExecErr
         d.placeholder(2)
     );
     let binds = vec![SqlValue::I64(from), SqlValue::I64(c.last)];
-    let ids: Vec<(i64,)> = crate::sql::raw_query_pool(&sql, binds, pool).await?;
+    let ids: Vec<(i64,)> = sql::raw_query_pool(&sql, binds, pool).await?;
     let mut next = match ids.first() {
         Some((first,)) => *first,
         None => return Ok(()),
@@ -625,13 +641,13 @@ async fn rows_of(pool: &Pool, ids: &[i64]) -> Result<Vec<Row>, ExecError> {
         marks.join(", ")
     );
     let binds = ids.iter().copied().map(SqlValue::I64).collect();
-    let rows: Vec<RawRow> = crate::sql::raw_query_pool(&sql, binds, pool).await?;
+    let rows: Vec<RawRow> = sql::raw_query_pool(&sql, binds, pool).await?;
     Ok(rows.into_iter().map(Row::from).collect())
 }
 
 async fn max_id(pool: &Pool) -> Result<i64, ExecError> {
     let sql = format!("SELECT COALESCE(MAX(id), 0) FROM {TABLE}");
-    let rows: Vec<(i64,)> = crate::sql::raw_query_pool(&sql, Vec::new(), pool).await?;
+    let rows: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await?;
     Ok(rows.first().map_or(0, |r| r.0))
 }
 
@@ -641,9 +657,9 @@ async fn purge(pool: &Pool) -> Result<bool, ExecError> {
     let d = pool.dialect();
     let cutoff = d.utc_now_plus_secs_sql(&format!("-{}", RETENTION.as_secs()));
     let cond = format!("created_at < {cutoff}");
-    let sql = crate::sql::delete_batch_sql(d, TABLE, "id", &cond, "created_at", PURGE_BATCH);
+    let sql = sql::delete_batch_sql(d, TABLE, "id", &cond, "created_at", PURGE_BATCH);
     for _ in 0..PURGE_BATCHES {
-        let n = crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
+        let n = sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
         if n < PURGE_BATCH as u64 {
             return Ok(false);
         }
@@ -682,7 +698,7 @@ fn table_sql(d: &dyn crate::sql::Dialect) -> String {
 }
 
 /// The purge reads by age.
-const INDEXES: &[crate::sql::BootIndex] = &[crate::sql::BootIndex {
+const INDEXES: &[BootIndex] = &[BootIndex {
     name: "rustango_events_created_idx",
     columns: &["created_at"],
     unique: false,
@@ -699,8 +715,8 @@ pub async fn ensure_events_table(pool: &Pool) -> Result<(), BusError> {
 }
 
 async fn ensure_table(pool: &Pool) -> Result<(), ExecError> {
-    crate::sql::run_ddl_idempotent(&table_sql(pool.dialect()), pool).await?;
-    crate::sql::ensure_indexes(pool, TABLE, INDEXES).await
+    sql::run_ddl_idempotent(&table_sql(pool.dialect()), pool).await?;
+    sql::ensure_indexes(pool, TABLE, INDEXES).await
 }
 
 // A tenant's events live in its own database; a tenant role creates no table.
@@ -799,7 +815,7 @@ mod tests {
             "INSERT INTO {TABLE} (id, channel, payload, mac, created_at) VALUES {}",
             rows.join(", ")
         );
-        crate::sql::raw_execute_pool(&sql, Vec::new(), pool)
+        sql::raw_execute_pool(&sql, Vec::new(), pool)
             .await
             .expect("insert");
     }
@@ -849,5 +865,57 @@ mod tests {
         let mut c = Some(Cursor::new(500, 1));
         step(&p, &mut c).await.unwrap();
         assert!(c.is_some());
+    }
+
+    /// A poll of a database that never answers ends, and the next good one
+    /// starts anew, so subscribers are told to resync.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn a_silent_database_does_not_stop_the_poller() {
+        use crate::testkit::silent_proxy::SilentProxy;
+        let Some(url) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+            return;
+        };
+        let proxy = SilentProxy::before(&url).await;
+        let pool = Pool::connect_with_timeout(&proxy.url, Duration::from_secs(1))
+            .await
+            .expect("pool");
+        ensure_events_table(&pool).await.expect("table");
+        let p = Poller::of(&pool);
+        let mut c = None;
+        poll(&p, &mut c).await.unwrap();
+        assert!(c.is_some());
+
+        proxy.silence(true);
+        let polled = tokio::time::timeout(Duration::from_secs(20), poll(&p, &mut c));
+        assert!(polled.await.expect("the poll hangs").is_err());
+        assert!(c.is_none(), "rows may be skipped without a resync");
+        proxy.silence(false);
+        poll(&p, &mut c).await.expect("the database is back");
+        assert!(c.is_some());
+    }
+
+    /// The rows are delivered before the purge, so its failure is no failed poll.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_failed_purge_keeps_the_cursor() {
+        let pool = table_with(1..=2).await;
+        let now = pool.dialect().utc_now_plus_secs_sql("-86400");
+        for sql in [
+            format!("UPDATE {TABLE} SET created_at = {now}"),
+            format!(
+                "CREATE TRIGGER no_delete BEFORE DELETE ON {TABLE} \
+                 BEGIN SELECT RAISE(ABORT, 'no right to delete'); END"
+            ),
+        ] {
+            sql::raw_execute_pool(&sql, Vec::new(), &pool)
+                .await
+                .expect("setup");
+        }
+        assert!(purge(&pool).await.is_err(), "the purge must fail here");
+        let p = Poller::of(&pool);
+        let mut c = Some(Cursor::new(0, 1));
+        step(&p, &mut c).await.expect("a failed poll");
+        assert_eq!(c.map(|c| (c.last, c.purge_due)), Some((2, false)));
     }
 }

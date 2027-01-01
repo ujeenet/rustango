@@ -4,6 +4,7 @@
 //! never refused; this matrix keeps it so.
 #![cfg(feature = "sqlite")]
 
+use chrono::{DateTime, NaiveDate, Utc};
 use rustango::sql::sqlx::{self, sqlite::SqliteRow, Connection as _, Row as _};
 
 const BORROWED: &str = "previously decoded as BLOB or TEXT";
@@ -46,10 +47,10 @@ type FirstRead = fn(&SqliteRow, &str) -> bool;
 async fn only_numeric_reads_after_a_borrow_are_refused() {
     let firsts: [(&str, FirstRead); 5] = [
         ("NaiveDate", |r, c| {
-            borrowed(r.try_get_unchecked::<chrono::NaiveDate, _>(c))
+            borrowed(r.try_get_unchecked::<NaiveDate, _>(c))
         }),
         ("DateTime", |r, c| {
-            borrowed(r.try_get_unchecked::<chrono::DateTime<chrono::Utc>, _>(c))
+            borrowed(r.try_get_unchecked::<DateTime<Utc>, _>(c))
         }),
         ("Uuid", |r, c| borrowed(r.try_get::<uuid::Uuid, _>(c))),
         ("&str", |r, c| borrowed(r.try_get::<&str, _>(c))),
@@ -111,11 +112,11 @@ async fn the_row_to_json_fallback_chains_are_never_refused() {
             .or_else(|_| row.try_get::<i64, _>("n").map(|n| n.to_string()))
             .or_else(|_| row.try_get::<f64, _>("n").map(|n| n.to_string()));
         let d = row
-            .try_get::<chrono::NaiveDate, _>("d")
+            .try_get::<NaiveDate, _>("d")
             .map(|d| d.to_string())
             .or_else(|_| row.try_get::<String, _>("d"));
         let dt = row
-            .try_get::<chrono::DateTime<chrono::Utc>, _>("dt")
+            .try_get::<DateTime<Utc>, _>("dt")
             .map(|d| d.to_rfc3339())
             .or_else(|_| row.try_get::<String, _>("dt"));
         let u = row

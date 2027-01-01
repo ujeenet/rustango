@@ -9,7 +9,12 @@
 //! axum router. Same env-var contract as `media_live.rs` — skips
 //! silently when DATABASE_URL or RUSTANGO_S3_TEST_* are unset.
 
+use axum::body;
+use rustango::testkit;
+use serde_json::{json, Value};
+use std::env;
 use std::sync::Arc;
+use tokio::sync::Mutex;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -27,7 +32,7 @@ impl MediaAuthorizer for AllowAll {
     }
 }
 use rustango::media::{MediaManager, SaveOpts};
-use rustango::sql::PgPool;
+use rustango::sql::{Auto, PgPool, Pool};
 use rustango::storage::s3::{S3Config, S3Credentials, S3Storage};
 use rustango::storage::{BoxedStorage, StorageRegistry};
 use tower::ServiceExt;
@@ -42,22 +47,22 @@ const DISK_NAME: &str = "media-collections-live";
 /// `s3_live` job's command line — so running this suite any other way,
 /// locally or from a job that forgets the flag, raced silently. The
 /// requirement belongs with the code that needs it.
-fn live_lock() -> &'static tokio::sync::Mutex<()> {
+fn live_lock() -> &'static Mutex<()> {
     use std::sync::OnceLock;
-    static M: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    M.get_or_init(|| tokio::sync::Mutex::new(()))
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(()))
 }
 
 async fn maybe_setup() -> Option<MediaManager> {
-    let url = std::env::var("DATABASE_URL").ok()?;
-    let key = std::env::var("RUSTANGO_S3_TEST_KEY").ok()?;
-    let secret = std::env::var("RUSTANGO_S3_TEST_SECRET").ok()?;
-    let bucket = std::env::var("RUSTANGO_S3_TEST_BUCKET").ok()?;
-    let endpoint = std::env::var("RUSTANGO_S3_TEST_ENDPOINT").ok();
-    let region = std::env::var("RUSTANGO_S3_TEST_REGION").unwrap_or_else(|_| "us-east-1".into());
+    let url = env::var("DATABASE_URL").ok()?;
+    let key = env::var("RUSTANGO_S3_TEST_KEY").ok()?;
+    let secret = env::var("RUSTANGO_S3_TEST_SECRET").ok()?;
+    let bucket = env::var("RUSTANGO_S3_TEST_BUCKET").ok()?;
+    let endpoint = env::var("RUSTANGO_S3_TEST_ENDPOINT").ok();
+    let region = env::var("RUSTANGO_S3_TEST_REGION").unwrap_or_else(|_| "us-east-1".into());
 
     let pool = PgPool::connect(&url).await.expect("connect Postgres");
-    rustango::testkit::migrate_framework(&rustango::sql::Pool::Postgres(pool.clone()))
+    testkit::migrate_framework(&Pool::Postgres(pool.clone()))
         .await
         .expect("migrate framework media tables");
     // Wipe between runs — every test gets a clean slate.
@@ -97,7 +102,7 @@ fn save_opts(name: &str) -> SaveOpts {
     .with_key_prefix("collections-live".into())
     .with_uploaded_by_id(None)
     .with_collection_id(None)
-    .with_metadata(serde_json::json!({}))
+    .with_metadata(json!({}))
 }
 
 // =====================================================================
@@ -116,7 +121,7 @@ async fn create_then_get_collection_round_trips() {
         .await
         .expect("create");
     let id = match c.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     let by_id = manager.get_collection(id).await.unwrap().unwrap();
@@ -127,7 +132,7 @@ async fn create_then_get_collection_round_trips() {
         .unwrap()
         .unwrap();
     let by_slug_id = match by_slug.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     assert_eq!(by_slug_id, id);
@@ -145,7 +150,7 @@ async fn collection_path_walks_parent_chain() {
         .await
         .unwrap();
     let root_id = match root.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     let mid = manager
@@ -153,7 +158,7 @@ async fn collection_path_walks_parent_chain() {
         .await
         .unwrap();
     let mid_id = match mid.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     let leaf = manager
@@ -161,7 +166,7 @@ async fn collection_path_walks_parent_chain() {
         .await
         .unwrap();
     let leaf_id = match leaf.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     let path = manager.collection_path(leaf_id).await.unwrap();
@@ -177,7 +182,7 @@ async fn list_in_collection_recursive_descends_subfolders() {
     };
     let root = manager.create_collection("R", "r", None, "").await.unwrap();
     let root_id = match root.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     let sub = manager
@@ -185,7 +190,7 @@ async fn list_in_collection_recursive_descends_subfolders() {
         .await
         .unwrap();
     let sub_id = match sub.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
 
@@ -221,7 +226,7 @@ async fn delete_collection_orphans_media_not_storage() {
     };
     let c = manager.create_collection("X", "x", None, "").await.unwrap();
     let cid = match c.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     let m = manager
@@ -229,7 +234,7 @@ async fn delete_collection_orphans_media_not_storage() {
         .await
         .unwrap();
     let mid = match m.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
 
@@ -260,11 +265,11 @@ async fn move_to_collection_updates_fk() {
     let a = manager.create_collection("A", "a", None, "").await.unwrap();
     let b = manager.create_collection("B", "b", None, "").await.unwrap();
     let aid = match a.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     let bid = match b.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     let m = manager
@@ -272,7 +277,7 @@ async fn move_to_collection_updates_fk() {
         .await
         .unwrap();
     let mid = match m.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
 
@@ -301,7 +306,7 @@ async fn tag_then_tags_for_round_trips() {
     };
     let m = manager.save_bytes(save_opts("tagged")).await.unwrap();
     let mid = match m.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
 
@@ -342,7 +347,7 @@ async fn untag_removes_one_keeps_others() {
     };
     let m = manager.save_bytes(save_opts("untag-me")).await.unwrap();
     let mid = match m.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
 
@@ -370,7 +375,7 @@ async fn set_tags_replaces_entire_set() {
     };
     let m = manager.save_bytes(save_opts("set-tags")).await.unwrap();
     let mid = match m.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
 
@@ -406,15 +411,15 @@ async fn list_with_tag_returns_matching_media() {
     let b = manager.save_bytes(save_opts("b")).await.unwrap();
     let c = manager.save_bytes(save_opts("c")).await.unwrap();
     let aid = match a.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     let bid = match b.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     let cid = match c.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
 
@@ -443,15 +448,15 @@ async fn popular_tags_orders_by_use_count() {
     let m2 = manager.save_bytes(save_opts("m2")).await.unwrap();
     let m3 = manager.save_bytes(save_opts("m3")).await.unwrap();
     let m1id = match m1.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     let m2id = match m2.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     let m3id = match m3.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
 
@@ -488,7 +493,7 @@ async fn router_get_media_returns_full_response() {
     };
     let m = manager.save_bytes(save_opts("via-router")).await.unwrap();
     let mid = match m.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     manager.tag(mid, &["api"]).await.unwrap();
@@ -506,14 +511,12 @@ async fn router_get_media_returns_full_response() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v["id"], mid);
     assert_eq!(v["mime"], "image/png");
     assert_eq!(v["status"], "ready");
-    assert_eq!(v["tags"], serde_json::json!(["api"]));
+    assert_eq!(v["tags"], json!(["api"]));
     // url + presigned_url should be present (S3 backend).
     assert!(v["url"].is_string());
     assert!(v["presigned_url"].is_string());
@@ -538,7 +541,7 @@ async fn router_create_collection_then_list_and_get() {
                 .uri("/collections")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    serde_json::to_vec(&serde_json::json!({
+                    serde_json::to_vec(&json!({
                         "name": "Hero Images",
                         "slug": "hero-images",
                         "description": "front-page heroes"
@@ -550,10 +553,8 @@ async fn router_create_collection_then_list_and_get() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
     let cid = v["id"].as_i64().unwrap();
     assert_eq!(v["slug"], "hero-images");
 
@@ -568,10 +569,8 @@ async fn router_create_collection_then_list_and_get() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v["slug"], "hero-images");
 
     let resp = app
@@ -583,10 +582,8 @@ async fn router_create_collection_then_list_and_get() {
         )
         .await
         .unwrap();
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v.as_array().unwrap().len(), 1);
 }
 
@@ -608,7 +605,7 @@ async fn router_begin_then_finalize_upload_via_axum() {
                 .uri("/uploads/begin")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    serde_json::to_vec(&serde_json::json!({
+                    serde_json::to_vec(&json!({
                         "disk": DISK_NAME,
                         "key_prefix": "collections-live/router",
                         "mime": "image/png",
@@ -623,10 +620,8 @@ async fn router_begin_then_finalize_upload_via_axum() {
         .await
         .unwrap();
     assert_eq!(begin.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(begin.into_body(), 1 << 16)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let bytes = body::to_bytes(begin.into_body(), 1 << 16).await.unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
     let media_id = v["media_id"].as_i64().unwrap();
     let upload_url = v["upload_url"].as_str().unwrap().to_owned();
     assert_eq!(v["content_type"], "image/png");
@@ -657,10 +652,8 @@ async fn router_begin_then_finalize_upload_via_axum() {
         .await
         .unwrap();
     assert_eq!(fin.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(fin.into_body(), 1 << 16)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let bytes = body::to_bytes(fin.into_body(), 1 << 16).await.unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v["status"], "ready");
 
     // Cleanup directly via manager.
@@ -677,7 +670,7 @@ async fn router_set_tags_and_query_via_tag_endpoint() {
     };
     let m = manager.save_bytes(save_opts("router-tags")).await.unwrap();
     let mid = match m.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     let app = media_router_with(manager.clone(), AllowAll);
@@ -690,7 +683,7 @@ async fn router_set_tags_and_query_via_tag_endpoint() {
                 .uri(format!("/media/{mid}/tags"))
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    serde_json::to_vec(&serde_json::json!({
+                    serde_json::to_vec(&json!({
                         "slugs": ["router-set", "live"]
                     }))
                     .unwrap(),
@@ -712,10 +705,8 @@ async fn router_set_tags_and_query_via_tag_endpoint() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
     let arr = v.as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["id"], mid);
@@ -732,7 +723,7 @@ async fn router_collection_contents_with_recursive_query() {
     };
     let root = manager.create_collection("R", "r", None, "").await.unwrap();
     let root_id = match root.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
     let sub = manager
@@ -740,7 +731,7 @@ async fn router_collection_contents_with_recursive_query() {
         .await
         .unwrap();
     let sub_id = match sub.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => unreachable!(),
     };
 
@@ -766,10 +757,8 @@ async fn router_collection_contents_with_recursive_query() {
         )
         .await
         .unwrap();
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v.as_array().unwrap().len(), 1);
 
     // Recursive
@@ -782,10 +771,8 @@ async fn router_collection_contents_with_recursive_query() {
         )
         .await
         .unwrap();
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v.as_array().unwrap().len(), 2);
 
     // Cleanup all media in this test.
@@ -804,14 +791,14 @@ async fn migrate_framework_is_idempotent_against_running_db() {
     // The setup helper already ran migrate_framework; a second call must be
     // a no-op (it swallows "already exists" errors on a fresh-then-reapplied
     // schema).
-    let pool = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+    let pool = PgPool::connect(&env::var("DATABASE_URL").unwrap())
         .await
         .unwrap();
-    let pool_enum = rustango::sql::Pool::Postgres(pool);
-    rustango::testkit::migrate_framework(&pool_enum)
+    let pool_enum = Pool::Postgres(pool);
+    testkit::migrate_framework(&pool_enum)
         .await
         .expect("migrate_framework idempotent");
-    rustango::testkit::migrate_framework(&pool_enum)
+    testkit::migrate_framework(&pool_enum)
         .await
         .expect("migrate_framework called twice");
 }
@@ -848,7 +835,7 @@ async fn paging_a_collection_partitions_it() {
         .await
         .expect("collection");
     let cid = match c.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => panic!("no id"),
     };
 
@@ -857,7 +844,7 @@ async fn paging_a_collection_partitions_it() {
         let mut o = save_opts(&format!("page-{i}"));
         o.collection_id = Some(cid);
         let m = manager.save_bytes(o).await.expect("seed");
-        if let rustango::sql::Auto::Set(v) = m.id {
+        if let Auto::Set(v) = m.id {
             seeded.insert(v);
         }
     }
@@ -868,7 +855,7 @@ async fn paging_a_collection_partitions_it() {
     // collision at all, and the test would pass with the defect present. A
     // real bulk import (one transaction, or a backfill copying timestamps) is
     // what produces the tie, and this is that state.
-    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+    let url = env::var("DATABASE_URL").expect("DATABASE_URL");
     let raw = PgPool::connect(&url).await.expect("connect");
     sqlx::query("UPDATE rustango_media SET uploaded_at = $1 WHERE collection_id = $2")
         .bind(chrono::Utc::now())
@@ -884,7 +871,7 @@ async fn paging_a_collection_partitions_it() {
             .await
             .expect("page");
         for m in rows {
-            if let rustango::sql::Auto::Set(v) = m.id {
+            if let Auto::Set(v) = m.id {
                 seen.push(v);
             }
         }
@@ -927,7 +914,7 @@ async fn a_deleted_collections_slug_can_be_reused() {
         .create_collection("Docs", "docs", None, "")
         .await
         .expect("create");
-    let rustango::sql::Auto::Set(old_id) = old.id else {
+    let Auto::Set(old_id) = old.id else {
         panic!("no id")
     };
     manager.delete_collection(old_id).await.expect("delete");

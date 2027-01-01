@@ -30,6 +30,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::{env, fs};
 
 fn rustango_crate() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -45,7 +46,7 @@ fn in_repo() -> bool {
 }
 
 fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = env::temp_dir().join(format!(
         "rustango-worker-jobs-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
@@ -53,13 +54,13 @@ fn scratch() -> PathBuf {
             .map(|d| d.as_nanos())
             .unwrap_or(0),
     ));
-    std::fs::create_dir_all(&dir).expect("create scratch dir");
+    fs::create_dir_all(&dir).expect("create scratch dir");
     dir
 }
 
 /// One target dir for the whole file, so rustango compiles once.
 fn shared_target() -> PathBuf {
-    std::env::temp_dir().join("rustango-scaffold-target")
+    env::temp_dir().join("rustango-scaffold-target")
 }
 
 /// Run one of the project's own management verbs via `cargo run`.
@@ -185,19 +186,19 @@ fn a_generated_worker_compiles_against_a_generated_job() {
         "make:worker wrote no src/bin/drain.rs; got:\n{worker_out}"
     );
 
-    let worker_src = std::fs::read_to_string(&worker_path).expect("read the worker");
+    let worker_src = fs::read_to_string(&worker_path).expect("read the worker");
     assert!(
         worker_src.contains("probe::welcome_email::WelcomeEmail"),
         "the worker's register example must name the project crate. `crate::` \
          inside src/bin/ is the worker's own crate and can never resolve. Got:\n{worker_src}"
     );
 
-    let lib_src = std::fs::read_to_string(&lib_rs).expect("read lib.rs");
+    let lib_src = fs::read_to_string(&lib_rs).expect("read lib.rs");
     assert!(lib_src.contains("pub mod welcome_email;"), "{lib_src}");
-    std::fs::write(&worker_path, uncomment_register(&worker_src)).expect("patch the worker");
+    fs::write(&worker_path, uncomment_register(&worker_src)).expect("patch the worker");
 
     let (ok, warnings, log) = check(&root);
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = fs::remove_dir_all(&work);
     assert!(
         ok,
         "a generated worker registering a generated job did not compile:\n{log}"
@@ -260,8 +261,8 @@ fn generator_hints_compile_as_printed() {
     let root = work.join("probe");
     let append = |rel: &str, line: &str| {
         let path = root.join(rel);
-        let src = std::fs::read_to_string(&path).expect(rel);
-        std::fs::write(&path, format!("{src}\n{line}\n")).expect(rel);
+        let src = fs::read_to_string(&path).expect(rel);
+        fs::write(&path, format!("{src}\n{line}\n")).expect(rel);
     };
 
     manage(&root, &["startapp", "blog"]);
@@ -273,18 +274,18 @@ fn generator_hints_compile_as_printed() {
         .find(|l| l.starts_with(".nest_with("))
         .unwrap_or_else(|| panic!("no mount line in:\n{hint}"));
     let main = root.join("src/main.rs");
-    let src = std::fs::read_to_string(&main).expect("main.rs");
+    let src = fs::read_to_string(&main).expect("main.rs");
     let anchor = "        .api(urls::api())\n";
     assert!(src.contains(anchor), "{src}");
     let src = src.replacen(anchor, &format!("{anchor}        {mount}\n"), 1);
-    std::fs::write(&main, src).expect("main.rs");
+    fs::write(&main, src).expect("main.rs");
 
     manage(&root, &["make:form", "PostForm"]);
 
     manage(&root, &["make:scheduled", "Tick"]);
     // Last: a second binary makes plain `cargo run` ambiguous.
     manage(&root, &["make:worker", "Drain"]);
-    let tick = std::fs::read_to_string(root.join("src/tick.rs")).expect("tick.rs");
+    let tick = fs::read_to_string(root.join("src/tick.rs")).expect("tick.rs");
     let snippet: String = tick
         .lines()
         .filter_map(|l| l.strip_prefix("//   "))
@@ -292,17 +293,17 @@ fn generator_hints_compile_as_printed() {
         .collect();
     assert!(snippet.contains("Scheduler::new()"), "{tick}");
     let worker = root.join("src/bin/drain.rs");
-    let src = std::fs::read_to_string(&worker).expect("drain.rs");
+    let src = fs::read_to_string(&worker).expect("drain.rs");
     let anchor = "    let pool = Pool::connect(&url).await?;\n";
     assert!(src.contains(anchor), "{src}");
-    std::fs::write(
+    fs::write(
         &worker,
         src.replacen(anchor, &format!("{anchor}{snippet}"), 1),
     )
     .expect("drain.rs");
 
     let (ok, warnings, log) = check(&root);
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = fs::remove_dir_all(&work);
     assert!(
         ok,
         "following the generators' hints did not compile:\n{log}"
@@ -334,18 +335,18 @@ fn tenant_viewset_mounts_as_printed() {
     let root = work.join("probe");
 
     manage(&root, &["make:viewset", "ItemViewSet", "--model", "Item"]);
-    let body = std::fs::read_to_string(root.join("src/item_view_set.rs")).expect("viewset");
+    let body = fs::read_to_string(root.join("src/item_view_set.rs")).expect("viewset");
     assert!(body.contains(".require_auth("), "{body}");
     let mount = body
         .lines()
         .filter_map(|l| l.strip_prefix("//   "))
         .find(|l| l.starts_with(".merge("))
         .unwrap_or_else(|| panic!("no mount line in:\n{body}"));
-    let urls = std::fs::read_to_string(root.join("src/urls.rs")).expect("urls.rs");
+    let urls = fs::read_to_string(root.join("src/urls.rs")).expect("urls.rs");
     assert!(urls.contains(mount), "not mounted:\n{urls}");
 
     let (ok, warnings, log) = check(&root);
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = fs::remove_dir_all(&work);
     assert!(ok, "the mounted tenant viewset did not compile:\n{log}");
     assert_eq!(warnings, 0, "{warnings} warning(s):\n{log}");
 }
@@ -376,7 +377,7 @@ fn make_views_compiles_in_both_html_templates() {
             String::from_utf8_lossy(&out.stderr)
         );
         let root = work.join(&name);
-        let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap_or_default();
+        let read = |f: &str| fs::read_to_string(root.join(f)).unwrap_or_default();
         if template == "api" {
             let out = Command::new(env!("CARGO"))
                 .current_dir(&root)
@@ -408,5 +409,5 @@ fn make_views_compiles_in_both_html_templates() {
         assert!(ok, "{template}: the pages did not compile:\n{log}");
         assert_eq!(warnings, 0, "{template}: {warnings} warning(s):\n{log}");
     }
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = fs::remove_dir_all(&work);
 }

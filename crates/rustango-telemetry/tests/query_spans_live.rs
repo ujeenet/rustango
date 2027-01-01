@@ -6,7 +6,9 @@
 #[allow(dead_code)]
 mod common;
 
+use std::env;
 use std::time::Duration;
+use tokio::runtime::Runtime;
 
 use axum::body::{Body, Bytes};
 use axum::extract::Path;
@@ -42,7 +44,7 @@ fn book(title: &str) -> Book {
 }
 
 async fn pool() -> Pool {
-    Pool::connect(&std::env::var("DATABASE_URL").unwrap())
+    Pool::connect(&env::var("DATABASE_URL").unwrap())
         .await
         .unwrap()
 }
@@ -129,10 +131,10 @@ async fn fails(Path(when): Path<String>) -> StatusCode {
 #[test]
 #[ignore = "the cases below start it as a child process"]
 fn child() {
-    let Ok(args) = std::env::var("TEL_CHILD") else {
+    let Ok(args) = env::var("TEL_CHILD") else {
         return;
     };
-    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let runtime = Runtime::new().unwrap();
     runtime.block_on(async {
         let _telemetry = Setup::new().init().unwrap();
         let routes = Router::new()
@@ -165,7 +167,7 @@ fn databases() -> Vec<String> {
 }
 
 fn empty_table(url: &str) {
-    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let runtime = Runtime::new().unwrap();
     runtime.block_on(async {
         let pool = Pool::connect(url).await.unwrap();
         matrix::drop_table(&pool, "tel_live_books").await;

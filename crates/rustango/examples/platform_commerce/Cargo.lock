@@ -1971,7 +1971,7 @@ dependencies = [
 
 [[package]]
 name = "rustango"
-version = "0.99.4"
+version = "0.99.5"
 dependencies = [
  "argon2",
  "async-trait",
@@ -2039,7 +2039,7 @@ dependencies = [
 
 [[package]]
 name = "rustango-macros"
-version = "0.99.4"
+version = "0.99.5"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2050,7 +2050,7 @@ dependencies = [
 
 [[package]]
 name = "rustango-schedules"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "croner",

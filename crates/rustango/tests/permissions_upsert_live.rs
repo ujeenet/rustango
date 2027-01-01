@@ -12,12 +12,13 @@
 #![cfg(feature = "tenancy")]
 
 use rustango::auth::permissions::{
-    assign_role, get_or_create_role, grant_role_perm, set_user_perm, RolePermission, UserId,
-    UserPermission, UserRole,
+    assign_role, get_or_create_role, grant_role_perm, set_user_perm, Grantor, RolePermission,
+    UserId, UserPermission, UserRole,
 };
 use rustango::auth::User;
 use rustango::core::Column as _;
-use rustango::sql::Pool;
+use rustango::migrate;
+use rustango::sql::{PgPool, Pool};
 
 use tokio::sync::Mutex;
 
@@ -32,22 +33,18 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn fresh(pool: &rustango::sql::PgPool) {
-    rustango::migrate::drop_all(&pool.clone().into())
-        .await
-        .unwrap();
-    rustango::migrate::apply_all(&pool.clone().into())
-        .await
-        .unwrap();
+async fn fresh(pool: &PgPool) {
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     // The permission models now declare their composite UNIQUE
     // constraints as `unique_together`, so the framework's
     // schema — whether emitted by the inventory-driven auto-DDL or the
@@ -72,7 +69,7 @@ async fn fresh(pool: &rustango::sql::PgPool) {
         .unwrap();
 }
 
-async fn make_user(pool: &rustango::sql::PgPool, username_prefix: &str) -> UserId {
+async fn make_user(pool: &PgPool, username_prefix: &str) -> UserId {
     let username = format!(
         "{username_prefix}_{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
@@ -94,26 +91,16 @@ async fn grant_role_perm_is_idempotent_via_on_conflict_do_nothing() {
     let role_id = get_or_create_role("test-role", "test", &pool.clone().into())
         .await
         .unwrap();
-    grant_role_perm(
-        rustango::auth::permissions::Grantor::System,
-        role_id,
-        "post.add",
-        &pool.clone().into(),
-    )
-    .await
-    .unwrap();
+    grant_role_perm(Grantor::System, role_id, "post.add", &pool.clone().into())
+        .await
+        .unwrap();
     // Second grant: must be a no-op, not an error. This is the
     // race-safety guarantee we get from ON CONFLICT DO NOTHING — if we
     // had used a fetch-then-insert pattern instead, two concurrent
     // grants could both observe "absent" and both INSERT.
-    grant_role_perm(
-        rustango::auth::permissions::Grantor::System,
-        role_id,
-        "post.add",
-        &pool.clone().into(),
-    )
-    .await
-    .unwrap();
+    grant_role_perm(Grantor::System, role_id, "post.add", &pool.clone().into())
+        .await
+        .unwrap();
 
     let rows: Vec<RolePermission> = RolePermission::objects()
         .where_(RolePermission::role_id.eq(role_id.get()))
@@ -127,9 +114,7 @@ async fn grant_role_perm_is_idempotent_via_on_conflict_do_nothing() {
         "two grants of the same codename should leave one row"
     );
 
-    rustango::migrate::drop_all(&pool.clone().into())
-        .await
-        .unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -146,22 +131,12 @@ async fn assign_role_is_idempotent_via_on_conflict_do_nothing() {
         .unwrap();
     let user_id = make_user(&pool, "perm_test_assign").await;
 
-    assign_role(
-        rustango::auth::permissions::Grantor::System,
-        user_id,
-        role_id,
-        &pool.clone().into(),
-    )
-    .await
-    .unwrap();
-    assign_role(
-        rustango::auth::permissions::Grantor::System,
-        user_id,
-        role_id,
-        &pool.clone().into(),
-    )
-    .await
-    .unwrap();
+    assign_role(Grantor::System, user_id, role_id, &pool.clone().into())
+        .await
+        .unwrap();
+    assign_role(Grantor::System, user_id, role_id, &pool.clone().into())
+        .await
+        .unwrap();
 
     let rows: Vec<UserRole> = UserRole::objects()
         .where_(UserRole::user_id.eq(user_id.get()))
@@ -171,9 +146,7 @@ async fn assign_role_is_idempotent_via_on_conflict_do_nothing() {
         .unwrap();
     assert_eq!(rows.len(), 1, "two assigns should leave one row");
 
-    rustango::migrate::drop_all(&pool.clone().into())
-        .await
-        .unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -190,7 +163,7 @@ async fn set_user_perm_flips_existing_row_via_on_conflict_do_update() {
 
     // Initial grant.
     set_user_perm(
-        rustango::auth::permissions::Grantor::System,
+        Grantor::System,
         user_id,
         codename,
         true,
@@ -212,7 +185,7 @@ async fn set_user_perm_flips_existing_row_via_on_conflict_do_update() {
     // DO UPDATE SET granted = EXCLUDED.granted` in raw SQL; the IR
     // path emits the same shape via ConflictClause::DoUpdate.
     set_user_perm(
-        rustango::auth::permissions::Grantor::System,
+        Grantor::System,
         user_id,
         codename,
         false,
@@ -229,7 +202,5 @@ async fn set_user_perm_flips_existing_row_via_on_conflict_do_update() {
     assert_eq!(rows.len(), 1, "second call should NOT insert a duplicate");
     assert!(!rows[0].granted, "second call should flip granted to false");
 
-    rustango::migrate::drop_all(&pool.clone().into())
-        .await
-        .unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }

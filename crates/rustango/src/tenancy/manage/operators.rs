@@ -9,19 +9,31 @@
 //! console calls, so the lockout rules are enforced once rather than
 //! restated here.
 
+use super::args;
+use super::args::Spec;
 use std::io::Write;
 
-use crate::manage_interactive;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::operators::{self as ops, Outcome};
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
-fn explain(e: ops::OperatorError) -> TenancyError {
+pub(super) fn explain(e: ops::OperatorError) -> TenancyError {
     match e {
         ops::OperatorError::Driver(d) => TenancyError::from(d),
         other => TenancyError::Validation(other.to_string()),
     }
+}
+
+/// A shell's act on operator `id`, under the action name the console writes.
+pub(super) async fn audit_operator(
+    registry: &crate::sql::Pool,
+    id: i64,
+    action: &str,
+) -> Result<(), TenancyError> {
+    let table = <crate::tenancy::Operator as crate::core::Model>::SCHEMA.table;
+    crate::auth::account_audit::record_cli(registry, table, id, action).await?;
+    Ok(())
 }
 
 pub(super) async fn list_operators<W: Write + Send, DB: TenantDb>(
@@ -29,7 +41,7 @@ pub(super) async fn list_operators<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    super::args::no_args(args, "list-operators")?;
+    args::no_args(args, "list-operators")?;
     let rows = ops::list(&pools.registry_pool()).await.map_err(explain)?;
     if rows.is_empty() {
         writeln!(w, "(no operators — create one with `create-operator`)")?;
@@ -57,9 +69,9 @@ pub(super) async fn set_operator_active<W: Write + Send, DB: TenantDb>(
     w: &mut W,
 ) -> Result<(), TenancyError> {
     // A second positional was once ignored.
-    let parsed = super::args::parse(
+    let parsed = args::parse(
         args,
-        &super::args::Spec {
+        &Spec {
             verb: "set-operator-active",
             usage: "set-operator-active <username> --on|--off",
             switches: &["--on", "--off"],
@@ -70,17 +82,13 @@ pub(super) async fn set_operator_active<W: Write + Send, DB: TenantDb>(
     // `--on --off` is refused rather than last-wins: guessing revokes or
     // restores access, and both are wrong to do silently.
     let active = parsed.on_off()?;
-    let username = match parsed.positional(0) {
-        Some(u) => u.clone(),
-        None => manage_interactive::ask("Operator username: ")
-            .map_err(TenancyError::Io)?
-            .ok_or_else(|| {
-                super::args::usage_error("set-operator-active requires a username".into())
-            })?,
-    };
-    let active = active.ok_or_else(|| {
-        super::args::usage_error("set-operator-active requires --on or --off".into())
-    })?;
+    let username = args::positional_or_ask(
+        parsed.positional(0),
+        "Operator username: ",
+        "set-operator-active requires a username",
+    )?;
+    let active = active
+        .ok_or_else(|| args::usage_error("set-operator-active requires --on or --off".into()))?;
 
     let registry = pools.registry_pool();
     let mut target = ops::by_username(&registry, &username)
@@ -99,11 +107,15 @@ pub(super) async fn set_operator_active<W: Write + Send, DB: TenantDb>(
             "`{username}` was already {}",
             if active { "active" } else { "inactive" }
         )?,
-        Outcome::Changed => writeln!(
-            w,
-            "{} `{username}`",
-            if active { "activated" } else { "deactivated" }
-        )?,
+        Outcome::Changed => {
+            let (action, done) = if active {
+                ("operator_activate", "activated")
+            } else {
+                ("operator_deactivate", "deactivated")
+            };
+            writeln!(w, "{done} `{username}`")?;
+            audit_operator(&registry, target.id.require()?, action).await?;
+        }
     }
     Ok(())
 }
@@ -116,12 +128,11 @@ pub(super) async fn reset_operator_totp<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
     use crate::tenancy::operator_totp;
     const USAGE: &str = "reset-operator-totp <username>";
-    let parsed = super::args::parse(
+    let parsed = args::parse(
         args,
-        &super::args::Spec {
+        &Spec {
             verb: "reset-operator-totp",
             usage: USAGE,
             switches: &[],
@@ -143,15 +154,7 @@ pub(super) async fn reset_operator_totp<W: Write + Send, DB: TenantDb>(
         )?;
         return Ok(());
     }
-    crate::orm::audit::ensure_table(&registry).await?;
-    let entry = PendingEntry::new(
-        "rustango_operators",
-        id.to_string(),
-        AuditOp::Action,
-        AuditSource::Custom("cli".into()),
-        serde_json::json!({ "action": "totp_reset" }),
-    );
-    crate::orm::audit::emit_one(&registry, &entry).await?;
+    audit_operator(&registry, id, "totp_reset").await?;
     writeln!(
         w,
         "two-factor device removed for operator `{username}`; their sessions are ended"

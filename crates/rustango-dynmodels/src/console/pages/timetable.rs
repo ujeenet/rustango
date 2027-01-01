@@ -1,6 +1,7 @@
 //! When a summary table is refreshed by itself: one schedule of the add-on
 //! `rustango-schedules` for each table.
 
+use chrono::Utc;
 use std::time::Duration;
 
 use rustango::core::Column as _;
@@ -158,7 +159,7 @@ pub(super) async fn save(page: &Page, t: &DynTable) -> Result<(), Response> {
     let Some((schedules, home)) = at(page).filter(|_| !page.posted("every").is_empty()) else {
         return Ok(());
     };
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     let run = async {
         let row = row_of(t, page.pool()).await?;
         let old = row.as_ref().and_then(|r| Some((r, *r.id.get()?)));
@@ -206,7 +207,7 @@ pub(super) async fn follow(page: &Page, t: &DynTable) {
     let Some((schedules, home)) = at(page) else {
         return;
     };
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     let run = async {
         let Some(row) = row_of(t, page.pool()).await? else {
             return Ok(());

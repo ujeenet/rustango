@@ -11,54 +11,6 @@ use tokio::sync::{oneshot, watch};
 
 use crate::serve_core::{self, Core};
 
-/// Which threads run the server's handlers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ServeRuntime {
-    /// The runtime the server was started on.
-    #[default]
-    Shared,
-    /// One runtime per core.
-    PerCore,
-}
-
-impl ServeRuntime {
-    const VAR: &'static str = "RUSTANGO_SERVE_RUNTIME";
-
-    /// The mode `RUSTANGO_SERVE_RUNTIME` names; `shared` when unset or empty.
-    /// Call it before anything a typo must not start, such as migrations.
-    pub(crate) fn from_env() -> io::Result<Self> {
-        let value = std::env::var_os(Self::VAR).unwrap_or_default();
-        Self::parse(&value.to_string_lossy())
-    }
-
-    fn parse(value: &str) -> io::Result<Self> {
-        match value.trim() {
-            "" | "shared" => Ok(Self::Shared),
-            // Cores share one listening socket. On Windows a core that loses the
-            // race for a client can hang in `accept`.
-            "per-core" if cfg!(windows) => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!(
-                    "{}=per-core does not run on Windows: use \"shared\"",
-                    Self::VAR
-                ),
-            )),
-            "per-core" => Ok(Self::PerCore),
-            other => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{}={other:?}: give \"shared\" or \"per-core\"", Self::VAR),
-            )),
-        }
-    }
-
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::Shared => "shared",
-            Self::PerCore => "per-core",
-        }
-    }
-}
-
 /// How long an ending core waits for its blocking threads.
 const CORE_STOP: Duration = Duration::from_secs(1);
 
@@ -162,34 +114,4 @@ fn build(core: &Core) -> io::Result<Runtime> {
         .max_blocking_threads((BLOCKING_THREADS / core.count).max(16))
         .on_thread_start(move || serve_core::join(on_blocking.clone()))
         .build()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_unknown_runtime_is_refused() {
-        for (value, want) in [
-            ("", ServeRuntime::Shared),
-            ("shared", ServeRuntime::Shared),
-            #[cfg(not(windows))]
-            (" per-core ", ServeRuntime::PerCore),
-        ] {
-            assert_eq!(ServeRuntime::parse(value).unwrap(), want, "{value:?}");
-            if !value.is_empty() {
-                assert_eq!(want.as_str(), value.trim());
-            }
-        }
-        #[cfg(windows)]
-        {
-            let refused = ServeRuntime::parse("per-core").unwrap_err();
-            assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
-        }
-        for value in ["percore", "Per-Core", "1"] {
-            let msg = ServeRuntime::parse(value).unwrap_err().to_string();
-            assert!(msg.contains("RUSTANGO_SERVE_RUNTIME"), "{msg}");
-            assert!(msg.contains("\"shared\" or \"per-core\""), "{msg}");
-        }
-    }
 }

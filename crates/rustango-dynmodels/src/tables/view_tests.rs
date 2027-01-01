@@ -5,6 +5,8 @@ use rustango::core::Column as _;
 use rustango::sql::{DialectKind, FetcherPool as _, UpdaterPool as _};
 use rustango::testkit::matrix::live_lock;
 use serde_json::{json, Value};
+use std::time::Duration;
+use tokio::sync::oneshot;
 
 use super::tests::{col, crash, f, id, model, places, raw, refused, row, table, text, Place};
 use super::*;
@@ -532,8 +534,8 @@ async fn a_slow_refresh_ends() {
             .await
             .unwrap();
         e.refresh(&sum).await.unwrap();
-        let (free, held) = tokio::sync::oneshot::channel::<()>();
-        let (has, had) = tokio::sync::oneshot::channel::<()>();
+        let (free, held) = oneshot::channel::<()>();
+        let (has, had) = oneshot::channel::<()>();
         let pool = e.pool().clone();
         let other = tokio::spawn(async move {
             let on = pool.clone();
@@ -549,7 +551,7 @@ async fn a_slow_refresh_ends() {
             block.await.unwrap();
         });
         had.await.unwrap();
-        let limit = std::time::Duration::from_millis(500);
+        let limit = Duration::from_millis(500);
         let slow = refresh::refresh_within(limit, "ud_totals", e.pool(), refresh::Shown::All).await;
         refused!(slow, TooSlow, at);
         free.send(()).unwrap();
@@ -906,7 +908,7 @@ async fn the_job_refreshes() {
             .unwrap();
         DatabaseJobQueue::ensure_table(&p.ddl).await.unwrap();
         let queue = DatabaseJobQueue::with_workers(e.pool().clone(), 2)
-            .poll_interval(std::time::Duration::from_millis(50));
+            .poll_interval(Duration::from_millis(50));
         queue.register::<RefreshSummary>().await;
         queue.start().await;
         // The same job twice, as after a crash.
@@ -919,7 +921,7 @@ async fn the_job_refreshes() {
             if done.as_ref().is_some_and(|d| d.finished_at.is_some()) {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         queue.shutdown().await;
         let done = done.unwrap_or_else(|| panic!("{at}: it never ran"));

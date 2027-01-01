@@ -3,7 +3,9 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::core::{FieldSchema, FieldType, IndexSchema, ModelSchema};
 use rustango::sql::{Auto, CounterPool as _, ExecError, Pool};
+use rustango::testkit::matrix;
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -159,8 +161,7 @@ pub struct Item {
 }
 
 /// `m2m1926_item_tag`, kept out of the model registry.
-const ITEM_TAG: &rustango::core::ModelSchema = &{
-    use rustango::core::{FieldSchema, FieldType, IndexSchema, ModelSchema};
+const ITEM_TAG: &ModelSchema = &{
     const FIELDS: &[FieldSchema] = &[
         FieldSchema::new("item_id", "item_id", FieldType::I64),
         FieldSchema::new("tag_id", "tag_id", FieldType::I64),
@@ -202,8 +203,7 @@ pub struct Genre {
 }
 
 /// `m2m1926_author_genre`, kept out of the model registry.
-const AUTHOR_GENRE: &rustango::core::ModelSchema = &{
-    use rustango::core::{FieldSchema, FieldType, IndexSchema, ModelSchema};
+const AUTHOR_GENRE: &ModelSchema = &{
     const fn text(name: &'static str) -> FieldSchema {
         let mut f = FieldSchema::new(name, name, FieldType::String);
         f.max_length = Some(64);
@@ -223,24 +223,24 @@ const AUTHOR_GENRE: &rustango::core::ModelSchema = &{
 
 async fn setup(pool: &Pool) {
     for junction in [ITEM_TAG, AUTHOR_GENRE] {
-        rustango::testkit::matrix::drop_table(pool, junction.table).await;
+        matrix::drop_table(pool, junction.table).await;
         rustango::testkit::create_tables(pool, &[junction])
             .await
             .expect(junction.table);
     }
     // `set` locks the source row, so the sources need their tables.
-    rustango::testkit::matrix::fresh_table::<Post>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Doc>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Note>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Shelf>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Rack>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Item>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Author>(pool).await;
-    rustango::testkit::matrix::fresh_table::<RackBadge>(pool).await;
-    rustango::testkit::matrix::fresh_table::<PostTag>(pool).await;
-    rustango::testkit::matrix::fresh_table::<DocTag>(pool).await;
-    rustango::testkit::matrix::fresh_table::<NoteTag>(pool).await;
-    rustango::testkit::matrix::fresh_table::<ShelfLabel>(pool).await;
+    matrix::fresh_table::<Post>(pool).await;
+    matrix::fresh_table::<Doc>(pool).await;
+    matrix::fresh_table::<Note>(pool).await;
+    matrix::fresh_table::<Shelf>(pool).await;
+    matrix::fresh_table::<Rack>(pool).await;
+    matrix::fresh_table::<Item>(pool).await;
+    matrix::fresh_table::<Author>(pool).await;
+    matrix::fresh_table::<RackBadge>(pool).await;
+    matrix::fresh_table::<PostTag>(pool).await;
+    matrix::fresh_table::<DocTag>(pool).await;
+    matrix::fresh_table::<NoteTag>(pool).await;
+    matrix::fresh_table::<ShelfLabel>(pool).await;
 }
 
 fn post(slug: &str) -> Post {

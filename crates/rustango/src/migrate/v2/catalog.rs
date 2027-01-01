@@ -9,7 +9,10 @@ use super::render::{snapshot, TableRef};
 use super::state::ColumnDef;
 use super::typemap::{self, TypeFacts};
 use crate::core::SqlValue;
-use crate::sql::{raw_query_pool, DialectKind, Pool};
+use crate::migrate::{diff, MigrateError};
+#[cfg(feature = "_dynmodels")]
+use crate::sql::routines;
+use crate::sql::{raw_execute_tx, raw_query_pool, DialectKind, ExecError, Pool};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveTable {
@@ -113,17 +116,45 @@ pub struct LiveFk {
 
 #[derive(Debug, thiserror::Error)]
 #[error("catalog read: {0}")]
-pub struct CatalogError(pub String);
+pub struct CatalogError(pub CatalogCause);
 
-impl From<crate::sql::ExecError> for CatalogError {
-    fn from(e: crate::sql::ExecError) -> Self {
-        Self(e.to_string())
+/// Why a catalog read failed.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum CatalogCause {
+    /// The database failed or did not answer: a later try may work.
+    #[error(transparent)]
+    Exec(#[from] ExecError),
+    /// What the catalog holds cannot be read.
+    #[error("{0}")]
+    Unreadable(String),
+}
+
+impl CatalogError {
+    pub(super) fn unreadable(why: impl Into<String>) -> Self {
+        Self(CatalogCause::Unreadable(why.into()))
+    }
+}
+
+impl From<ExecError> for CatalogError {
+    fn from(e: ExecError) -> Self {
+        Self(e.into())
     }
 }
 
 impl From<norm::TokenizeError> for CatalogError {
     fn from(e: norm::TokenizeError) -> Self {
-        Self(e.0)
+        Self::unreadable(e.0)
+    }
+}
+
+impl From<CatalogError> for MigrateError {
+    fn from(e: CatalogError) -> Self {
+        let text = e.to_string();
+        match e.0 {
+            CatalogCause::Exec(e) => Self::told(text, e),
+            CatalogCause::Unreadable(_) => Self::Validation(text),
+        }
     }
 }
 
@@ -158,12 +189,14 @@ pub(crate) async fn read_table(
     match pool.dialect().kind() {
         DialectKind::Postgres => pg::read(pool, &at).await,
         DialectKind::Mysql => my::read(pool, &at).await,
-        DialectKind::Sqlite if at.schema.is_some() => Err(CatalogError(format!(
+        DialectKind::Sqlite if at.schema.is_some() => Err(CatalogError::unreadable(format!(
             "SQLite has one schema: `{at}` cannot be read"
         ))),
         DialectKind::Sqlite => lite::read(pool, &at.table).await,
         #[allow(unreachable_patterns)]
-        other => Err(CatalogError(format!("no catalog reader for {other:?}"))),
+        other => Err(CatalogError::unreadable(format!(
+            "no catalog reader for {other:?}"
+        ))),
     }
 }
 
@@ -181,6 +214,12 @@ fn t(s: &str) -> Vec<SqlValue> {
 mod pg {
     use super::*;
 
+    /// The oid of the schema bound as `$n`. Never `to_regnamespace`, which
+    /// reads its text as SQL and folds an unquoted `MyApp` to `myapp`.
+    pub(super) fn schema_oid(n: usize) -> String {
+        format!("(SELECT n.oid FROM pg_namespace n WHERE n.nspname = ${n})")
+    }
+
     /// The table's oid as a subquery, and its binds: `$1` the table, `$2`
     /// its schema when placed (a schema that does not exist finds nothing).
     pub(super) fn oid(at: &TableRef) -> (String, Vec<SqlValue>) {
@@ -190,9 +229,9 @@ mod pg {
     /// The `pg_class` row of `at`, of one of these kinds.
     pub(super) fn oid_of(at: &TableRef, kinds: &str) -> (String, Vec<SqlValue>) {
         let ns = if at.schema.is_some() {
-            "to_regnamespace($2)"
+            schema_oid(2)
         } else {
-            "current_schema()::regnamespace"
+            "current_schema()::regnamespace".to_owned()
         };
         let mut binds = t(&at.table);
         binds.extend(at.schema.as_deref().map(|s| SqlValue::from(s.to_owned())));
@@ -399,6 +438,7 @@ mod pg {
 
 mod my {
     use super::*;
+    use crate::sql;
 
     /// `<prefix>TABLE_SCHEMA = … AND <prefix>TABLE_NAME = ?` for `at`, and
     /// its binds in text order.
@@ -427,7 +467,7 @@ mod my {
             &format!(
                 "SELECT CAST(TABLE_COMMENT AS CHAR), CAST(VERSION() AS CHAR) \
                  FROM information_schema.TABLES WHERE {here} AND {}",
-                crate::sql::BASE_TABLE
+                sql::BASE_TABLE
             ),
             t(table),
             pool,
@@ -459,7 +499,7 @@ mod my {
         );
         // MariaDB's JSON is LONGTEXT in `COLUMN_TYPE`; `DATA_TYPE` names it.
         let mut type_sql = String::new();
-        crate::sql::MYSQL_DATA_TYPE.write(&mut type_sql);
+        sql::MYSQL_DATA_TYPE.write(&mut type_sql);
         let (col_here, col_binds) = place(at, "c.");
         let cols: Vec<ColRow> = raw_query_pool(
             &format!(
@@ -544,11 +584,17 @@ mod my {
                 valid: true,
             });
         }
+        // MariaDB check names are per table, and only it names the table there.
+        let same_table = if mariadb {
+            "AND cc.TABLE_NAME = tc.TABLE_NAME"
+        } else {
+            ""
+        };
         let checks: Vec<(String, String, i64)> = raw_query_pool(
             &format!(
                 "SELECT CAST(tc.CONSTRAINT_NAME AS CHAR), CAST(cc.CHECK_CLAUSE AS CHAR), {enforced} \
                  FROM information_schema.TABLE_CONSTRAINTS tc JOIN information_schema.CHECK_CONSTRAINTS cc \
-                   ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME \
+                   ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME {same_table} \
                  WHERE {tc} AND tc.CONSTRAINT_TYPE = 'CHECK' ORDER BY 1",
                 tc = place(at, "tc.").0
             ),
@@ -583,7 +629,7 @@ mod my {
                  FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
                    ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
                    AND r.TABLE_NAME = k.TABLE_NAME \
-                 WHERE {k} \
+                 WHERE {k} AND k.REFERENCED_TABLE_NAME IS NOT NULL \
                  ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION",
                 k = place(at, "k.").0
             ),
@@ -657,7 +703,7 @@ mod lite {
                     expr: p.and_then(|c| c.generated.clone()).unwrap_or_default(),
                     stored: hidden == 3,
                 });
-                let rowid = pk == 1 && pk_count == 1 && raw_type.eq_ignore_ascii_case("INTEGER");
+                let rowid = pk == 1 && typemap::is_rowid(&raw_type, pk_count);
                 LiveColumn {
                     facts: TypeFacts {
                         name: raw_type.clone(),
@@ -834,7 +880,7 @@ fn close_of(toks: &[norm::Spanned], open: usize) -> Result<usize, CatalogError> 
             _ => {}
         }
     }
-    Err(CatalogError("unbalanced parens in stored DDL".into()))
+    Err(CatalogError::unreadable("unbalanced parens in stored DDL"))
 }
 
 /// Split `toks[from..to]` on depth-0 commas.
@@ -875,7 +921,7 @@ pub fn parse_create_table(sql: &str) -> Result<ParsedCreate, CatalogError> {
     let open = toks
         .iter()
         .position(|s| s.tok == Tok::LParen)
-        .ok_or_else(|| CatalogError("no column list".into()))?;
+        .ok_or_else(|| CatalogError::unreadable("no column list"))?;
     let close = close_of(&toks, open)?;
     let body = |a: usize, b: usize| sql[toks[a].end..toks[b].start].trim().to_owned();
     let mut out = ParsedCreate::default();
@@ -963,7 +1009,7 @@ pub fn parse_create_index(sql: &str) -> Result<ParsedIndex, CatalogError> {
     let open = toks
         .iter()
         .position(|s| s.tok == Tok::LParen)
-        .ok_or_else(|| CatalogError("no key list".into()))?;
+        .ok_or_else(|| CatalogError::unreadable("no key list"))?;
     let close = close_of(&toks, open)?;
     let columns = elements(&toks, open + 1, close)
         .into_iter()
@@ -995,10 +1041,9 @@ pub(crate) enum ExprKind<'a> {
 /// table and one default row, in a transaction rolled back on a pinned
 /// connection closed afterwards. `Err` carries the server's message.
 pub(crate) async fn default_runs(pool: &Pool, c: &ColumnDef, declared: &str) -> Result<(), String> {
-    use crate::sql::raw_execute_tx;
     let d = pool.dialect();
     let name = d.quote_ident("_rgo_v2_default");
-    let ty = crate::migrate::diff::sql_type_with_dialect(&snapshot(c), d);
+    let ty = diff::sql_type_with_dialect(&snapshot(c), d);
     let not_null = if c.nullable { "" } else { " NOT NULL" };
     let (temp, tail) = match d.kind() {
         DialectKind::Postgres => ("TEMP", " ON COMMIT DROP"),
@@ -1032,13 +1077,13 @@ pub(crate) async fn roundtrip(
     kind: &ExprKind<'_>,
     declared: &str,
 ) -> Result<Option<String>, CatalogError> {
-    use crate::sql::{raw_execute_tx, raw_query_tx};
+    use crate::sql::raw_query_tx;
     let d = pool.dialect();
     let k = d.kind();
     if !matches!(k, DialectKind::Postgres | DialectKind::Mysql) {
         return Ok(None);
     }
-    let sql_type = |c: &ColumnDef| crate::migrate::diff::sql_type_with_dialect(&snapshot(c), d);
+    let sql_type = |c: &ColumnDef| diff::sql_type_with_dialect(&snapshot(c), d);
     let name = "_rgo_v2_canon";
     let mut cols: Vec<String> = live
         .columns
@@ -1260,10 +1305,7 @@ pub(crate) async fn estimate_rows(pool: &Pool, at: &TableRef) -> Result<Option<i
         DialectKind::Sqlite => {
             // Unlike the PG and MySQL catalogs, `COUNT(*)` fails on a missing
             // table, and a preview meets tables an earlier pending file makes.
-            if !table_exists(pool, at)
-                .await
-                .map_err(|e| CatalogError(e.to_string()))?
-            {
+            if !table_exists(pool, at).await.map_err(ExecError::Driver)? {
                 return Ok(None);
             }
             let sql = format!("SELECT COUNT(*) FROM {}", at.quoted(pool.dialect()));
@@ -1311,10 +1353,11 @@ pub(crate) async fn taken_in(
     let sql = match d.kind() {
         // A table's row type takes its name in `pg_type` too.
         DialectKind::Postgres => format!(
-            "SELECT c.relname::text FROM pg_class c WHERE c.relnamespace = to_regnamespace($1) \
+            "SELECT c.relname::text FROM pg_class c WHERE c.relnamespace = {ns} \
              AND c.relname IN ({list}) \
              UNION SELECT t.typname::text FROM pg_type t \
-             WHERE t.typnamespace = to_regnamespace($1) AND t.typname IN ({list}) ORDER BY 1"
+             WHERE t.typnamespace = {ns} AND t.typname IN ({list}) ORDER BY 1",
+            ns = pg::schema_oid(1)
         ),
         DialectKind::Mysql => {
             // Two IN lists: the names bind twice, in text order.
@@ -1411,7 +1454,7 @@ pub(crate) async fn own_function(pool: &Pool, name: &str) -> Result<Option<bool>
                WHERE proname::text = $1 AND pronamespace = current_schema()::regnamespace";
     let binds = vec![
         SqlValue::from(name.to_owned()),
-        SqlValue::from(crate::sql::routines::OWN_FUNCTION.to_owned()),
+        SqlValue::from(routines::OWN_FUNCTION.to_owned()),
     ];
     let rows: Vec<(bool,)> = raw_query_pool(sql, binds, pool).await?;
     Ok((!rows.is_empty()).then(|| rows.iter().all(|r| r.0)))
@@ -1436,7 +1479,7 @@ pub(crate) async fn own_functions(
                WHERE proname::text = $1 AND pronamespace = current_schema()::regnamespace \
                  AND obj_description(oid, 'pg_proc') = $2";
     let (call, names, gives) = like.map_or(("", "", ""), |s| (&s.call, &s.names, s.gives));
-    let own = crate::sql::routines::OWN_FUNCTION;
+    let own = routines::OWN_FUNCTION;
     let binds = [name, own, call, names, gives].map(|t| SqlValue::from(t.to_owned()));
     raw_query_pool(sql, binds.to_vec(), pool)
         .await
@@ -1498,7 +1541,7 @@ pub(crate) struct DeleteLink {
 pub(crate) async fn delete_links<'c, E: crate::sql::SqlExecutor<'c>>(
     exec: E,
     schema: Option<&str>,
-) -> Result<Vec<DeleteLink>, crate::sql::ExecError> {
+) -> Result<Vec<DeleteLink>, ExecError> {
     let binds = schema.map(t).unwrap_or_default();
     let own = |named: &'static str, current: &'static str| match schema {
         Some(_) => named,
@@ -1514,7 +1557,10 @@ pub(crate) async fn delete_links<'c, E: crate::sql::SqlExecutor<'c>>(
              JOIN pg_attribute b ON b.attrelid = p.oid AND b.attnum = k.confkey[1] \
              WHERE k.contype = 'f' AND k.confdeltype IN ('c', 'n', 'd') AND k.conparentid = 0 \
              AND c.relnamespace = {ns} AND p.relnamespace = c.relnamespace ORDER BY 1, 2",
-            ns = own("to_regnamespace($1)", "current_schema()::regnamespace")
+            ns = match schema {
+                Some(_) => pg::schema_oid(1),
+                None => "current_schema()::regnamespace".to_owned(),
+            }
         ),
         DialectKind::Mysql => format!(
             "SELECT CAST(k.TABLE_NAME AS CHAR), CAST(k.COLUMN_NAME AS CHAR), \
@@ -1649,6 +1695,10 @@ pub(crate) async fn used_by(pool: &Pool, at: &TableRef) -> Result<UsedBy, Catalo
             }
         }
         #[allow(unreachable_patterns)]
-        other => return Err(CatalogError(format!("no catalog reader for {other:?}"))),
+        other => {
+            return Err(CatalogError::unreadable(format!(
+                "no catalog reader for {other:?}"
+            )))
+        }
     })
 }

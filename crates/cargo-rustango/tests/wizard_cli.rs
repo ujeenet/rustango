@@ -7,13 +7,14 @@
 
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::{env, fs, process};
 
 /// Run the scaffolder with stdin closed, returning (success, stderr).
 fn run_piped(args: &[&str]) -> (bool, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_cargo-rustango"))
         .args(["rustango"])
         .args(args)
-        .current_dir(std::env::temp_dir())
+        .current_dir(env::temp_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -61,9 +62,9 @@ fn interactive_with_flags_still_refuses_without_a_terminal() {
 /// it scaffolds without asking anything.
 #[test]
 fn fully_specified_flags_never_prompt() {
-    let work = std::env::temp_dir().join(format!("rustango-wizard-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work).expect("scratch");
+    let work = env::temp_dir().join(format!("rustango-wizard-{}", process::id()));
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir_all(&work).expect("scratch");
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-rustango"))
         .args([
             "rustango",
@@ -84,7 +85,7 @@ fn fully_specified_flags_never_prompt() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(work.join("probe").join("Cargo.toml").is_file());
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = fs::remove_dir_all(&work);
 }
 
 /// `cargo rgo` is the same command: cargo runs `cargo-rgo rgo …`.
@@ -92,7 +93,7 @@ fn fully_specified_flags_never_prompt() {
 fn cargo_rgo_runs_the_scaffolder() {
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-rgo"))
         .args(["rgo", "new"])
-        .current_dir(std::env::temp_dir())
+        .current_dir(env::temp_dir())
         .stdin(Stdio::null())
         .output()
         .expect("run cargo-rgo");
@@ -106,10 +107,10 @@ fn cargo_rgo_runs_the_scaffolder() {
 /// `Cargo.toml` is refused before anything is written.
 #[test]
 fn a_relative_rustango_path_is_read_from_the_callers_directory() {
-    let work = std::env::temp_dir().join(format!("rustango-path-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(work.join("checkout")).expect("scratch");
-    std::fs::write(work.join("checkout").join("Cargo.toml"), "").expect("manifest");
+    let work = env::temp_dir().join(format!("rustango-path-{}", process::id()));
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir_all(work.join("checkout")).expect("scratch");
+    fs::write(work.join("checkout").join("Cargo.toml"), "").expect("manifest");
     let new = |name: &str, path: &str| {
         Command::new(env!("CARGO_BIN_EXE_cargo-rustango"))
             .args(["rustango", "new", name, "--backend", "sqlite"])
@@ -126,7 +127,7 @@ fn a_relative_rustango_path_is_read_from_the_callers_directory() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let manifest = std::fs::read_to_string(work.join("demo").join("Cargo.toml")).expect("read");
+    let manifest = fs::read_to_string(work.join("demo").join("Cargo.toml")).expect("read");
     let doc: toml::Table = toml::from_str(&manifest).expect("parses");
     let dep = doc["dependencies"]["rustango"]["path"]
         .as_str()
@@ -143,5 +144,5 @@ fn a_relative_rustango_path_is_read_from_the_callers_directory() {
     assert!(!out.status.success(), "{err}");
     assert!(err.contains("Cargo.toml"), "{err}");
     assert!(!work.join("other").exists(), "scaffolded anyway");
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = fs::remove_dir_all(&work);
 }

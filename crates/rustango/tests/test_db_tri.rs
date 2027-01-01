@@ -3,11 +3,16 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use chrono::Utc;
 use rustango::core::Model as _;
 use rustango::orm::fixtures::{Fixture, FixtureError};
-use rustango::sql::{Auto, CounterPool as _, ExecError, FetcherPool as _, ForeignKey, Pool};
+use rustango::sql::{
+    Auto, CounterPool as _, DialectKind, ExecError, FetcherPool as _, ForeignKey, Pool,
+};
 use rustango::testkit::db::{truncate_tables, with_rollback, with_truncate_after};
-use rustango::{tri_dialect_test, Model};
+use rustango::testkit::matrix;
+use rustango::{sql, testkit, tri_dialect_test, Model};
+use serde_json::{json, Value};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "tdb1959_parent", app = "tdb1959")]
@@ -31,7 +36,7 @@ pub struct Child {
 pub struct Stamp {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    pub at: chrono::DateTime<chrono::Utc>,
+    pub at: chrono::DateTime<Utc>,
     pub token: uuid::Uuid,
     #[rustango(max_length = 32)]
     pub label: String,
@@ -49,10 +54,10 @@ pub struct Pair {
 const TABLES: &[&str] = &["tdb1959_parent", "tdb1959_child"];
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Child::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Parent>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Child>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Stamp>(pool).await;
+    matrix::drop_table(pool, Child::SCHEMA.table).await;
+    matrix::fresh_table::<Parent>(pool).await;
+    matrix::fresh_table::<Child>(pool).await;
+    matrix::fresh_table::<Stamp>(pool).await;
 }
 
 async fn seed_parent_and_child(pool: &Pool) {
@@ -136,15 +141,15 @@ async fn truncate_unlisted_child_follows_the_dialect(pool: &Pool) {
     seed_parent_and_child(pool).await;
     let res = truncate_tables(pool, &["tdb1959_parent"]).await;
     match pool.dialect().kind() {
-        rustango::sql::DialectKind::Postgres => {
+        DialectKind::Postgres => {
             res.expect("truncate");
             assert_eq!(counts(pool).await, (0, 0), "CASCADE clears the child");
         }
-        rustango::sql::DialectKind::Mysql => {
+        DialectKind::Mysql => {
             res.expect("truncate");
             assert_eq!(counts(pool).await, (0, 1), "the orphan child stays");
         }
-        rustango::sql::DialectKind::Sqlite => {
+        DialectKind::Sqlite => {
             assert!(res.is_err(), "the deferred FK check fails at COMMIT");
             assert_eq!(counts(pool).await, (1, 1), "rolled back");
             return;
@@ -157,7 +162,7 @@ async fn truncate_unlisted_child_follows_the_dialect(pool: &Pool) {
     };
     p.insert(pool).await.expect("parent");
     let id = p.id.get().copied().expect("pk");
-    if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() == DialectKind::Postgres {
         assert_eq!(id, 1, "RESTART IDENTITY");
     } else {
         assert!(id > 1, "MySQL ids keep counting: {id}");
@@ -176,7 +181,7 @@ async fn truncate_rolls_back_on_error(pool: &Pool) {
     assert_eq!(counts(pool).await, (1, 1), "nothing was cleared");
 }
 
-fn row(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+fn row(v: Value) -> serde_json::Map<String, Value> {
     v.as_object().expect("object").clone()
 }
 
@@ -185,7 +190,7 @@ fn row(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
 async fn fixture_loads_typed_values_and_resets_the_sequence(pool: &Pool) {
     let token = uuid::Uuid::from_u128(0x1959);
     let n = Fixture::new("stamps")
-        .with_row(row(serde_json::json!({
+        .with_row(row(json!({
             "id": 1,
             "at": "2026-01-02T03:04:05Z",
             "token": token.to_string(),
@@ -198,7 +203,7 @@ async fn fixture_loads_typed_values_and_resets_the_sequence(pool: &Pool) {
 
     let mut next = Stamp {
         id: Auto::default(),
-        at: chrono::Utc::now(),
+        at: Utc::now(),
         token: uuid::Uuid::from_u128(2),
         label: "next".into(),
     };
@@ -219,8 +224,8 @@ async fn fixture_loads_typed_values_and_resets_the_sequence(pool: &Pool) {
 /// A failing row rolls the whole load back.
 async fn fixture_load_is_all_or_nothing(pool: &Pool) {
     let res = Fixture::new("parents")
-        .with_row(row(serde_json::json!({"id": 1, "name": "a"})))
-        .with_row(row(serde_json::json!({"id": 1, "name": "duplicate"})))
+        .with_row(row(json!({"id": 1, "name": "a"})))
+        .with_row(row(json!({"id": 1, "name": "duplicate"})))
         .load_into(Parent::SCHEMA.table, pool)
         .await;
     assert!(
@@ -232,7 +237,7 @@ async fn fixture_load_is_all_or_nothing(pool: &Pool) {
 
 async fn fixture_rejects_a_key_the_model_lacks(pool: &Pool) {
     let res = Fixture::new("parents")
-        .with_row(row(serde_json::json!({"id": 1, "nmae": "typo"})))
+        .with_row(row(json!({"id": 1, "nmae": "typo"})))
         .load_into(Parent::SCHEMA.table, pool)
         .await;
     assert!(matches!(res, Err(FixtureError::Format { .. })), "{res:?}");
@@ -240,7 +245,7 @@ async fn fixture_rejects_a_key_the_model_lacks(pool: &Pool) {
 
 /// `create_tables` on tables that exist must not fail re-adding FKs.
 async fn create_tables_is_re_runnable(pool: &Pool) {
-    rustango::testkit::create_tables(pool, &[Parent::SCHEMA, Child::SCHEMA])
+    testkit::create_tables(pool, &[Parent::SCHEMA, Child::SCHEMA])
         .await
         .expect("second create_tables");
 }
@@ -248,9 +253,9 @@ async fn create_tables_is_re_runnable(pool: &Pool) {
 /// `create_tables` builds the `unique_together` index, and a re-run
 /// accepts it already there (MySQL has no `CREATE INDEX IF NOT EXISTS`).
 async fn create_tables_builds_declared_indexes(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Pair::SCHEMA.table).await;
+    matrix::drop_table(pool, Pair::SCHEMA.table).await;
     for _ in 0..2 {
-        rustango::testkit::create_tables(pool, &[Pair::SCHEMA])
+        testkit::create_tables(pool, &[Pair::SCHEMA])
             .await
             .expect("create_tables");
     }
@@ -269,7 +274,7 @@ async fn create_tables_builds_declared_indexes(pool: &Pool) {
 /// The SQLite arm holds the suite lock too: it shares process-global
 /// signals and caches with the live arms under `cargo test`.
 async fn every_arm_holds_the_suite_lock(_pool: &Pool) {
-    assert!(rustango::testkit::matrix::live_lock().try_lock().is_err());
+    assert!(matrix::live_lock().try_lock().is_err());
 }
 
 /// An `atomic()` inside `with_rollback` is a savepoint of it, so its
@@ -280,10 +285,8 @@ async fn with_rollback_undoes_a_nested_atomic(pool: &Pool) {
     let inner = pool.clone();
     let seen = with_rollback(pool, move |_tx| {
         Box::pin(async move {
-            rustango::sql::atomic(&inner, move |tx| {
-                Box::pin(
-                    async move { rustango::sql::insert_tx(&insert, &mut *tx.lock().await?).await },
-                )
+            sql::atomic(&inner, move |tx| {
+                Box::pin(async move { sql::insert_tx(&insert, &mut *tx.lock().await?).await })
             })
             .await?;
             Ok(7)
@@ -344,11 +347,9 @@ async fn user_fixture_with_an_extra_field_uses_the_custom_model() {
         .pool()
         .await
         .expect("sqlite");
-    rustango::testkit::matrix::fresh_table::<AppUser>(&pool).await;
+    matrix::fresh_table::<AppUser>(&pool).await;
     Fixture::new("users")
-        .with_row(row(
-            serde_json::json!({"username": "a", "display_name": "A"}),
-        ))
+        .with_row(row(json!({"username": "a", "display_name": "A"})))
         .load_into("rustango_users", &pool)
         .await
         .expect("load");

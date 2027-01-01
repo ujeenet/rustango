@@ -1,6 +1,7 @@
 //! What rustango tells about jobs, the cache, files, mail and the scheduler,
 //! as spans. See `rustango::observe`.
 
+use axum::Router;
 use std::sync::Arc;
 
 use opentelemetry::trace::{
@@ -63,7 +64,7 @@ impl Observer for Spans {
         Sender::current()?.to_link()
     }
 
-    fn routes(&self, router: axum::Router) -> axum::Router {
+    fn routes(&self, router: Router) -> Router {
         crate::trace(router)
     }
 

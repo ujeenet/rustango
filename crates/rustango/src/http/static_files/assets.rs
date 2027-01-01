@@ -1,8 +1,15 @@
 //! Content-hashed asset names with SRI hashes, and assets embedded in the binary.
 
+#[cfg(feature = "_tera")]
+use crate::templates::extensions;
+#[cfg(feature = "_tera")]
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::io;
 use std::path::Path;
+#[cfg(feature = "_tera")]
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -77,7 +84,7 @@ impl AssetManifest {
     ///
     /// # Errors
     /// A directory or file that cannot be read.
-    pub fn from_dir(root: impl AsRef<Path>) -> std::io::Result<Self> {
+    pub fn from_dir(root: impl AsRef<Path>) -> io::Result<Self> {
         let mut files = Vec::new();
         collect(root.as_ref(), "", &mut files)?;
         Ok(Self::from_files(
@@ -161,29 +168,25 @@ impl AssetManifest {
     /// functions. An unknown name is a render error, not a broken link.
     #[cfg(feature = "_tera")]
     pub fn register_tera(&self, tera: &mut tera::Tera) {
-        let urls = std::sync::Arc::new(self.clone());
-        let sri = std::sync::Arc::clone(&urls);
+        let urls = Arc::new(self.clone());
+        let sri = Arc::clone(&urls);
         tera.register_function(
             "asset_url",
-            crate::templates::extensions::adapt_function(
-                move |args: &HashMap<String, serde_json::Value>| {
-                    let name = asset_arg(args)?;
-                    urls.url(name)
-                        .map(serde_json::Value::String)
-                        .ok_or_else(|| unknown_asset(name))
-                },
-            ),
+            extensions::adapt_function(move |args: &HashMap<String, Value>| {
+                let name = asset_arg(args)?;
+                urls.url(name)
+                    .map(Value::String)
+                    .ok_or_else(|| unknown_asset(name))
+            }),
         );
         tera.register_function(
             "asset_integrity",
-            crate::templates::extensions::adapt_function(
-                move |args: &HashMap<String, serde_json::Value>| {
-                    let name = asset_arg(args)?;
-                    sri.integrity(name)
-                        .map(|s| serde_json::Value::String(s.to_owned()))
-                        .ok_or_else(|| unknown_asset(name))
-                },
-            ),
+            extensions::adapt_function(move |args: &HashMap<String, Value>| {
+                let name = asset_arg(args)?;
+                sri.integrity(name)
+                    .map(|s| Value::String(s.to_owned()))
+                    .ok_or_else(|| unknown_asset(name))
+            }),
         );
     }
 }
@@ -218,7 +221,7 @@ fn hashed_name(path: &str, tag: &str) -> String {
     }
 }
 
-fn collect(dir: &Path, rel: &str, out: &mut Vec<(String, Vec<u8>)>) -> std::io::Result<()> {
+fn collect(dir: &Path, rel: &str, out: &mut Vec<(String, Vec<u8>)>) -> io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -242,19 +245,13 @@ fn collect(dir: &Path, rel: &str, out: &mut Vec<(String, Vec<u8>)>) -> std::io::
 }
 
 #[cfg(feature = "_tera")]
-fn asset_arg(
-    args: &HashMap<String, serde_json::Value>,
-) -> crate::templates::extensions::Result<&str> {
+fn asset_arg(args: &HashMap<String, Value>) -> extensions::Result<&str> {
     args.get("name")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| {
-            crate::templates::extensions::Error::msg("asset_url/asset_integrity need `name=\"…\"`")
-        })
+        .and_then(Value::as_str)
+        .ok_or_else(|| extensions::Error::msg("asset_url/asset_integrity need `name=\"…\"`"))
 }
 
 #[cfg(feature = "_tera")]
-fn unknown_asset(name: &str) -> crate::templates::extensions::Error {
-    crate::templates::extensions::Error::msg(format!(
-        "no static asset named `{name}` in the manifest"
-    ))
+fn unknown_asset(name: &str) -> extensions::Error {
+    extensions::Error::msg(format!("no static asset named `{name}` in the manifest"))
 }

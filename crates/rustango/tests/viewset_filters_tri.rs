@@ -7,6 +7,8 @@
 ))]
 
 use axum::body::Body;
+use rustango::api::viewset::ViewSet;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use axum::http::{Request, StatusCode};
@@ -27,14 +29,14 @@ pub struct Item {
     pub category_id: Option<i64>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub price: i64,
-    pub meta: serde_json::Value,
+    pub meta: Value,
 }
 
 async fn seed(pool: &Pool, name: &str, category_id: Option<i64>, at: &str, price: i64) {
     let meta = match name {
-        "alpha" => serde_json::json!({"status": "open", "n": 3}),
-        "beta" => serde_json::json!({"status": "closed", "n": 10}),
-        _ => serde_json::json!({"n": "x"}),
+        "alpha" => json!({"status": "open", "n": 3}),
+        "beta" => json!({"status": "closed", "n": 10}),
+        _ => json!({"n": "x"}),
     };
     Item {
         id: Auto::default(),
@@ -67,7 +69,6 @@ fn price_min(params: &HashMap<String, String>, _: &'static ModelSchema) -> Vec<W
 }
 
 fn app(pool: &Pool) -> axum::Router {
-    use rustango::api::viewset::ViewSet;
     ViewSet::for_model(
         Item::SCHEMA,
         &["id", "name", "category_id", "created_at", "price"],
@@ -116,7 +117,7 @@ async fn get(pool: &Pool, uri: &str) -> (StatusCode, Vec<String>, String) {
         .await
         .unwrap();
     let body = String::from_utf8_lossy(&bytes).into_owned();
-    let names = serde_json::from_str::<serde_json::Value>(&body)
+    let names = serde_json::from_str::<Value>(&body)
         .ok()
         .and_then(|v| v["results"].as_array().cloned())
         .unwrap_or_default()
@@ -269,7 +270,7 @@ tri_dialect_test! {
 #[test]
 #[should_panic(expected = "is nullable")]
 fn a_nullable_cursor_column_is_refused_at_build_time() {
-    let _ = rustango::api::viewset::ViewSet::for_model(
+    let _ = ViewSet::for_model(
         Item::SCHEMA,
         &["id", "name", "category_id", "created_at", "price"],
     )
@@ -279,7 +280,6 @@ fn a_nullable_cursor_column_is_refused_at_build_time() {
 /// A JSON path must start at a JSON field and avoid lookup names.
 #[test]
 fn a_bad_json_path_is_refused_at_build_time() {
-    use rustango::api::viewset::ViewSet;
     for (path, as_, want) in [
         ("name__x", JsonAs::String, "has no JSON field"),
         ("meta__gt", JsonAs::Number, "looks like a lookup"),

@@ -2,22 +2,25 @@
 
 #![cfg(all(feature = "sqlite", feature = "manage"))]
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use tokio::sync::Mutex;
 
 use rustango::migrate::MigrateError;
 use rustango::orm::databases;
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::{sqlx, Pool, SqlitePool};
 use serde_json::{json, Value};
 
 /// The alias registry is process-global.
-fn aliases() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    M.get_or_init(|| tokio::sync::Mutex::new(()))
+fn aliases() -> &'static Mutex<()> {
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(()))
 }
 
-async fn sqlite(root: &Path, name: &str) -> rustango::sql::SqlitePool {
+async fn sqlite(root: &Path, name: &str) -> SqlitePool {
     let url = format!("sqlite:{}?mode=rwc", root.join(name).display());
-    rustango::sql::SqlitePool::connect(&url).await.unwrap()
+    SqlitePool::connect(&url).await.unwrap()
 }
 
 async fn cli(pool: &Pool, dir: &Path, args: &[&str]) -> Result<String, MigrateError> {
@@ -31,8 +34,8 @@ async fn cli(pool: &Pool, dir: &Path, args: &[&str]) -> Result<String, MigrateEr
 
 fn write_migration(dir: &Path, migration: Value) {
     let id = migration["id"].as_str().unwrap();
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join(format!("{id}.json")), migration.to_string()).unwrap();
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join(format!("{id}.json")), migration.to_string()).unwrap();
 }
 
 fn initial(app: &str, id: &str, table: &str, database: Option<&str>) -> Value {
@@ -56,28 +59,28 @@ fn initial(app: &str, id: &str, table: &str, database: Option<&str>) -> Value {
     migration
 }
 
-async fn catalog(db: &rustango::sql::SqlitePool) -> Vec<(String, String, Option<String>)> {
+async fn catalog(db: &SqlitePool) -> Vec<(String, String, Option<String>)> {
     sqlx::query_as("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name")
         .fetch_all(db)
         .await
         .unwrap()
 }
 
-async fn applied(db: &rustango::sql::SqlitePool) -> Vec<String> {
+async fn applied(db: &SqlitePool) -> Vec<String> {
     sqlx::query_scalar("SELECT app || ':' || id FROM __rustango_migrations_v2 WHERE state = 'applied' ORDER BY seq")
         .fetch_all(db)
         .await
         .unwrap()
 }
 
-async fn entries(db: &rustango::sql::SqlitePool) -> Vec<(i64, String)> {
+async fn entries(db: &SqlitePool) -> Vec<(i64, String)> {
     sqlx::query_as("SELECT id, label FROM entries ORDER BY id")
         .fetch_all(db)
         .await
         .unwrap()
 }
 
-async fn entry_columns(db: &rustango::sql::SqlitePool) -> Vec<String> {
+async fn entry_columns(db: &SqlitePool) -> Vec<String> {
     sqlx::query_scalar("SELECT name FROM pragma_table_info('entries') ORDER BY cid")
         .fetch_all(db)
         .await
@@ -464,13 +467,13 @@ async fn a_qualified_target_leaves_other_databases_pending() {
 /// `entries` file, and a default database with one.
 struct Lab {
     _tmp: tempfile::TempDir,
-    dir: std::path::PathBuf,
-    reports_dir: std::path::PathBuf,
-    archive_dir: std::path::PathBuf,
+    dir: PathBuf,
+    reports_dir: PathBuf,
+    archive_dir: PathBuf,
     pool: Pool,
-    primary: rustango::sql::SqlitePool,
-    reports: rustango::sql::SqlitePool,
-    archive: rustango::sql::SqlitePool,
+    primary: SqlitePool,
+    reports: SqlitePool,
+    archive: SqlitePool,
 }
 
 const R: &str = "dep_reports";
@@ -707,4 +710,86 @@ async fn rebase_reads_the_alias_ledger() {
     .unwrap();
     assert!(out.starts_with("Moved 0002_flagged to "), "{out}");
     assert!(!l.reports_dir.join("0002_flagged.json").exists());
+}
+
+/// `apply --database=<alias>` is `apply --database <alias>`: no other
+/// database is touched.
+#[tokio::test]
+async fn apply_with_an_equals_sign_stays_on_its_database() {
+    let _aliases = aliases().lock().await;
+    let l = lab().await;
+    let on_reports = format!("--database={R}");
+    cli(&l.pool, &l.dir, &["apply", &on_reports]).await.unwrap();
+    assert_eq!(applied(&l.reports).await, ["reports:0001_entries"]);
+    assert!(catalog(&l.primary).await.is_empty(), "the main one ran");
+    assert!(catalog(&l.archive).await.is_empty(), "the archive ran");
+}
+
+/// `down --database=<alias>` rolls back that database, never the main one.
+#[tokio::test]
+async fn down_with_an_equals_sign_stays_on_its_database() {
+    let _aliases = aliases().lock().await;
+    let l = lab().await;
+    cli(&l.pool, &l.dir, &["apply"]).await.unwrap();
+    let on_reports = format!("--database={R}");
+    cli(&l.pool, &l.dir, &["down", &on_reports]).await.unwrap();
+    assert_eq!(applied(&l.primary).await, ["project:0001_primary"]);
+    assert_eq!(applied(&l.archive).await, ["archive:0001_entries"]);
+    assert!(applied(&l.reports).await.is_empty());
+}
+
+/// Every other verb reads `--flag=value` as `--flag value` too.
+#[tokio::test]
+async fn the_other_verbs_read_an_equals_sign() {
+    let _aliases = aliases().lock().await;
+    let l = lab().await;
+    cli(&l.pool, &l.dir, &["apply", "--database", R])
+        .await
+        .unwrap();
+    for (verb, flag, value) in [
+        (&["status"][..], "--database", R),
+        (&["sql", "reports:0001_entries"], "--dialect", "mysql"),
+        (&["check", "--offline"], "--backends", "nope"),
+        (&["apply"], "--max-duration", "nope"),
+        (&["make"], "--rebase", "9999_nope"),
+        (&["squash"], "--prune", "9999_nope"),
+    ] {
+        let ran = |flags: Vec<String>| {
+            let args: Vec<String> = verb.iter().map(|v| (*v).to_owned()).chain(flags).collect();
+            let l = &l;
+            async move {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                cli(&l.pool, &l.dir, &args).await.map_err(|e| e.to_string())
+            }
+        };
+        let bare = ran(Vec::new()).await;
+        let spaced = ran(vec![flag.to_owned(), value.to_owned()]).await;
+        let joined = ran(vec![format!("{flag}={value}")]).await;
+        assert_ne!(spaced, bare, "{verb:?} {flag} does nothing here");
+        assert_eq!(joined, spaced, "{verb:?} {flag}");
+    }
+}
+
+/// Two leaves in an app of a configured database: `--rebase=<id>` moves one,
+/// `--merge` joins them.
+#[tokio::test]
+async fn two_leaves_of_an_alias_app_rebase_or_merge() {
+    let _aliases = aliases().lock().await;
+    for (args, made) in [
+        (["make", "--rebase=0002_b", "--app=reports"], "0003_b.json"),
+        (["make", "--merge", "--app=reports"], "0003_merge.json"),
+    ] {
+        let l = lab().await;
+        for (id, column) in [("0002_a", "a"), ("0002_b", "b")] {
+            write_migration(
+                &l.reports_dir,
+                add_column("reports", id, "0001_entries", column, Some(R)),
+            );
+        }
+        cli(&l.pool, &l.dir, &args)
+            .await
+            .unwrap_or_else(|e| panic!("{args:?}: {e}"));
+        assert!(l.reports_dir.join(made).is_file(), "{args:?}");
+        cli(&l.pool, &l.dir, &["apply"]).await.unwrap();
+    }
 }

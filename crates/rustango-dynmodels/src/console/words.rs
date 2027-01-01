@@ -1,6 +1,7 @@
 //! What the pages say, in plain words: kinds, defaults, rules, steps, errors.
 
 use axum::http::StatusCode;
+use rustango::sql::RetryError as _;
 
 use crate::{
     DynColumn, DynCondition, DynDefault, DynExpr, DynFunction, DynModelError, DynOnDelete, DynOp,
@@ -278,6 +279,11 @@ pub(super) fn explain(e: &DynModelError) -> (StatusCode, String) {
         E::UnknownFormat { .. } => conflict(
             "A newer version of the app made this table. This one cannot show it.".to_owned(),
         ),
+        e if e.__is_try_later() => {
+            tracing::error!(target: "rustango::dynmodels", error = %e, "table page");
+            let why = "The database is busy or away. Try again in a moment.";
+            (StatusCode::SERVICE_UNAVAILABLE, why.to_owned())
+        }
         e => {
             tracing::error!(target: "rustango::dynmodels", error = %e, "table page");
             let why = "The database did not answer as expected. The log has the reason. On a new \

@@ -12,6 +12,9 @@
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "testkit"))]
 #![allow(irrefutable_let_patterns)] // Pool is single-variant in sqlite-only builds
 
+use rustango::auth::AgentId;
+use rustango::core::tenant::TenantSlug;
+use rustango::mcp;
 use std::sync::Arc;
 
 use rustango::sql::Pool;
@@ -118,24 +121,20 @@ fn jwt() -> Arc<JwtLifecycle> {
 #[tokio::test]
 async fn token_issue_and_verify_within_tenant() {
     let jwt = jwt();
-    let token = rustango::mcp::issue_agent_token(
+    let token = mcp::issue_agent_token(
         &jwt,
-        rustango::auth::AgentId::new(42),
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+        AgentId::new(42),
+        &TenantSlug::new(1, "acme"),
         &[],
         &[],
         None,
         "abcd1234",
     )
     .expect("issue");
-    let agent = rustango::mcp::verify_agent_token(
-        &jwt,
-        &token,
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
-    )
-    .await
-    .expect("verify");
-    assert_eq!(agent.agent_id, rustango::auth::AgentId::new(42));
+    let agent = mcp::verify_agent_token(&jwt, &token, &TenantSlug::new(1, "acme"))
+        .await
+        .expect("verify");
+    assert_eq!(agent.agent_id, AgentId::new(42));
     assert_eq!(agent.tenant, "acme");
     assert!(!agent.jti.is_empty());
 }
@@ -143,10 +142,10 @@ async fn token_issue_and_verify_within_tenant() {
 #[tokio::test]
 async fn token_for_other_tenant_is_rejected() {
     let jwt = jwt();
-    let token = rustango::mcp::issue_agent_token(
+    let token = mcp::issue_agent_token(
         &jwt,
-        rustango::auth::AgentId::new(42),
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+        AgentId::new(42),
+        &TenantSlug::new(1, "acme"),
         &[],
         &[],
         None,
@@ -154,46 +153,40 @@ async fn token_for_other_tenant_is_rejected() {
     )
     .expect("issue");
     // Same valid signature, wrong tenant → refused (cross-tenant replay).
-    assert!(rustango::mcp::verify_agent_token(
-        &jwt,
-        &token,
-        &rustango::core::tenant::TenantSlug::new(3, "evilcorp")
-    )
-    .await
-    .is_none());
+    assert!(
+        mcp::verify_agent_token(&jwt, &token, &TenantSlug::new(3, "evilcorp"))
+            .await
+            .is_none()
+    );
 }
 
 #[tokio::test]
 async fn revoked_token_is_refused() {
     let jwt = jwt();
-    let token = rustango::mcp::issue_agent_token(
+    let token = mcp::issue_agent_token(
         &jwt,
-        rustango::auth::AgentId::new(7),
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+        AgentId::new(7),
+        &TenantSlug::new(1, "acme"),
         &[],
         &[],
         None,
         "abcd1234",
     )
     .expect("issue");
-    assert!(rustango::mcp::verify_agent_token(
-        &jwt,
-        &token,
-        &rustango::core::tenant::TenantSlug::new(1, "acme")
-    )
-    .await
-    .is_some());
+    assert!(
+        mcp::verify_agent_token(&jwt, &token, &TenantSlug::new(1, "acme"))
+            .await
+            .is_some()
+    );
     assert!(
         jwt.revoke(&token).await,
         "revoke decodes + blacklists the jti"
     );
-    assert!(rustango::mcp::verify_agent_token(
-        &jwt,
-        &token,
-        &rustango::core::tenant::TenantSlug::new(1, "acme")
-    )
-    .await
-    .is_none());
+    assert!(
+        mcp::verify_agent_token(&jwt, &token, &TenantSlug::new(1, "acme"))
+            .await
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -203,11 +196,9 @@ async fn non_agent_token_is_refused() {
     let plain = jwt
         .issue_access_with(rustango::auth::UserId::new(1), serde_json::Map::new())
         .expect("issue plain");
-    assert!(rustango::mcp::verify_agent_token(
-        &jwt,
-        &plain,
-        &rustango::core::tenant::TenantSlug::new(1, "acme")
-    )
-    .await
-    .is_none());
+    assert!(
+        mcp::verify_agent_token(&jwt, &plain, &TenantSlug::new(1, "acme"))
+            .await
+            .is_none()
+    );
 }

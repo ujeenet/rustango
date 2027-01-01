@@ -63,7 +63,13 @@
 //! `rustango-telemetry`. It reads the `traceparent` header itself and
 //! sends the spans to a collector.
 
+use crate::middleware::access_log;
+use crate::middleware::access_log::RedactPaths;
+use crate::middleware::after::After;
+use crate::secret_keys::SecretNames;
 use std::convert::Infallible;
+use std::fmt;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -81,10 +87,10 @@ pub struct TracingLayer {
     /// the list through `[audit] redact_query_params`. The span must
     /// use the same set: the span renders on the same line as the
     /// event, so a key hidden in one and shown in the other leaks.
-    redact_query_params: std::sync::Arc<crate::secret_keys::SecretNames>,
+    redact_query_params: Arc<SecretNames>,
     /// Path templates hidden in `url.path`, as the access log's
     /// `redact_paths`. Empty by default.
-    redact_paths: std::sync::Arc<crate::middleware::access_log::RedactPaths>,
+    redact_paths: Arc<RedactPaths>,
 }
 
 impl Default for TracingLayer {
@@ -97,10 +103,10 @@ impl TracingLayer {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            redact_query_params: std::sync::Arc::new(crate::middleware::access_log::query_names(
-                &crate::middleware::access_log::default_redact_params(),
+            redact_query_params: Arc::new(access_log::query_names(
+                &access_log::default_redact_params(),
             )),
-            redact_paths: std::sync::Arc::default(),
+            redact_paths: Arc::default(),
         }
     }
 
@@ -110,8 +116,7 @@ impl TracingLayer {
     /// agree. The framework's serving paths already do that.
     #[must_use]
     pub fn redact(mut self, params: Vec<String>) -> Self {
-        self.redact_query_params =
-            std::sync::Arc::new(crate::middleware::access_log::query_names(&params));
+        self.redact_query_params = Arc::new(access_log::query_names(&params));
         self
     }
 
@@ -119,8 +124,7 @@ impl TracingLayer {
     /// `/t/{token}`. Pass `AccessLogLayer::redact_paths` so both agree.
     #[must_use]
     pub fn redact_paths(mut self, templates: Vec<String>) -> Self {
-        self.redact_paths =
-            std::sync::Arc::new(crate::middleware::access_log::RedactPaths::new(&templates));
+        self.redact_paths = Arc::new(RedactPaths::new(&templates));
         self
     }
 }
@@ -130,8 +134,8 @@ impl<S> tower::Layer<S> for TracingLayer {
     fn layer(&self, inner: S) -> Self::Service {
         TracingService {
             inner,
-            redact_query_params: std::sync::Arc::clone(&self.redact_query_params),
-            redact_paths: std::sync::Arc::clone(&self.redact_paths),
+            redact_query_params: Arc::clone(&self.redact_query_params),
+            redact_paths: Arc::clone(&self.redact_paths),
         }
     }
 }
@@ -144,8 +148,8 @@ impl<S> tower::Layer<S> for TracingLayer {
 #[derive(Clone, Debug)]
 pub struct TracingService<S> {
     inner: S,
-    redact_query_params: std::sync::Arc<crate::secret_keys::SecretNames>,
-    redact_paths: std::sync::Arc<crate::middleware::access_log::RedactPaths>,
+    redact_query_params: Arc<SecretNames>,
+    redact_paths: Arc<RedactPaths>,
 }
 
 impl<S> Service<Request<Body>> for TracingService<S>
@@ -169,8 +173,7 @@ where
         // Call the readied service now, no clone; the span covers the call too.
         let fut = span.in_scope(|| self.inner.call(req));
         TracingFuture {
-            inner: crate::middleware::after::After::new(fut, started, record_response)
-                .instrument(span),
+            inner: After::new(fut, started, record_response).instrument(span),
         }
     }
 }
@@ -181,13 +184,13 @@ pin_project_lite::pin_project! {
     pub struct TracingFuture<F> {
         #[pin]
         inner: tracing::instrument::Instrumented<
-            crate::middleware::after::After<F, Option<Instant>, Response<Body>>,
+            After<F, Option<Instant>, Response<Body>>,
         >,
     }
 }
 
-impl<F> std::fmt::Debug for TracingFuture<F> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<F> fmt::Debug for TracingFuture<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TracingFuture").finish_non_exhaustive()
     }
 }
@@ -208,8 +211,8 @@ const MAX_USER_AGENT_LEN: usize = 512;
 
 fn build_request_span(
     req: &Request<Body>,
-    redact: &crate::secret_keys::SecretNames,
-    paths: &crate::middleware::access_log::RedactPaths,
+    redact: &SecretNames,
+    paths: &RedactPaths,
 ) -> tracing::Span {
     let method = req.method().as_str();
     let path = paths.apply(req.uri().path());
@@ -252,7 +255,7 @@ fn build_request_span(
         // same line as the access-log event, so a raw value would put
         // the cleartext credential right beside the redacted copy.
         // `redact` is the caller's configured list, not the defaults.
-        let redacted = crate::middleware::access_log::redact_query(query, redact);
+        let redacted = access_log::redact_query(query, redact);
         span.record("url.query", redacted.as_ref());
     }
     if let Some(tp) = parse_traceparent(req.headers()) {
@@ -350,6 +353,12 @@ fn is_hex(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "runtime")]
+    use crate::testkit::CaptureWriter;
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use axum::Router;
+    use tower::{Layer, ServiceExt};
 
     // -------- parse_traceparent
 
@@ -420,61 +429,113 @@ mod tests {
         assert_eq!(http_version_str(Version::HTTP_10), "HTTP/1.0");
     }
 
-    // -------- Service smoke tests. No subscriber is installed, so
-    // these only check that a request passes through the layer and
-    // the span is built without panicking.
+    /// What an INFO subscriber prints while `f` runs. Fields recorded on a
+    /// span show on the events inside it.
+    #[cfg(feature = "runtime")]
+    fn rendered(f: impl FnOnce()) -> String {
+        let buf = CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        buf.contents()
+    }
+
+    // -------- The layer and its span
 
     #[tokio::test]
     async fn layer_passes_through_request_returning_response() {
-        use axum::routing::get;
-        use axum::Router;
-        use tower::{Layer, ServiceExt};
-
-        let inner = Router::new().route("/r", get(|| async { "ok" }));
+        let inner = Router::new().route(
+            "/r",
+            get(|uri: axum::http::Uri| async move { (StatusCode::ACCEPTED, uri.to_string()) }),
+        );
         let svc = TracingLayer::new().layer(inner.into_service::<Body>());
         let resp = svc
             .oneshot(
                 Request::builder()
                     .method("GET")
                     .uri("/r?x=1")
-                    .header(
-                        "traceparent",
-                        "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
-                    )
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"/r?x=1", "the handler saw the whole request");
     }
 
-    #[tokio::test]
-    async fn layer_records_response_status_into_span() {
-        // build_request_span and record_response must not panic.
-        use axum::http::StatusCode;
-        let req = Request::builder()
-            .method("POST")
-            .uri("/foo?bar=1")
-            .header(header::USER_AGENT, "test-ua/1.0")
-            .body(Body::empty())
-            .unwrap();
-        let span = build_request_span(
-            &req,
-            &crate::middleware::access_log::query_names(
-                &crate::middleware::access_log::default_redact_params(),
-            ),
-            &Default::default(),
+    /// An event in the handler carries the request's fields.
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn the_layer_puts_the_handler_in_the_span() {
+        let inner = Router::new().route(
+            "/r",
+            get(|| async {
+                tracing::info!(target: "rustango::tracing_layer::tests", "handled");
+                "ok"
+            }),
         );
-        let _enter = span.enter();
-        let mut resp: Response<Body> = Response::builder()
-            .status(StatusCode::CREATED)
-            .header(header::CONTENT_LENGTH, "42")
+        let svc = TracingLayer::new().layer(inner.into_service::<Body>());
+        let req = Request::builder()
+            .uri("/r?x=1")
+            .header(
+                "traceparent",
+                "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+            )
             .body(Body::empty())
             .unwrap();
-        record_response(Some(Instant::now()), &mut resp);
-        // With no subscriber the span is disabled, so there is
-        // nothing to assert: reaching this line is the test.
+        let out = rendered(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let resp = rt.block_on(svc.oneshot(req)).unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        });
+        for want in [
+            "handled",
+            "GET",
+            "/r",
+            "x=1",
+            "0af7651916cd43dd8448eb211c80319c",
+            "b7ad6b7169203331",
+        ] {
+            assert!(out.contains(want), "no `{want}` in:\n{out}");
+        }
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn layer_records_response_status_into_span() {
+        let out = rendered(|| {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/foo?bar=1")
+                .header(header::USER_AGENT, "test-ua/1.0")
+                .body(Body::empty())
+                .unwrap();
+            let span = build_request_span(
+                &req,
+                &access_log::query_names(&access_log::default_redact_params()),
+                &Default::default(),
+            );
+            let _enter = span.enter();
+            let mut resp: Response<Body> = Response::builder()
+                .status(StatusCode::CREATED)
+                .header(header::CONTENT_LENGTH, "42")
+                .body(Body::empty())
+                .unwrap();
+            record_response(Some(Instant::now()), &mut resp);
+            tracing::info!(target: "rustango::tracing_layer::tests", "answered");
+        });
+        for want in [
+            "http.response.status_code=201",
+            "http.response.body.size=42",
+            "duration_ms=",
+        ] {
+            assert!(out.contains(want), "no `{want}` in:\n{out}");
+        }
     }
 
     /// A key the *project* configured must be redacted on the span
@@ -482,21 +543,26 @@ mod tests {
     #[test]
     fn a_project_configured_key_is_redacted_on_the_span() {
         let redact = vec!["client_secret".to_owned()];
-        let req = Request::builder()
-            .uri("/cb?client_secret=shhh&page=2")
-            .body(Body::empty())
-            .unwrap();
-        let span = build_request_span(
-            &req,
-            &crate::middleware::access_log::query_names(&redact),
-            &Default::default(),
-        );
-        drop(span);
-
-        let out =
-            crate::middleware::access_log::redact_query_list("client_secret=shhh&page=2", &redact);
+        let out = access_log::redact_query_list("client_secret=shhh&page=2", &redact);
         assert!(!out.contains("shhh"), "configured key not redacted: {out}");
         assert!(out.contains("page=2"), "non-credential param lost: {out}");
+
+        #[cfg(feature = "runtime")]
+        {
+            let layer = TracingLayer::new().redact(redact);
+            let req = Request::builder()
+                .uri("/cb?client_secret=shhh&page=2")
+                .body(Body::empty())
+                .unwrap();
+            let out = rendered(|| {
+                let span =
+                    build_request_span(&req, &layer.redact_query_params, &layer.redact_paths);
+                let _enter = span.enter();
+                tracing::info!(target: "rustango::tracing_layer::tests", "handled");
+            });
+            assert!(out.contains("page=2"), "no query on the span:\n{out}");
+            assert!(!out.contains("shhh"), "the span leaked the key:\n{out}");
+        }
     }
 
     /// OAuth callbacks such as `/sso/callback?code=…&state=…` carry
@@ -505,10 +571,7 @@ mod tests {
     fn the_defaults_cover_the_oauth_parameters_this_framework_emits() {
         let raw = "code=AUTHCODE&state=STATEVAL&id_token=IDTOK&code_verifier=VERIFIER\
 &client_secret=CS&page=2";
-        let out = crate::middleware::access_log::redact_query_list(
-            raw,
-            &crate::middleware::access_log::default_redact_params(),
-        );
+        let out = access_log::redact_query_list(raw, &access_log::default_redact_params());
         for leaked in ["AUTHCODE", "STATEVAL", "IDTOK", "VERIFIER", "CS"] {
             assert!(
                 !out.contains(leaked),
@@ -532,22 +595,14 @@ mod tests {
     #[cfg(feature = "runtime")]
     #[test]
     fn the_span_redacts_credentials_in_the_query_string() {
-        let buf = crate::testkit::CaptureWriter::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(buf.clone())
-            .with_ansi(false)
-            .finish();
-
-        tracing::subscriber::with_default(subscriber, || {
+        let out = rendered(|| {
             let req = Request::builder()
                 .uri("/reset?password=hunter2&token=abc123XYZ&page=2")
                 .body(Body::empty())
                 .unwrap();
             let span = build_request_span(
                 &req,
-                &crate::middleware::access_log::query_names(
-                    &crate::middleware::access_log::default_redact_params(),
-                ),
+                &access_log::query_names(&access_log::default_redact_params()),
                 &Default::default(),
             );
             let _e = span.enter();
@@ -555,8 +610,6 @@ mod tests {
             // which is where the leak showed up.
             tracing::info!(target: "rustango::tracing_layer::tests", "handled");
         });
-
-        let out = buf.contents();
         assert!(
             out.contains("url.query"),
             "the span did not render url.query at all, so this proves nothing:\n{out}"
@@ -580,27 +633,17 @@ mod tests {
     #[cfg(feature = "runtime")]
     #[test]
     fn the_span_bounds_the_user_agent() {
-        let buf = crate::testkit::CaptureWriter::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(buf.clone())
-            .with_ansi(false)
-            .finish();
         let ua = "A".repeat(8_000);
-        tracing::subscriber::with_default(subscriber, || {
+        let out = rendered(|| {
             let req = Request::builder()
                 .uri("/")
                 .header(header::USER_AGENT, ua.as_str())
                 .body(Body::empty())
                 .unwrap();
-            let span = build_request_span(
-                &req,
-                &crate::middleware::access_log::query_names(&[]),
-                &Default::default(),
-            );
+            let span = build_request_span(&req, &access_log::query_names(&[]), &Default::default());
             let _e = span.enter();
             tracing::info!(target: "rustango::tracing_layer::tests", "handled");
         });
-        let out = buf.contents();
         assert!(out.contains("user_agent.original"), "{out}");
         assert!(out.contains(&"A".repeat(100)), "{out}");
         assert!(out.len() < 2_000, "UA not bounded: {} bytes", out.len());

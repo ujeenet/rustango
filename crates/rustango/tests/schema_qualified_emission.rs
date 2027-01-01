@@ -62,6 +62,48 @@ fn join_to_a_qualified_table_qualifies_only_the_join_target() {
     assert!(!sql.contains("`config_db`.`qe_items`"), "{sql}");
 }
 
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "qe_tags")]
+pub struct Tag {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub weight: i64,
+}
+
+/// A link table of its own schema.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "qe_post_tags",
+    schema = "config_db",
+    managed = false,
+    unique_together = "post_id, tag_id"
+)]
+pub struct PostTag {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "qe_posts", on = "id", on_delete = "cascade")]
+    pub post_id: i64,
+    #[rustango(fk = "qe_tags", on = "id", on_delete = "cascade")]
+    pub tag_id: i64,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "qe_posts",
+    m2m(name = "tags", to = "qe_tags", through = PostTag, src = "post_id", dst = "tag_id")
+)]
+pub struct Post {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+}
+
+#[test]
+fn a_sum_over_links_reads_the_link_table_in_its_schema() {
+    let q = Post::objects().annotate_sum("tags", "weight").compile();
+    let sql = MySql.compile_aggregate(&q.unwrap()).unwrap().sql;
+    assert!(sql.contains("FROM `config_db`.`qe_post_tags`"), "{sql}");
+}
+
 #[test]
 fn unqualified_models_are_unchanged() {
     let q = Item::objects().compile().unwrap();

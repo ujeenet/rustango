@@ -8,6 +8,7 @@
     feature = "admin"
 ))]
 
+use serde_json::Value;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -17,7 +18,7 @@ use rustango::media::router::{media_router_with, MediaAction, MediaAuthorizer, M
 use rustango::media::{
     Media, MediaCollection, MediaError, MediaManager, MediaTag, MediaTagLink, SaveOpts,
 };
-use rustango::sql::{bulk_insert_pool, raw_execute_pool, Auto, Pool};
+use rustango::sql::{bulk_insert_pool, raw_execute_pool, Auto, DialectKind, Pool};
 use rustango::storage::{InMemoryStorage, StorageRegistry};
 use rustango::testkit::assertions::QueryCounter;
 use rustango::testkit::matrix::{drop_table, fresh_table};
@@ -49,7 +50,7 @@ impl MediaAuthorizer for AllowAll {
 }
 
 /// `GET uri` through a permissive router: rows in the JSON array, queries run.
-async fn get_rows(mgr: &MediaManager, uri: &str) -> (Vec<serde_json::Value>, usize) {
+async fn get_rows(mgr: &MediaManager, uri: &str) -> (Vec<Value>, usize) {
     let app = media_router_with(mgr.clone(), AllowAll);
     let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
     let (resp, queries) = QueryCounter::scope(async {
@@ -61,7 +62,7 @@ async fn get_rows(mgr: &MediaManager, uri: &str) -> (Vec<serde_json::Value>, usi
     let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
-    let rows: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+    let rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
     (rows, queries)
 }
 
@@ -159,13 +160,13 @@ async fn tagging_is_batched(pool: &Pool) {
     let first: Vec<String> = (0..50).map(|i| format!("s{i:02}")).collect();
     let first: Vec<&str> = first.iter().map(String::as_str).collect();
 
-    // Find, insert the missing, find again; then lock, delete + insert links.
+    // The media row; find, insert the missing, find again; then lock, delete + insert links.
     let queries = QueryCounter::scope(async {
         mgr.set_tags(media, &first).await.expect("set_tags");
         QueryCounter::current()
     })
     .await;
-    assert_eq!(queries, 6, "set_tags with 50 new slugs");
+    assert_eq!(queries, 7, "set_tags with 50 new slugs");
     assert_eq!(mgr.tags_for(media).await.unwrap().len(), 50);
 
     // 25 known + 25 new; a repeat slug is one tag.
@@ -177,16 +178,16 @@ async fn tagging_is_batched(pool: &Pool) {
         QueryCounter::current()
     })
     .await;
-    assert_eq!(queries, 4, "tag with 25 new slugs");
+    assert_eq!(queries, 5, "tag with 25 new slugs");
     assert_eq!(mgr.tags_for(media).await.unwrap().len(), 75);
 
-    // Every tag known: one find, one link insert.
+    // Every tag known: the media row, one find, one link insert.
     let queries = QueryCounter::scope(async {
         mgr.tag(media, &more).await.expect("re-tag");
         QueryCounter::current()
     })
     .await;
-    assert_eq!(queries, 2, "tag with no new slugs");
+    assert_eq!(queries, 3, "tag with no new slugs");
     assert_eq!(mgr.tags_for(media).await.unwrap().len(), 75);
 
     let too_many: Vec<String> = (0..1001).map(|i| format!("x{i}")).collect();
@@ -222,7 +223,7 @@ async fn case_variants_resolve(pool: &Pool) {
 
 /// Concurrent `set_tags` creating overlapping new tags both succeed.
 async fn parallel_set_tags_overlap(pool: &Pool) {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return; // One writer at a time.
     }
     let mgr = manager(pool);
@@ -320,7 +321,7 @@ async fn recursive_listing_spans_bind_cap(pool: &Pool) {
     };
     let n = pool.dialect().max_bind_params();
     seed_collections(pool, "w", n, Some(root)).await;
-    if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() == DialectKind::Postgres {
         // Unanalyzed, PG walks the tree with a nested loop: ~40s, not ~40ms.
         raw_execute_pool("ANALYZE rustango_media_collections", vec![], pool)
             .await
@@ -418,7 +419,7 @@ async fn recursive_listing_without_the_parent_index(pool: &Pool) {
     let d = pool.dialect();
     // MySQL names an index within its table; PG and SQLite name it alone.
     let mut drop = format!("DROP INDEX {}", d.quote_ident(index));
-    if d.kind() == rustango::sql::DialectKind::Mysql {
+    if d.kind() == DialectKind::Mysql {
         drop.push_str(&format!(
             " ON {}",
             d.quote_ident(MediaCollection::SCHEMA.table)

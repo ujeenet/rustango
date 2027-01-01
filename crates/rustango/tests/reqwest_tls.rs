@@ -3,6 +3,7 @@
 //! the outbound check.
 #![cfg(feature = "http-client")]
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use rustango::http::http_client::HttpClient;
@@ -17,7 +18,7 @@ const KEY: &[u8] = include_bytes!("fixtures/tls/leaf.key.pem");
 
 /// Answers every request with `ok` over TLS on 127.0.0.1.
 #[allow(deprecated)] // ring, as the framework uses; deprecated in rustls 0.23.48
-async fn tls_server() -> std::net::SocketAddr {
+async fn tls_server() -> SocketAddr {
     let certs = rustls_pemfile_certs(CERT);
     let key = tokio_rustls::rustls::pki_types::PrivateKeyDer::try_from(pem_body(KEY)).unwrap();
     let config = tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::new(
@@ -70,7 +71,7 @@ fn rustls_pemfile_certs(
     vec![pem_body(pem).into()]
 }
 
-async fn plain_server() -> std::net::SocketAddr {
+async fn plain_server() -> SocketAddr {
     let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

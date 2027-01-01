@@ -10,10 +10,18 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::body::Body;
+use axum::http::Request;
+use rustango::tenancy::logins::LoginDeriver;
+use rustango::testkit::sql;
+use std::any::Any;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
+use std::{env, fs, process};
+use tokio::sync::Mutex;
 
-use rustango::core::tenant::{BackendKind, Org};
+use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::core::Column as _;
 use rustango::sql::{DatabaseName, FetcherPool as _, Login, LoginPassword, Pool, UpdaterPool as _};
 use rustango::tenancy::provision::{self, ProvisionRequest};
@@ -23,7 +31,7 @@ use rustango::tenancy::{
     db_server, DbServerSpec, TenancyError, TenantDatabase, TenantPools, TlsMode,
 };
 use rustango::testkit::matrix::Needs;
-use rustango::tri_dialect_test;
+use rustango::{tenancy, testkit, tri_dialect_test};
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 #[path = "support/scratch_db.rs"]
@@ -36,9 +44,9 @@ const KEY: &str = "server-tenant-tri-key-0123456789abcdefgh";
 const T: Duration = Duration::from_secs(10);
 
 /// The scenarios set `RUSTANGO_SECRET_KEY`.
-fn env_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+fn env_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 macro_rules! typed {
@@ -65,19 +73,19 @@ macro_rules! typed {
 
 async fn setup(_: &Pool) {}
 
-/// Keys set, and pods converge fast so an adopt waits two seconds.
+/// Keys set, and pods converge fast so a login rotation waits two seconds.
 fn prepare() {
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     // 32 bytes, base64: the tenant logins' derivation secret.
-    std::env::set_var(
+    env::set_var(
         "RUSTANGO_TENANT_ROLE_SECRET",
         "c2VydmVyLXRlbmFudC10cmktbG9naW4tc2VjcmV0LTAx",
     );
-    std::env::set_var("RUSTANGO_HOST_GEN_CHECK_SECS", "1");
+    env::set_var("RUSTANGO_HOST_GEN_CHECK_SECS", "1");
 }
 
 fn slug(tag: &str) -> String {
-    format!("st{}-{tag}", std::process::id())
+    format!("st{}-{tag}", process::id())
 }
 
 fn db_name(slug: &str) -> DatabaseName {
@@ -93,25 +101,10 @@ fn password_of(url: &str) -> Option<String> {
 async fn exec_text(pool: &Pool, sql: &str) {
     match pool {
         #[cfg(feature = "postgres")]
-        Pool::Postgres(p) => drop(
-            rustango::testkit::sql::raw_sql(sql)
-                .execute(p)
-                .await
-                .expect(sql),
-        ),
+        Pool::Postgres(p) => drop(sql::raw_sql(sql).execute(p).await.expect(sql)),
         #[cfg(feature = "mysql")]
-        Pool::Mysql(p) => drop(
-            rustango::testkit::sql::raw_sql(sql)
-                .execute(p)
-                .await
-                .expect(sql),
-        ),
-        Pool::Sqlite(p) => drop(
-            rustango::testkit::sql::raw_sql(sql)
-                .execute(p)
-                .await
-                .expect(sql),
-        ),
+        Pool::Mysql(p) => drop(sql::raw_sql(sql).execute(p).await.expect(sql)),
+        Pool::Sqlite(p) => drop(sql::raw_sql(sql).execute(p).await.expect(sql)),
         _ => unreachable!("unhandled variant"),
     }
 }
@@ -121,13 +114,13 @@ struct Env {
     registry: Pool,
     tmp: tempfile::TempDir,
     #[allow(dead_code)]
-    guards: Vec<Box<dyn std::any::Any>>,
+    guards: Vec<Box<dyn Any>>,
 }
 
 impl Env {
     async fn new(backend: &Pool) -> Self {
         let env = Self::empty(backend).await;
-        rustango::testkit::migrate_framework(&env.registry)
+        testkit::migrate_framework(&env.registry)
             .await
             .expect("framework tables");
         write_migrations(&env.dir("good"));
@@ -138,7 +131,7 @@ impl Env {
     async fn empty(backend: &Pool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         #[cfg_attr(not(any(feature = "postgres", feature = "mysql")), allow(unused_mut))]
-        let mut guards: Vec<Box<dyn std::any::Any>> = Vec::new();
+        let mut guards: Vec<Box<dyn Any>> = Vec::new();
         let url = match backend {
             #[cfg(feature = "postgres")]
             Pool::Postgres(_) => scratch(&mut guards, "DATABASE_URL").await,
@@ -166,7 +159,7 @@ impl Env {
 
     fn dir(&self, name: &str) -> PathBuf {
         let dir = self.tmp.path().join(name);
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         dir
     }
 
@@ -243,7 +236,9 @@ impl Env {
 
     /// The derived login `create-tenant --server` gives `slug`; none on SQLite.
     fn derived_login(&self, slug: &str) -> Option<Login> {
-        use rustango::tenancy::logins::{LoginDeriver, LoginGeneration, LoginScope, TenantUrl};
+        use rustango::tenancy::logins::LoginGeneration;
+        use rustango::tenancy::logins::LoginScope;
+        use rustango::tenancy::logins::TenantUrl;
         if !self.server_backend() {
             return None;
         }
@@ -346,7 +341,7 @@ impl Env {
     async fn provision(&self, request: &ProvisionRequest) {
         let dir = self.dir("good");
         typed!(self.registry, p => provision::provision_tenant_recorded(
-            &p, &self.url, &dir, &rustango::testkit::routed(request.clone()), None, None, None,
+            &p, &self.url, &dir, &testkit::routed(request.clone()), None, None, None,
         )
         .await)
         .expect("provision");
@@ -360,7 +355,7 @@ impl Env {
     /// The result and the output, which a failed command also writes.
     async fn run_out(&self, args: &[&str]) -> (Result<(), TenancyError>, String) {
         let dir = self.dir("good");
-        let args = rustango::testkit::routed_args(args);
+        let args = testkit::routed_args(args);
         let mut out = Vec::new();
         let res = typed!(self.registry, p => rustango::tenancy::manage::run_with_writer(&p, &self.url, &dir, args, &mut out).await);
         (res, String::from_utf8_lossy(&out).into_owned())
@@ -425,8 +420,8 @@ impl Env {
 }
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-async fn scratch(guards: &mut Vec<Box<dyn std::any::Any>>, var: &str) -> String {
-    let db = scratch_db::ScratchDb::create(&std::env::var(var).unwrap(), "rustango_stenant").await;
+async fn scratch(guards: &mut Vec<Box<dyn Any>>, var: &str) -> String {
+    let db = scratch_db::ScratchDb::create(&env::var(var).unwrap(), "rustango_stenant").await;
     let url = db.url().to_owned();
     guards.push(Box::new(db));
     url
@@ -459,6 +454,16 @@ fn write_migrations(dir: &Path) {
 
 // ----------------------------------------------------------- scenarios
 
+async fn is_mariadb(pool: &Pool) -> bool {
+    if pool.dialect().kind() != rustango::sql::DialectKind::Mysql {
+        return false;
+    }
+    let v: Vec<(String,)> = rustango::sql::raw_query_pool("SELECT VERSION()", vec![], pool)
+        .await
+        .unwrap();
+    v[0].0.contains("MariaDB")
+}
+
 /// `dbmigrate apply` opens each tenant before it changes the registry, so
 /// it reads the login of a tenant from a record without the new column.
 async fn a_tenant_with_its_own_login_upgrades_from_before_0_99(pool: &Pool) {
@@ -466,14 +471,9 @@ async fn a_tenant_with_its_own_login_upgrades_from_before_0_99(pool: &Pool) {
     if Needs::TenantDatabases.unmet(pool, name).await {
         return;
     }
-    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
-        let v: Vec<(String,)> = rustango::sql::raw_query_pool("SELECT VERSION()", vec![], pool)
-            .await
-            .unwrap();
-        if v[0].0.contains("MariaDB") {
-            eprintln!("skipping `{name}`: engine v2 does not run on MariaDB");
-            return;
-        }
+    if is_mariadb(pool).await {
+        eprintln!("skipping `{name}`: engine v2 does not run on MariaDB");
+        return;
     }
     let _g = env_lock().lock().await;
     prepare();
@@ -536,7 +536,7 @@ async fn purge_drops_a_server_tenant_as_the_admin(pool: &Pool) {
     assert!(!env.database_exists(&a).await, "the database survived");
     if !env.server_backend() {
         // Nor any file the migrate run made beside it.
-        let left: Vec<String> = std::fs::read_dir(env.dir("tenants"))
+        let left: Vec<String> = fs::read_dir(env.dir("tenants"))
             .unwrap()
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
             .filter(|n| n.starts_with(&format!("{a}.db")))
@@ -613,24 +613,18 @@ async fn purge_reports_a_locked_database_and_runs_again(pool: &Pool) {
         #[cfg(feature = "postgres")]
         Pool::Postgres(p) => {
             let mut tx = p.begin().await.unwrap();
-            rustango::testkit::sql::query(&sql)
-                .execute(&mut *tx)
-                .await
-                .expect(&sql);
-            Box::new(tx) as Box<dyn std::any::Any>
+            sql::query(&sql).execute(&mut *tx).await.expect(&sql);
+            Box::new(tx) as Box<dyn Any>
         }
         #[cfg(feature = "mysql")]
         Pool::Mysql(p) => {
             let mut tx = p.begin().await.unwrap();
-            rustango::testkit::sql::query(&sql)
-                .execute(&mut *tx)
-                .await
-                .expect(&sql);
-            Box::new(tx) as Box<dyn std::any::Any>
+            sql::query(&sql).execute(&mut *tx).await.expect(&sql);
+            Box::new(tx) as Box<dyn Any>
         }
         _ => unreachable!("no server to run {sql} on"),
     };
-    let held: Box<dyn std::any::Any> = if env.backend() == BackendKind::Postgres {
+    let held: Box<dyn Any> = if env.backend() == BackendKind::Postgres {
         hold(format!("COMMENT ON DATABASE \"{db}\" IS 'held'")).await
     } else {
         hold(format!("SELECT * FROM `{db}`.st_notes")).await
@@ -726,7 +720,7 @@ async fn a_moved_tenant_is_refused_before_anything_changes(pool: &Pool) {
         )
         .await
         .expect("other database");
-    let moved = rustango::tenancy::seal(other.url()).expect("seal");
+    let moved = tenancy::seal(other.url()).expect("seal");
     admin.close().await;
     let org = env.org(&a).await.unwrap();
     Org::objects()
@@ -1002,7 +996,7 @@ async fn adopt_keeps_a_shared_login(pool: &Pool) {
     let a = slug("shared");
     env.clean(&[&a]).await;
     env.add_server_as("main", None).await;
-    let shared = format!("st{}sh", std::process::id());
+    let shared = format!("st{}sh", process::id());
     let admin = env.admin().await;
     let made = admin
         .create_tenant_database(
@@ -1087,6 +1081,8 @@ async fn adopt_resumes_a_stopped_hand_over(pool: &Pool) {
     exec_text(&env.registry, &unblock).await;
     let out = env.run(&adopt).await.expect("the hand-over resumes");
     assert!(out.contains("  switch_login ... skipped"), "{out}");
+    // The first run stopped at an unknown moment, so the wait is run again.
+    assert!(out.contains("  settle ... ok"), "{out}");
     assert!(out.contains("  hand_over ... ok"), "{out}");
     assert!(!env.login_exists(&old).await, "the stored login stays");
     let (run, steps) = env.last_run(&a, RunKind::AdoptLogin).await;
@@ -1164,9 +1160,9 @@ async fn adopt_refuses_a_second_tenant_on_the_database(pool: &Pool) {
     env.add_server_as("main", None).await;
     let url = env.stored_tenant(&a).await;
     let before = env.org(&a).await.unwrap().database_url;
-    let mut twin = rustango::testkit::org_with(|o| {
+    let mut twin = testkit::org_with(|o| {
         o.slug = slug("twin");
-        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.storage_mode = StorageMode::Database;
         o.backend_kind = env.backend();
         o.database_url = Some(url.clone());
     });
@@ -1204,7 +1200,7 @@ async fn a_replaced_admin_is_told_what_it_lacks(pool: &Pool) {
     env.clean(&[&a]).await;
     env.add_server_as("main", None).await;
     env.server_tenant(&a).await;
-    let second = format!("st{}second", std::process::id());
+    let second = format!("st{}second", process::id());
     exec_text(&env.registry, &format!("DROP ROLE IF EXISTS \"{second}\"")).await;
     exec_text(
         &env.registry,
@@ -1285,10 +1281,10 @@ impl Console {
 
     async fn get(&self, uri: &str) -> String {
         use tower::ServiceExt as _;
-        let req = axum::http::Request::builder()
+        let req = Request::builder()
             .uri(uri)
             .header("cookie", &self.cookie)
-            .body(axum::body::Body::empty())
+            .body(Body::empty())
             .unwrap();
         let resp = self.app.clone().oneshot(req).await.unwrap();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
@@ -1299,14 +1295,14 @@ impl Console {
 
     async fn post(&self, uri: &str, form: &str) -> axum::response::Response {
         use tower::ServiceExt as _;
-        let req = axum::http::Request::builder()
+        let req = Request::builder()
             .method("POST")
             .uri(uri)
             .header("cookie", "rustango_csrf=t")
             .header("x-csrf-token", "t")
             .header("cookie", &self.cookie)
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(axum::body::Body::from(form.to_owned()))
+            .body(Body::from(form.to_owned()))
             .unwrap();
         self.app.clone().oneshot(req).await.unwrap()
     }
@@ -1393,9 +1389,13 @@ async fn operations_wait_for_each_other_and_the_record_goes_last(pool: &Pool) {
         .await
         .expect("a setup run");
     let err = env.purge(&a).await.expect_err("a purge during a setup");
-    assert!(err.to_string().contains("a setup"), "{err}");
-    assert!(env.org(&a).await.unwrap().active);
     let id = setup.id.get().copied().unwrap();
+    assert!(
+        err.to_string()
+            .contains(&format!("setup or storage move (run {id}) is running")),
+        "{err}"
+    );
+    assert!(env.org(&a).await.unwrap().active);
     store::finish_run_text(&env.registry, id, RunState::Succeeded, None)
         .await
         .unwrap();
@@ -1405,7 +1405,8 @@ async fn operations_wait_for_each_other_and_the_record_goes_last(pool: &Pool) {
         .expect("first run");
     let err = env.purge(&a).await.expect_err("a second operation");
     assert!(
-        err.to_string().contains("another purge or password change"),
+        err.to_string()
+            .contains("another purge, password change, setup or storage move"),
         "{err}"
     );
     assert!(env.org(&a).await.unwrap().active);
@@ -1449,9 +1450,9 @@ async fn an_unreadable_tenant_url_blocks_the_drop(pool: &Pool) {
     } else {
         "mysql"
     };
-    let mut other = rustango::testkit::org_with(|o| {
+    let mut other = testkit::org_with(|o| {
         o.slug = slug("bad");
-        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.storage_mode = StorageMode::Database;
         o.backend_kind = env.backend();
         o.database_url = Some(format!("{scheme}://u:p@db.internal:notaport/x"));
     });
@@ -1474,12 +1475,12 @@ const ROTATED: [&str; 2] = [
 /// Rotate the fleet secret to `next` and run `--rotate`; the previous
 /// secret is then dropped, as an operator does once every pod moved.
 async fn rotate_secret(env: &Env, slug: &str, previous: &str, next: &str) {
-    std::env::set_var("RUSTANGO_TENANT_ROLE_SECRET", next);
-    std::env::set_var("RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS", previous);
+    env::set_var("RUSTANGO_TENANT_ROLE_SECRET", next);
+    env::set_var("RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS", previous);
     env.run(&["ensure-tenant-roles", "--rotate", "--tenant", slug])
         .await
         .expect("rotate");
-    std::env::remove_var("RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS");
+    env::remove_var("RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS");
 }
 
 /// An adopted tenant still connects after a secret rotation once the
@@ -1498,7 +1499,7 @@ async fn an_adopted_tenant_survives_a_secret_rotation(pool: &Pool) {
     env.run(&["ensure-tenant-roles", "--adopt", "--tenant", &a])
         .await
         .expect("adopt");
-    let first = std::env::var("RUSTANGO_TENANT_ROLE_SECRET").unwrap();
+    let first = env::var("RUSTANGO_TENANT_ROLE_SECRET").unwrap();
     rotate_secret(&env, &a, &first, ROTATED[0]).await;
     let org = env.org(&a).await.unwrap();
     let url = typed!(env.registry, p => p.resolved_database_url(&org).await);
@@ -1508,6 +1509,56 @@ async fn an_adopted_tenant_survives_a_secret_rotation(pool: &Pool) {
     prepare();
     env.clean(&[&a]).await;
     env.drop_login(&derived).await;
+}
+
+/// `--rotate` run again, as after a tenant that failed, keeps the pods still
+/// on the previous secret connected where the server keeps two passwords.
+async fn rotating_twice_keeps_pods_on_the_previous_secret(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    prepare();
+    let env = Env::new(pool).await;
+    if !env.server_backend() {
+        return;
+    }
+    let a = slug("twice");
+    env.clean(&[&a]).await;
+    env.add_server_as("main", None).await;
+    env.server_tenant(&a).await;
+    let old = env.resolved_url(&env.org(&a).await.unwrap()).await;
+    env::set_var(
+        "RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS",
+        env::var("RUSTANGO_TENANT_ROLE_SECRET").unwrap(),
+    );
+    env::set_var("RUSTANGO_TENANT_ROLE_SECRET", ROTATED[0]);
+    let rotate = ["ensure-tenant-roles", "--rotate", "--tenant", &a];
+    let first = env.run(&rotate).await;
+    let second = env.run(&rotate).await;
+    let on_old = usable(&old).await;
+    // It would drop the old password at once.
+    let bump = ["ensure-tenant-roles", "--rotate-generation", "--tenant", &a];
+    let bumped = env.run(&bump).await;
+    let generation = env.org(&a).await.unwrap().login_generation;
+    env::remove_var("RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS");
+    let new = env.resolved_url(&env.org(&a).await.unwrap()).await;
+    let on_new = usable(&new).await;
+    let discard = ["ensure-tenant-roles", "--discard-old", "--tenant", &a];
+    let discarded = env.run(&discard).await;
+    let (new_after, old_after) = (usable(&new).await, usable(&old).await);
+    prepare();
+    env.clean(&[&a]).await;
+    env.drop_login(&user_of(&new)).await;
+
+    first.expect("rotate");
+    second.expect("rotate again");
+    // MariaDB and PostgreSQL keep one password per login.
+    let keeps_two = env.backend() == BackendKind::MySql && !is_mariadb(pool).await;
+    assert_eq!(on_old, keeps_two, "old password");
+    assert!(on_new, "new password");
+    let e = bumped.expect_err("the previous secret is set").to_string();
+    assert!(e.contains("PREVIOUS is still set"), "{e}");
+    assert_eq!(generation, 0);
+    discarded.expect("discard");
+    assert!(new_after && !old_after, "{new_after} {old_after}");
 }
 
 /// A derived login's URL stored with its password is rewritten without it
@@ -1536,8 +1587,8 @@ async fn ensure_strips_a_stored_derived_password(pool: &Pool) {
         .execute(&env.registry)
         .await
         .unwrap();
-    rustango::tenancy::invalidate_org_cache();
-    let first = std::env::var("RUSTANGO_TENANT_ROLE_SECRET").unwrap();
+    tenancy::invalidate_org_cache();
+    let first = env::var("RUSTANGO_TENANT_ROLE_SECRET").unwrap();
     rotate_secret(&env, &a, &first, ROTATED[1]).await;
     let out = env
         .run(&["ensure-tenant-roles", "--tenant", &a])
@@ -1557,7 +1608,6 @@ async fn ensure_strips_a_stored_derived_password(pool: &Pool) {
 /// login: the create derives as every pod of those pools does.
 async fn a_create_uses_the_login_secrets_set_in_code(pool: &Pool) {
     use rustango::auth::signed_cookie::SessionSecret;
-    use rustango::tenancy::logins::LoginDeriver;
     let _g = env_lock().lock().await;
     prepare();
     let env = Env::new(pool).await;
@@ -1567,10 +1617,10 @@ async fn a_create_uses_the_login_secrets_set_in_code(pool: &Pool) {
     let a = slug("insecret");
     env.clean(&[&a]).await;
     env.add_server_as("main", None).await;
-    std::env::remove_var("RUSTANGO_TENANT_ROLE_SECRET");
+    env::remove_var("RUSTANGO_TENANT_ROLE_SECRET");
     let deriver = LoginDeriver::new(SessionSecret::from_bytes(vec![42; 32]), None);
     let dir = env.dir("good");
-    let request = rustango::testkit::routed(ProvisionRequest::on_server(&a, "main"));
+    let request = testkit::routed(ProvisionRequest::on_server(&a, "main"));
     let url = typed!(env.registry, p => {
         let p = p.login_secrets(deriver.clone());
         let made = provision::provision_tenant_recorded(
@@ -1611,6 +1661,7 @@ tri_dialect_test! {
         a_brought_database_with_a_quote_in_its_name_still_purges,
         adopt_moves_a_stored_login_to_its_own,
         an_adopted_tenant_survives_a_secret_rotation,
+        rotating_twice_keeps_pods_on_the_previous_secret,
         ensure_strips_a_stored_derived_password,
         a_create_uses_the_login_secrets_set_in_code,
         adopt_keeps_a_shared_login,

@@ -47,6 +47,7 @@
 //! `continue-on-error: true` — put every listed guard back out of reach
 //! while a check that the names are merely *listed* still passes.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Repository root, derived from this crate rather than the working
@@ -159,7 +160,7 @@ fn structural_guards(root: &Path) -> Vec<String> {
         if path.extension().and_then(|e| e.to_str()) != Some("rs") {
             continue;
         }
-        let src = std::fs::read_to_string(&path).unwrap_or_default();
+        let src = fs::read_to_string(&path).unwrap_or_default();
         if reads_the_source_tree(&src) && !has_crate_gate(&src) && !every_test_ignored(&src) {
             out.push(stem.to_owned());
         }
@@ -172,7 +173,7 @@ fn structural_guards(root: &Path) -> Vec<String> {
 fn every_structural_guard_is_named_in_the_guards_job() {
     let root = repo_root();
     let yaml =
-        std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
+        fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
     let job = guards_job(&yaml);
 
     let missing: Vec<String> = structural_guards(&root)
@@ -199,7 +200,7 @@ fn every_structural_guard_is_named_in_the_guards_job() {
 fn the_guards_job_is_actually_ungated() {
     let root = repo_root();
     let yaml =
-        std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
+        fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
     let job = guards_job(&yaml);
 
     // `continue-on-error` does not stop the job running, but it stops
@@ -241,7 +242,7 @@ fn the_guards_job_is_actually_ungated() {
 fn every_guard_named_in_the_job_still_exists() {
     let root = repo_root();
     let yaml =
-        std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
+        fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
     let job = guards_job(&yaml);
 
     let mut absent: Vec<String> = Vec::new();

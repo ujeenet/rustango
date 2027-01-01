@@ -1,6 +1,9 @@
 //! `about`, `docs` and `version`.
 
 use super::*;
+use crate::core::ModelEntry;
+use std::collections::BTreeSet;
+use std::env;
 
 // ============================================================ about / check / docs / version
 
@@ -11,11 +14,11 @@ pub(super) fn about_db_url(raw: Option<String>) -> String {
 
 /// `manage about` — env summary for support tickets / debugging.
 pub(super) async fn about_cmd<W: Write>(pool: &Pool, w: &mut W) -> Result<(), MigrateError> {
-    let registered_models = crate::core::inventory::iter::<crate::core::ModelEntry>
+    let registered_models = crate::core::inventory::iter::<ModelEntry>
         .into_iter()
         .count();
-    let mut apps: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
-    for entry in crate::core::inventory::iter::<crate::core::ModelEntry> {
+    let mut apps: BTreeSet<&'static str> = BTreeSet::new();
+    for entry in crate::core::inventory::iter::<ModelEntry> {
         if let Some(app) = entry.resolved_app_label() {
             apps.insert(app);
         }
@@ -34,7 +37,7 @@ pub(super) async fn about_cmd<W: Write>(pool: &Pool, w: &mut W) -> Result<(), Mi
             apps.iter().copied().collect::<Vec<_>>().join(", ")
         }
     )?;
-    let env_label = std::env::var("RUSTANGO_ENV").unwrap_or_else(|_| "(unset)".into());
+    let env_label = env::var("RUSTANGO_ENV").unwrap_or_else(|_| "(unset)".into());
     writeln!(w, "  RUSTANGO_ENV:   {env_label}")?;
     let db_url = about_db_url(crate::env::database_url_from_env().ok());
     writeln!(w, "  database:       {db_url}")?;
@@ -60,7 +63,7 @@ pub(super) async fn about_cmd<W: Write>(pool: &Pool, w: &mut W) -> Result<(), Mi
 pub(super) fn docs_cmd<W: Write>(w: &mut W) -> Result<(), MigrateError> {
     let url = "https://docs.rs/rustango";
     writeln!(w, "{url}")?;
-    if cfg!(test) || std::env::var_os("RUSTANGO_NO_BROWSER").is_some() {
+    if cfg!(test) || env::var_os("RUSTANGO_NO_BROWSER").is_some() {
         return Ok(());
     }
     // Best-effort — don't fail if the OS has no `open` / `xdg-open` / `start`

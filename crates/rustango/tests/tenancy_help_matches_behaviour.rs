@@ -24,6 +24,9 @@
 //! has one and not the other, and failing there would break the most
 //! common local command to report a configuration that is fine.
 
+#[cfg(all(feature = "manage", feature = "tenancy"))]
+use std::fs;
+
 #[cfg(all(feature = "tenancy", feature = "manage"))]
 use rustango::tenancy::manage::write_help;
 
@@ -66,11 +69,11 @@ fn help_in(dir: &std::path::Path) -> String {
 fn migration_help_follows_the_project_engine() {
     let project = tempfile::tempdir().expect("tempdir");
     let dir = project.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let v1 = help_in(&dir);
     assert!(v1.contains("cargo run -- migrate\n"), "{v1}");
 
-    std::fs::write(
+    fs::write(
         dir.join("0001_initial.json"),
         r#"{"app": "project", "engine": 2, "format": 1, "id": "0001_initial", "operations": []}"#,
     )

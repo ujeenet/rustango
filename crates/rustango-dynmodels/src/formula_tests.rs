@@ -1,6 +1,7 @@
 //! Formulas without a database: text, data and types.
 
 use super::*;
+use crate::formula;
 
 fn id(name: &str) -> DynIdent {
     DynIdent::new(name).unwrap()
@@ -81,6 +82,7 @@ fn a_wrong_text_says_where() {
         ("price qty", 7, "expected a sign such as `+`, found `qty`"),
         ("sum(price)", 1, "there is no function `sum`"),
         ("round(price", 12, "expected `)`, found the end"),
+        ("round(", 7, "expected a column or a value, found the end"),
         ("price; drop table x", 6, "`;` has no meaning here"),
         ("'open", 1, "the ' is not closed"),
         (
@@ -378,8 +380,8 @@ fn a_wrong_piece_has_its_place() {
     let fits = |piece: Asked<'_>| {
         let source = |join: Option<&str>, n: &str| spec.source(join, n);
         match piece {
-            Asked::Value(e) => crate::formula::lower(e, &source).map(|_| ()),
-            Asked::Test(c) => crate::formula::lower_condition(c, &source).map(|_| ()),
+            Asked::Value(e) => formula::lower(e, &source).map(|_| ()),
+            Asked::Test(c) => formula::lower_condition(c, &source).map(|_| ()),
         }
     };
     let value = |text: &str| match DynExpr::read(text, &fits) {

@@ -20,6 +20,7 @@
 //! group root never swallows leaves of a lower layer.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Root modules whose children are units of their own.
@@ -128,6 +129,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("boot_slot", L0),
     // leaf seams the ORM and auth use (path in http, layer L0)
     ("http::url_codec", L0),
+    ("http::local_path", L0),
+    ("http::qvalue", L0),
     ("core::clock", L0),
     // leaves ranked by their deps, not their group
     ("server::shutdown", L0),
@@ -139,6 +142,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("http::outbound", L0),
     ("http::reqwest", L0),
     ("http::webhook", L0),
+    ("http::content_negotiation", L0),
+    ("middleware::after", L0),
     ("auth::login_field", L0),
     ("auth::api_key_id", L0),
     // opaque error bodies; reads env vars only
@@ -218,6 +223,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("auth::hmac_auth", L3),
     ("auth::api_keys", L3),
     ("auth::bearer", L3),
+    ("auth::basic", L3),
+    ("auth::account_audit", L3),
     ("auth::decorators", L3),
     ("auth::flows", L3),
     ("auth::permissions", L3),
@@ -237,7 +244,6 @@ const LAYERS: &[(&str, Layer)] = &[
     ("http::problem_details", L3),
     ("http::error_format", L3),
     ("http::extract", L3),
-    ("http::content_negotiation", L3),
     ("http::methods", L3),
     ("http::query_string", L3),
     ("http::params", L3),
@@ -271,9 +277,9 @@ const LAYERS: &[(&str, Layer)] = &[
     ("middleware::compression", L3),
     ("middleware::etag", L3),
     ("middleware::access_log", L3),
+    ("middleware::logged_path", L3),
     ("middleware::tracing_layer", L3),
     ("middleware::server_timing", L3),
-    ("middleware::after", L3),
     ("middleware::gate", L3),
     ("cache::page", L3),
     ("metrics", L3),
@@ -473,7 +479,7 @@ fn read_ident(s: &[u8], i: usize) -> Option<&str> {
 }
 
 /// `f` is a skipped test-only file, or sits below a skipped module directory.
-fn is_skipped(skipped: &BTreeSet<PathBuf>, f: &std::path::Path) -> bool {
+fn is_skipped(skipped: &BTreeSet<PathBuf>, f: &Path) -> bool {
     skipped.iter().any(|s| f == s || f.starts_with(s))
 }
 
@@ -775,14 +781,14 @@ fn decls(text: &str) -> (BTreeSet<String>, Vec<String>) {
 /// Root modules, group children and root re-exports
 /// (`crate::Auto` is `sql`).
 fn tree(src: &Path) -> Tree {
-    let lib = std::fs::read_to_string(src.join("lib.rs")).expect("lib.rs");
+    let lib = fs::read_to_string(src.join("lib.rs")).expect("lib.rs");
     let (roots, uses) = decls(&lib);
     let mut tree = Tree {
         roots,
         ..Tree::default()
     };
     for g in GROUPS {
-        let text = std::fs::read_to_string(src.join(g).join("mod.rs"))
+        let text = fs::read_to_string(src.join(g).join("mod.rs"))
             .unwrap_or_else(|_| panic!("group {g} has no src/{g}/mod.rs"));
         for m in decls(&text).0 {
             tree.children.insert(format!("{g}::{m}"));
@@ -814,7 +820,7 @@ fn tree(src: &Path) -> Tree {
 }
 
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
     for e in rd {
@@ -860,7 +866,7 @@ fn edges(src: &Path) -> (BTreeSet<String>, BTreeMap<(String, String), Vec<String
         } else {
             parts.len()
         };
-        let text = std::fs::read_to_string(&f).expect("read source");
+        let text = fs::read_to_string(&f).expect("read source");
         let (text, test_mods) = drop_test_items(&strip(&text));
         let child_dir = if name == "mod.rs" {
             f.parent().expect("parent").to_path_buf()
@@ -940,7 +946,7 @@ fn every_module_respects_layers() {
          Entries for modules that no longer exist: {stale_layers:?}."
     );
 
-    let allowed = allowlist(&std::fs::read_to_string(dir.join(ALLOWLIST)).expect("allowlist"))
+    let allowed = allowlist(&fs::read_to_string(dir.join(ALLOWLIST)).expect("allowlist"))
         .unwrap_or_else(|e| panic!("{ALLOWLIST}: {e}"));
 
     let mut upward: BTreeMap<(Layer, Layer), usize> = BTreeMap::new();
@@ -1074,20 +1080,17 @@ mod parser_tests {
         let skipped: BTreeSet<PathBuf> = [PathBuf::from("src/templates/golden")].into();
         assert!(is_skipped(
             &skipped,
-            std::path::Path::new("src/templates/golden/mod.rs")
+            Path::new("src/templates/golden/mod.rs")
         ));
         assert!(is_skipped(
             &skipped,
-            std::path::Path::new("src/templates/golden/admin.rs")
+            Path::new("src/templates/golden/admin.rs")
         ));
         assert!(!is_skipped(
             &skipped,
-            std::path::Path::new("src/templates/goldenrod.rs")
+            Path::new("src/templates/goldenrod.rs")
         ));
-        assert!(!is_skipped(
-            &skipped,
-            std::path::Path::new("src/templates/mod.rs")
-        ));
+        assert!(!is_skipped(&skipped, Path::new("src/templates/mod.rs")));
     }
 
     #[test]

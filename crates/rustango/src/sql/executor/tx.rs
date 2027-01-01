@@ -3,8 +3,11 @@
 //! The per-backend `*_tx` operations (`insert_tx`, `update_tx`, …) and
 //! `atomic()` consume `PoolTx`.
 
-use super::{Dialect, ExecError};
-use crate::sql::{Pool, PoolId};
+use super::{atomic, Dialect, ExecError};
+use crate::sql::temp::Held;
+use crate::sql::{schema_alias, DbConn, Pool, PoolId, SchemaNames};
+#[cfg(feature = "_dynmodels")]
+use std::time::Instant;
 
 // ====================================================================
 // `transaction_pool` — user-facing bi-dialect transaction helper
@@ -29,11 +32,11 @@ pub struct PoolTx<'a> {
     pub(crate) conn: TxConn<'a>,
     pool: PoolId,
     /// The schema names its opener gave; `None` takes the pool's.
-    names: Option<crate::sql::SchemaNames>,
+    names: Option<SchemaNames>,
     /// Savepoints [`Self::next_savepoint`] has named so far.
     savepoints: usize,
     /// The temp tables of the connection it was opened on.
-    pub(crate) temps: crate::sql::temp::Held,
+    pub(crate) temps: Held,
 }
 
 /// A driver connection a [`PoolTx`] can begin on.
@@ -65,16 +68,11 @@ macro_rules! begin_tx {
         }
     };
 }
-begin_tx!(
-    "postgres",
-    crate::sql::DbConn<sqlx::Postgres>,
-    Postgres,
-    begin()
-);
-begin_tx!("mysql", crate::sql::DbConn<sqlx::MySql>, Mysql, begin());
+begin_tx!("postgres", DbConn<sqlx::Postgres>, Postgres, begin());
+begin_tx!("mysql", DbConn<sqlx::MySql>, Mysql, begin());
 begin_tx!(
     "sqlite",
-    crate::sql::DbConn<sqlx::Sqlite>,
+    DbConn<sqlx::Sqlite>,
     Sqlite,
     begin_with("BEGIN IMMEDIATE")
 );
@@ -124,7 +122,7 @@ impl<'a> PoolTx<'a> {
             pool,
             names: None,
             savepoints: 0,
-            temps: crate::sql::temp::Held::default(),
+            temps: Held::default(),
         }
     }
 
@@ -132,13 +130,13 @@ impl<'a> PoolTx<'a> {
     /// itself: the pool alone may not (a registry connection on a tenant's
     /// `search_path`).
     #[cfg(feature = "tenancy")]
-    pub(crate) fn named(mut self, names: crate::sql::SchemaNames) -> Self {
+    pub(crate) fn named(mut self, names: SchemaNames) -> Self {
         self.names = Some(names);
         self
     }
 
     /// This transaction, opened on a connection holding the temp tables `temps`.
-    pub(crate) fn holding(mut self, temps: crate::sql::temp::Held) -> Self {
+    pub(crate) fn holding(mut self, temps: Held) -> Self {
         self.temps = temps;
         self
     }
@@ -178,10 +176,10 @@ impl<'a> PoolTx<'a> {
 
     /// The physical names for `schema = "…"` on this transaction: its
     /// opener's, else its pool's.
-    pub(crate) fn schema_names(&self) -> crate::sql::SchemaNames {
+    pub(crate) fn schema_names(&self) -> SchemaNames {
         match &self.names {
             Some(n) => n.clone(),
-            None => crate::sql::schema_alias::for_pool(self.pool.pool()),
+            None => schema_alias::for_pool(self.pool.pool()),
         }
     }
 
@@ -191,16 +189,16 @@ impl<'a> PoolTx<'a> {
         self.names
             .as_ref()
             .and_then(|n| n.tenant().map(str::to_owned))
-            .or_else(|| crate::sql::schema_alias::tagged_tenant(self.pool.pool()))
+            .or_else(|| schema_alias::tagged_tenant(self.pool.pool()))
     }
 
     /// Compile with this transaction's schema names.
     pub(crate) fn render<R>(&self, f: impl FnOnce(&'static dyn Dialect) -> R) -> R {
         let d = self.dialect();
-        if !crate::sql::schema_alias::names_matter() {
+        if !schema_alias::names_matter() {
             return f(d);
         }
-        crate::sql::schema_alias::render_in(Some(self.schema_names()), || f(d))
+        schema_alias::render_in(Some(self.schema_names()), || f(d))
     }
 
     /// Commit this transaction. Consumes the wrapper.
@@ -329,15 +327,14 @@ impl<'a> PoolTx<'a> {
     #[cfg(feature = "_dynmodels")]
     pub(crate) async fn interrupt_sqlite_at(
         &mut self,
-        end: std::time::Instant,
+        end: Instant,
         over: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<(), sqlx::Error> {
         #[cfg(feature = "sqlite")]
         #[allow(irrefutable_let_patterns)]
         if let TxConn::Sqlite(tx) = &mut self.conn {
-            let go_on = move || {
-                over.load(std::sync::atomic::Ordering::SeqCst) || std::time::Instant::now() < end
-            };
+            let go_on =
+                move || over.load(std::sync::atomic::Ordering::SeqCst) || Instant::now() < end;
             // Often enough for rows with a long text.
             sqlite_hooks::on_progress(&mut (**tx).lock_handle().await?, Box::new(go_on));
         }
@@ -451,11 +448,11 @@ pub async fn own_transaction(pool: &Pool) -> Result<PoolTx<'static>, ExecError> 
 #[cfg(feature = "tenancy")]
 pub(crate) async fn own_claim_transaction(pool: &Pool) -> Result<PoolTx<'static>, ExecError> {
     refuse_second_writer(pool)?;
-    super::atomic::begin_read_committed(pool).await
+    atomic::begin_read_committed(pool).await
 }
 
 fn refuse_second_writer(pool: &Pool) -> Result<(), ExecError> {
-    if super::atomic::holds_sqlite_write_lock(pool) {
+    if atomic::holds_sqlite_write_lock(pool) {
         return Err(ExecError::InAtomic {
             op: "own_transaction",
             reason: "SQLite has one writer and this atomic block on the same database \
@@ -466,7 +463,7 @@ fn refuse_second_writer(pool: &Pool) -> Result<(), ExecError> {
 }
 
 fn refuse_second(pool: &Pool, op: &'static str) -> Result<(), ExecError> {
-    super::atomic::refuse_in_block(
+    atomic::refuse_in_block(
         pool,
         op,
         "use a nested atomic() on the same pool, or own_transaction() to commit on its own",

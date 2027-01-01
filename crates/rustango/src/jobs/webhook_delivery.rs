@@ -84,14 +84,17 @@
 //! [`WebhookSubscription::retry_backoff`]: crate::jobs::webhook_delivery::WebhookSubscription::retry_backoff
 //! [`WebhookSubscription::allow_private_targets`]: crate::jobs::webhook_delivery::WebhookSubscription::allow_private_targets
 
+use chrono::Utc;
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::http::outbound::{self, TargetError, TargetPolicy};
+use crate::http::outbound::{self, TargetPolicy};
+use crate::http::reqwest::chain_without_url;
 use crate::http::webhook::{sign as sign_body, sign_delivery, SignatureFormat};
 use crate::jobs::{exponential_backoff, Job, JobError, JobRegistry, JobSink};
 
@@ -256,8 +259,8 @@ impl TryFrom<QueuedEvent> for WebhookEvent {
 }
 
 /// Only the URL's origin and the header names: both can carry secrets.
-impl std::fmt::Debug for WebhookEvent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for WebhookEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WebhookEvent")
             .field("id", &self.id)
             .field("event", &self.event)
@@ -334,23 +337,10 @@ const RETRY_AFTER_HORIZON: Duration = Duration::from_secs(120);
 /// from `dispatched_at` (unix seconds); a past date is 0.
 fn retry_after(
     headers: &reqwest::header::HeaderMap,
-    now: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<Utc>,
     dispatched_at: Option<i64>,
 ) -> Option<Duration> {
-    let v = headers
-        .get(reqwest::header::RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim();
-    let wait = match v.parse::<u64>() {
-        Ok(secs) => Duration::from_secs(secs),
-        Err(_) => {
-            let at = chrono::DateTime::parse_from_rfc2822(v).ok()?;
-            (at.with_timezone(&chrono::Utc) - now)
-                .to_std()
-                .unwrap_or_default()
-        }
-    };
+    let wait = crate::http::reqwest::retry_after(headers, now)?;
     let age = dispatched_at
         .and_then(|at| u64::try_from(now.timestamp().saturating_sub(at)).ok())
         .map_or(Duration::ZERO, Duration::from_secs);
@@ -412,9 +402,12 @@ async fn deliver(event: &WebhookEvent) -> Result<(), JobError> {
     };
     let egress =
         outbound::shared(policy).map_err(|e| JobError::Queue(format!("build http client: {e}")))?;
-    let target = egress.check(&event.target_url).await.map_err(|e| match e {
-        TargetError::Dns(_) => JobError::Retryable(e.to_string()),
-        _ => JobError::Fatal(e.to_string()),
+    let target = egress.check(&event.target_url).await.map_err(|e| {
+        if e.is_transient() {
+            JobError::Retryable(e.to_string())
+        } else {
+            JobError::Fatal(e.to_string())
+        }
     })?;
 
     let req = target
@@ -427,14 +420,17 @@ async fn deliver(event: &WebhookEvent) -> Result<(), JobError> {
         Ok(r) => r,
         // A bad header never builds: retrying cannot fix it.
         Err(e) if e.is_builder() => {
-            return Err(JobError::Fatal(format!("request: {}", e.without_url())));
+            return Err(JobError::Fatal(format!(
+                "request: {}",
+                chain_without_url(e)
+            )));
         }
         Err(e) => {
             // Transport, DNS or TLS: worth retrying. No URL: its path
             // can be the receiver's secret.
             return Err(JobError::Retryable(format!(
                 "transport: {}",
-                e.without_url()
+                chain_without_url(e)
             )));
         }
     };
@@ -447,7 +443,7 @@ async fn deliver(event: &WebhookEvent) -> Result<(), JobError> {
             .headers
             .get(HEADER_TIMESTAMP)
             .and_then(|v| v.parse().ok());
-        if let Some(wait) = retry_after(resp.headers(), chrono::Utc::now(), at) {
+        if let Some(wait) = retry_after(resp.headers(), Utc::now(), at) {
             crate::jobs::retry_after(wait);
         }
     }
@@ -484,8 +480,8 @@ pub struct WebhookSubscription {
 }
 
 /// The secret, header values and URL path are redacted.
-impl std::fmt::Debug for WebhookSubscription {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for WebhookSubscription {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WebhookSubscription")
             .field("target_url", &url_origin(&self.target_url))
             .field("secret", &"<redacted>")
@@ -617,7 +613,7 @@ impl WebhookSubscription {
         let body = serde_json::to_string(&payload)
             .map_err(|e| JobError::Queue(format!("payload serialize: {e}")))?;
         // In `headers`, so rows already queued keep their shape.
-        let at = chrono::Utc::now().timestamp();
+        let at = Utc::now().timestamp();
         let v2 = sign_delivery(
             self.signature_format,
             self.secret.as_bytes(),
@@ -668,20 +664,26 @@ pub type SharedSubscription = Arc<WebhookSubscription>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::webhook;
     use crate::jobs::{InMemoryJobQueue, JobQueue as _};
+    use axum::extract::Request;
+    use axum::http::StatusCode;
     use axum::response::IntoResponse as _;
     use axum::routing::post;
-    use axum::Router;
+    use axum::{body, Router};
+    use serde_json::{json, Value};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
     use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
+    use tokio::time::Instant;
 
     /// Start a tiny axum server on a random port. It records each
     /// request into `received` and replies with `respond_status`.
     async fn start_server(
         respond_status: u16,
         received: Arc<Mutex<Vec<(reqwest::StatusCode, HashMap<String, String>, Vec<u8>)>>>,
-    ) -> (String, tokio::task::JoinHandle<()>) {
+    ) -> (String, JoinHandle<()>) {
         // Shared state so the handler can read the status code without
         // it changing the closure type.
         let status = Arc::new(std::sync::atomic::AtomicU16::new(respond_status));
@@ -690,14 +692,12 @@ mod tests {
 
         let app = Router::new().route(
             "/hook",
-            post(move |req: axum::extract::Request| {
+            post(move |req: Request| {
                 let received = received_clone.clone();
                 let status = status_clone.clone();
                 async move {
                     let (parts, body) = req.into_parts();
-                    let bytes = axum::body::to_bytes(body, 1 << 20)
-                        .await
-                        .unwrap_or_default();
+                    let bytes = body::to_bytes(body, 1 << 20).await.unwrap_or_default();
                     // A repeated header shows as its values joined by `\n`.
                     let mut hdrs: HashMap<String, String> = HashMap::new();
                     for (k, v) in parts.headers.iter() {
@@ -717,7 +717,7 @@ mod tests {
                         bytes.to_vec(),
                     ));
                     let s = status.load(Ordering::SeqCst);
-                    axum::http::StatusCode::from_u16(s).unwrap_or(axum::http::StatusCode::OK)
+                    StatusCode::from_u16(s).unwrap_or(StatusCode::OK)
                 }
             }),
         );
@@ -745,7 +745,7 @@ mod tests {
         let id = WebhookSubscription::new(url, "secret-bytes")
             .allow_private_targets(true)
             .header("X-Tenant", "acme")
-            .dispatch(&q, "order.created", &serde_json::json!({"order_id": 42}))
+            .dispatch(&q, "order.created", &json!({"order_id": 42}))
             .await
             .unwrap();
 
@@ -766,7 +766,7 @@ mod tests {
         );
         assert!(hdrs.get("x-webhook-signature").is_some());
         assert_eq!(hdrs.get("x-tenant").map(String::as_str), Some("acme"));
-        let parsed: serde_json::Value = serde_json::from_slice(body).unwrap();
+        let parsed: Value = serde_json::from_slice(body).unwrap();
         assert_eq!(parsed["order_id"], 42);
 
         srv.abort();
@@ -791,7 +791,7 @@ mod tests {
             .header("X-Webhook-Signature", "spoofed")
             .header("x-tenant", "a")
             .header("X-Tenant", "b")
-            .dispatch(&q, "order.created", &serde_json::json!({"a": 1}))
+            .dispatch(&q, "order.created", &json!({"a": 1}))
             .await
             .unwrap();
         for _ in 0..50 {
@@ -824,11 +824,11 @@ mod tests {
         let q = InMemoryJobQueue::with_workers(1);
         WebhookSubscription::register(&q).await;
         q.start().await;
-        let before = chrono::Utc::now().timestamp();
+        let before = Utc::now().timestamp();
         let id = WebhookSubscription::new(url, "secret-bytes")
             .allow_private_targets(true)
             .signature_format(SignatureFormat::HexSha256)
-            .dispatch(&q, "order.created", &serde_json::json!({"order_id": 7}))
+            .dispatch(&q, "order.created", &json!({"order_id": 7}))
             .await
             .unwrap();
         for _ in 0..50 {
@@ -843,10 +843,7 @@ mod tests {
             .get("x-webhook-timestamp")
             .expect("no timestamp header");
         let at: i64 = ts.parse().expect("unix seconds");
-        assert!(
-            (before..=chrono::Utc::now().timestamp()).contains(&at),
-            "{at}"
-        );
+        assert!((before..=Utc::now().timestamp()).contains(&at), "{at}");
         let v2 = hdrs.get("x-webhook-signature-v2").expect("no v2 signature");
         let signed = |id: &str, event: &str| {
             let mut msg = format!("v2\n{id}\n{event}\n{ts}\n").into_bytes();
@@ -875,7 +872,7 @@ mod tests {
         WebhookSubscription::new(url, "secret-bytes")
             .allow_private_targets(true)
             .signature_format(SignatureFormat::HexSha256WithPrefix)
-            .dispatch(&q, "ping", &serde_json::json!({"x": 1}))
+            .dispatch(&q, "ping", &json!({"x": 1}))
             .await
             .unwrap();
 
@@ -917,7 +914,7 @@ mod tests {
 
         WebhookSubscription::new(url, "secret-bytes")
             .allow_private_targets(true)
-            .dispatch(&q, "ping", &serde_json::json!({}))
+            .dispatch(&q, "ping", &json!({}))
             .await
             .unwrap();
 
@@ -945,14 +942,12 @@ mod tests {
             post({
                 let received = received.clone();
                 let status_seq = status_seq.clone();
-                move |req: axum::extract::Request| {
+                move |req: Request| {
                     let received = received.clone();
                     let status_seq = status_seq.clone();
                     async move {
                         let (parts, body) = req.into_parts();
-                        let bytes = axum::body::to_bytes(body, 1 << 20)
-                            .await
-                            .unwrap_or_default();
+                        let bytes = body::to_bytes(body, 1 << 20).await.unwrap_or_default();
                         let mut hdrs = HashMap::new();
                         for (k, v) in parts.headers.iter() {
                             if let Ok(s) = v.to_str() {
@@ -973,8 +968,7 @@ mod tests {
                             hdrs,
                             bytes.to_vec(),
                         ));
-                        axum::http::StatusCode::from_u16(next_status)
-                            .unwrap_or(axum::http::StatusCode::OK)
+                        StatusCode::from_u16(next_status).unwrap_or(StatusCode::OK)
                     }
                 }
             }),
@@ -991,7 +985,7 @@ mod tests {
 
         WebhookSubscription::new(url, "s")
             .allow_private_targets(true)
-            .dispatch(&q, "ping", &serde_json::json!({}))
+            .dispatch(&q, "ping", &json!({}))
             .await
             .unwrap();
 
@@ -1021,11 +1015,7 @@ mod tests {
                 let first = seen.len() == 1;
                 async move {
                     if first {
-                        (
-                            axum::http::StatusCode::TOO_MANY_REQUESTS,
-                            [("retry-after", "3")],
-                        )
-                            .into_response()
+                        (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "3")]).into_response()
                     } else {
                         "ok".into_response()
                     }
@@ -1038,11 +1028,11 @@ mod tests {
         q.start().await;
         WebhookSubscription::new(format!("{base}/hook"), "s")
             .allow_private_targets(true)
-            .dispatch(&q, "ping", &serde_json::json!({}))
+            .dispatch(&q, "ping", &json!({}))
             .await
             .unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
-        while seen.lock().unwrap().len() < 2 && tokio::time::Instant::now() < deadline {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while seen.lock().unwrap().len() < 2 && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let seen = seen.lock().unwrap().clone();
@@ -1064,11 +1054,7 @@ mod tests {
                 let first = s.fetch_add(1, Ordering::SeqCst) == 0;
                 async move {
                     if first {
-                        (
-                            axum::http::StatusCode::TOO_MANY_REQUESTS,
-                            [("retry-after", "600")],
-                        )
-                            .into_response()
+                        (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "600")]).into_response()
                     } else {
                         "ok".into_response()
                     }
@@ -1080,7 +1066,7 @@ mod tests {
         WebhookSubscription::register(&q).await;
         q.start().await;
         let mut ev = event(format!("{base}/hook"), true);
-        let old = chrono::Utc::now().timestamp() - 200;
+        let old = Utc::now().timestamp() - 200;
         ev.headers.insert(HEADER_TIMESTAMP.into(), old.to_string());
         q.dispatch(&Delivery {
             event: ev,
@@ -1089,8 +1075,8 @@ mod tests {
         })
         .await
         .unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while seen.load(Ordering::SeqCst) < 2 && tokio::time::Instant::now() < deadline {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while seen.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(
@@ -1120,11 +1106,11 @@ mod tests {
             .allow_private_targets(true)
             .max_attempts(3)
             .retry_backoff(Duration::from_millis(20))
-            .dispatch(&q, "ping", &serde_json::json!({}))
+            .dispatch(&q, "ping", &json!({}))
             .await
             .unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-        while dead.lock().unwrap().is_empty() && tokio::time::Instant::now() < deadline {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while dead.lock().unwrap().is_empty() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let dead = dead.lock().unwrap();
@@ -1139,7 +1125,7 @@ mod tests {
     fn retry_after_reads_seconds_and_dates_capped() {
         let now = chrono::DateTime::parse_from_rfc3339("2026-10-27T12:00:00Z")
             .unwrap()
-            .with_timezone(&chrono::Utc);
+            .with_timezone(&Utc);
         let of = |v: &str| {
             let mut h = reqwest::header::HeaderMap::new();
             h.insert(reqwest::header::RETRY_AFTER, v.parse().unwrap());
@@ -1216,11 +1202,11 @@ mod tests {
         q.start().await;
         WebhookSubscription::new(url, SECRET)
             .allow_private_targets(true)
-            .dispatch(&q, "ping", &serde_json::json!({"b": 1, "a": 2}))
+            .dispatch(&q, "ping", &json!({"b": 1, "a": 2}))
             .await
             .unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while dead.lock().unwrap().is_empty() && tokio::time::Instant::now() < deadline {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while dead.lock().unwrap().is_empty() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let stored = dead
@@ -1232,7 +1218,7 @@ mod tests {
         assert!(!stored.contains(SECRET), "{stored}");
         let recv = received.lock().unwrap();
         let (_, hdrs, body) = &recv[0];
-        assert!(crate::http::webhook::verify_signature(
+        assert!(webhook::verify_signature(
             SignatureFormat::HexSha256WithPrefix,
             SECRET.as_bytes(),
             body,
@@ -1248,7 +1234,7 @@ mod tests {
     async fn an_older_row_dead_letters_without_its_secret() {
         #[derive(Serialize, Deserialize)]
         #[serde(transparent)]
-        struct OlderRow(serde_json::Value);
+        struct OlderRow(Value);
         impl Job for OlderRow {
             const NAME: &'static str = WebhookEvent::NAME;
             async fn run(&self) -> Result<(), JobError> {
@@ -1266,15 +1252,15 @@ mod tests {
         })
         .await;
         q.start().await;
-        let old = serde_json::json!({
+        let old = json!({
             "id": "id", "event": "ping", "target_url": url,
             "signing_secret": "s3cret-older", "signature_format": "HexSha256WithPrefix",
             "payload": {"a": 1}, "headers": {}, "timeout_secs": 5,
             "retry_status_codes": [], "allow_private_targets": true,
         });
         q.dispatch(&OlderRow(old)).await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while dead.lock().unwrap().is_empty() && tokio::time::Instant::now() < deadline {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while dead.lock().unwrap().is_empty() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let payload = dead.lock().unwrap().first().expect("dead-lettered").clone();
@@ -1389,7 +1375,7 @@ mod tests {
     /// A long `Retry-After` is cut so the retry stays near the signed timestamp.
     #[test]
     fn retry_after_stops_at_the_horizon_from_dispatch() {
-        let now = chrono::Utc::now();
+        let now = Utc::now();
         let mut h = reqwest::header::HeaderMap::new();
         h.insert(reqwest::header::RETRY_AFTER, "600".parse().unwrap());
         let t = now.timestamp();
@@ -1409,7 +1395,7 @@ mod tests {
     /// A row queued by an older release, which stored the secret, still delivers.
     #[test]
     fn an_older_queued_event_still_decodes_and_signs() {
-        let old = serde_json::json!({
+        let old = json!({
             "id": "id", "event": "ping", "target_url": "https://example.com/h",
             "signing_secret": "s3cret", "signature_format": "HexSha256WithPrefix",
             "payload": {"a": 1}, "headers": {}, "timeout_secs": 5,
@@ -1417,7 +1403,7 @@ mod tests {
         });
         let ev: WebhookEvent = serde_json::from_value(old).expect("the older shape decodes");
         assert_eq!(ev.body, r#"{"a":1}"#);
-        assert!(crate::http::webhook::verify_signature(
+        assert!(webhook::verify_signature(
             SignatureFormat::HexSha256WithPrefix,
             b"s3cret",
             ev.body.as_bytes(),
@@ -1442,7 +1428,7 @@ mod tests {
         }
     }
 
-    async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+    async fn serve(app: Router) -> (String, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let h = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -1533,9 +1519,9 @@ mod tests {
             }),
         );
         let (base, srv) = serve(app).await;
-        g.set(crate::http::outbound::ALLOW_ENV, "127.0.0.0/8,localhost");
+        g.set(outbound::ALLOW_ENV, "127.0.0.0/8,localhost");
         let err = deliver(&event(format!("{base}/hook"), false)).await;
-        g.remove(crate::http::outbound::ALLOW_ENV);
+        g.remove(outbound::ALLOW_ENV);
         assert!(matches!(err, Err(JobError::Fatal(_))), "{err:?}");
         assert_eq!(hits.load(Ordering::SeqCst), 0, "request reached the server");
         srv.abort();
@@ -1566,7 +1552,7 @@ mod tests {
         .await;
         q.start().await;
         WebhookSubscription::new(format!("{base}/hook"), "s")
-            .dispatch(&q, "ping", &serde_json::json!({}))
+            .dispatch(&q, "ping", &json!({}))
             .await
             .unwrap();
         for _ in 0..50 {
@@ -1590,7 +1576,7 @@ mod tests {
                 "/hook",
                 post(|| async {
                     (
-                        axum::http::StatusCode::TEMPORARY_REDIRECT,
+                        StatusCode::TEMPORARY_REDIRECT,
                         [(axum::http::header::LOCATION, "/internal")],
                     )
                 }),
@@ -1618,7 +1604,7 @@ mod tests {
     async fn response_body_is_not_stored() {
         let app = Router::new().route(
             "/hook",
-            post(|| async { (axum::http::StatusCode::BAD_REQUEST, "INTERNAL-SECRET") }),
+            post(|| async { (StatusCode::BAD_REQUEST, "INTERNAL-SECRET") }),
         );
         let (base, srv) = serve(app).await;
         let err = deliver(&event(format!("{base}/hook"), true))
@@ -1631,5 +1617,20 @@ mod tests {
             "{err:?}"
         );
         srv.abort();
+    }
+
+    /// The error says why the connection failed, but not the URL.
+    #[tokio::test]
+    async fn a_refused_connection_is_named_without_the_url() {
+        let url = "http://127.0.0.1:1/hook/SECRETPATH";
+        let event =
+            WebhookEvent::new("id", "ping", url, "{}", "sig").with_allow_private_targets(true);
+        let Err(JobError::Retryable(msg)) = deliver(&event).await else {
+            panic!("delivered");
+        };
+        assert!(
+            msg.contains("refused") && !msg.contains("SECRETPATH"),
+            "{msg}"
+        );
     }
 }

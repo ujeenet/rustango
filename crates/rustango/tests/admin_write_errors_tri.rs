@@ -12,9 +12,14 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
+use rustango::admin::Builder;
+use rustango::orm::audit;
+use rustango::orm::audit::AuditLog;
 use rustango::prelude::*;
-use rustango::sql::{Auto, Pool};
+use rustango::sql::{Auto, DialectKind, Pool};
 use rustango::{tri_dialect_test, Model};
+use serde_json::json;
+use std::sync::OnceLock;
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -162,21 +167,19 @@ async fn setup(pool: &Pool) {
     fresh_table::<AChild>(pool).await;
     fresh_table::<Item>(pool).await;
     fresh_table::<Seat>(pool).await;
-    rustango::orm::audit::ensure_table(pool)
-        .await
-        .expect("audit table");
+    audit::ensure_table(pool).await.expect("audit table");
     for t in ["wrerr_parent", "wrerr_aparent", "wrerr_item"] {
-        rustango::orm::audit::AuditLog::delete_where("entity_table", t, pool)
+        AuditLog::delete_where("entity_table", t, pool)
             .await
             .expect("clear audit rows");
     }
 }
 
 async fn post(pool: &Pool, uri: &str, form: &str) -> (StatusCode, String) {
-    post_to(rustango::admin::Builder::new(pool.clone()), uri, form).await
+    post_to(Builder::new(pool.clone()), uri, form).await
 }
 
-async fn post_to(admin: rustango::admin::Builder, uri: &str, form: &str) -> (StatusCode, String) {
+async fn post_to(admin: Builder, uri: &str, form: &str) -> (StatusCode, String) {
     let app = admin.admin_prefix("").build();
     let req = Request::builder()
         .method("POST")
@@ -306,7 +309,7 @@ async fn fk_refusal_marks_the_key_it_names(pool: &Pool) {
     let (status, body) = post(pool, "/wrerr_pair", &form).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_no_driver_text(&body);
-    let named = pool.dialect().kind() != rustango::sql::DialectKind::Sqlite;
+    let named = pool.dialect().kind() != DialectKind::Sqlite;
     assert_eq!(body.contains(r#"id="second_id-error""#), named, "{body}");
     assert!(!body.contains(r#"id="first_id-error""#), "{body}");
 }
@@ -339,7 +342,7 @@ async fn deleting_a_referenced_row_is_a_409(pool: &Pool) {
         let (status, body) = post(pool, &uri, &form).await;
         assert_eq!(status, StatusCode::CONFLICT, "{uri}: {body}");
         // Only PG's error names the table; elsewhere the 409 hedges.
-        let by = if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+        let by = if pool.dialect().kind() == DialectKind::Postgres {
             "by rows in wrerr_child"
         } else {
             "by other rows, possibly in wrerr_child"
@@ -348,7 +351,7 @@ async fn deleting_a_referenced_row_is_a_409(pool: &Pool) {
         assert_eq!(parent_count(pool).await, 1, "{uri}");
     }
     // A table the user cannot open in the admin is not named.
-    let hidden = rustango::admin::Builder::new(pool.clone()).show_only(["wrerr_parent"]);
+    let hidden = Builder::new(pool.clone()).show_only(["wrerr_parent"]);
     let (status, body) = post_to(hidden, &format!("/wrerr_parent/{p}/delete"), "").await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(!body.contains("wrerr_child"), "{body}");
@@ -430,7 +433,7 @@ async fn parent_names(pool: &Pool) -> Vec<String> {
 
 /// Signal receivers are process-global; the SQLite arm takes no live lock.
 fn signal_lock() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    static M: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     M.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
@@ -501,7 +504,7 @@ async fn refused_inline_write_rolls_back(pool: &Pool) {
 }
 
 async fn audit_rows(pool: &Pool, table: &str) -> i64 {
-    rustango::orm::audit::AuditLog::objects()
+    AuditLog::objects()
         .filter("entity_table", table)
         .count(pool)
         .await
@@ -560,12 +563,12 @@ async fn a_create_audit_records_an_unticked_box(pool: &Pool) {
         .unwrap()
         .remove(0);
     let pk = row.id.get().unwrap().to_string();
-    let entries = rustango::orm::audit::fetch_for_entity(pool, "wrerr_item", &pk)
+    let entries = audit::fetch_for_entity(pool, "wrerr_item", &pk)
         .await
         .unwrap();
     let changes = &entries[0].changes;
-    assert_eq!(changes["active"], serde_json::json!(false), "{changes}");
-    assert_eq!(changes["stock"], serde_json::json!(5), "{changes}");
+    assert_eq!(changes["active"], json!(false), "{changes}");
+    assert_eq!(changes["stock"], json!(5), "{changes}");
 }
 
 /// Behind the error-pages layer a browser still gets the admin's form.
@@ -573,7 +576,7 @@ async fn the_error_pages_layer_keeps_the_admin_form(pool: &Pool) {
     #[cfg(feature = "template_views")]
     {
         use rustango::http::error_pages::{ErrorPagesLayer, ErrorPagesRouterExt as _};
-        let app = rustango::admin::Builder::new(pool.clone())
+        let app = Builder::new(pool.clone())
             .admin_prefix("")
             .build()
             .error_pages(ErrorPagesLayer::new());

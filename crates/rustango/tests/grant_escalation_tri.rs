@@ -3,17 +3,24 @@
 
 #![cfg(feature = "tenancy")]
 
+use axum::body::Body;
+use axum::http::Request;
+use rustango::admin::Builder;
+use rustango::auth::permissions;
 use rustango::auth::permissions::{
     assign_role, clear_user_perm, create_role, get_or_create_role, grant_role_perm, has_perm,
-    remove_role, revoke_role_perm, set_user_perm, GrantRefusal, Grantor, RoleId, UserId,
+    remove_role, revoke_role_perm, set_user_perm, GrantRefusal, Grantor, Role, RoleId,
+    RolePermission, UserId, UserPermission, UserRole,
 };
-use rustango::sql::Pool;
+use rustango::orm::audit;
+use rustango::sql::{Auto, Pool};
 use rustango::tenancy::TenancyError;
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
+use serde_json::json;
 
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
 }
@@ -27,7 +34,7 @@ fn unique(prefix: &str) -> String {
 }
 
 async fn user(pool: &Pool, superuser: bool) -> UserId {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = unique("ge");
     u.is_superuser = superuser;
     u.insert(pool).await.expect("user");
@@ -147,11 +154,54 @@ async fn own_roles_and_grants_are_off_limits(pool: &Pool) {
         .expect("superuser");
 }
 
+/// A denial that waits for an open grant of the same codename changes the row
+/// that grant leaves; it is never dropped with an `Ok`.
+async fn a_denial_that_waits_for_a_grant_still_lands(pool: &Pool) {
+    use rustango::sql::atomic;
+    use rustango::sql::ExecError;
+    let root = Grantor::User(user(pool, true).await);
+    let other = user(pool, false).await;
+    let (inserted, wait) = tokio::sync::oneshot::channel();
+    let grant = atomic(pool, |_tx| {
+        let pool = pool.clone();
+        Box::pin(async move {
+            let mut row = UserPermission {
+                id: Auto::default(),
+                user_id: other.get(),
+                codename: "ge_post.delete".into(),
+                granted: true,
+                data: json!({}),
+            };
+            row.insert(&pool).await?;
+            inserted.send(()).unwrap();
+            // Long enough for the denial to reach its insert and wait there.
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            Ok::<_, ExecError>(())
+        })
+    });
+    let deny = async {
+        wait.await.unwrap();
+        set_user_perm(root, other, "ge_post.delete", false, pool).await
+    };
+    let (granted, denied) = tokio::join!(grant, deny);
+    granted.expect("grant");
+    denied.expect("deny");
+    assert!(!has_perm(other, "ge_post.delete", pool).await.unwrap());
+    let rows = rustango::sql::FetcherPool::fetch(
+        UserPermission::objects().filter("user_id", other.get()),
+        pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].granted, "the denial is stored");
+}
+
 async fn audit_rows(pool: &Pool, table: &str, source: &str) -> Vec<String> {
     let filter = rustango::orm::audit::AuditFilter::default()
         .with_entity_table(Some(table.to_owned()))
         .with_source(Some(source.to_owned()));
-    rustango::orm::audit::list(pool, &filter, 1000, 0)
+    audit::list(pool, &filter, 1000, 0)
         .await
         .expect("audit")
         .into_iter()
@@ -209,7 +259,7 @@ async fn each_grant_change_is_audited(pool: &Pool) {
 
 /// The `create` audit rows of one row.
 async fn creates(pool: &Pool, table: &str, pk: i64) -> usize {
-    rustango::orm::audit::fetch_for_entity(pool, table, &pk.to_string())
+    audit::fetch_for_entity(pool, table, &pk.to_string())
         .await
         .expect("audit")
         .iter()
@@ -220,7 +270,6 @@ async fn creates(pool: &Pool, table: &str, pk: i64) -> usize {
 /// Two calls racing to make the same grant row leave one `create` row:
 /// only the call whose insert went in audits it.
 async fn racing_writes_audit_one_create(pool: &Pool) {
-    use rustango::auth::permissions::{RolePermission, UserPermission, UserRole};
     use rustango::sql::FetcherPool as _;
     // Two racers: three ON DUPLICATE KEY writers of one key can deadlock on MySQL.
     const ROUNDS: usize = 8;
@@ -248,7 +297,7 @@ async fn racing_writes_audit_one_create(pool: &Pool) {
         let (a, b) = (a.await.unwrap(), b.await.unwrap());
         assert_eq!(a, b);
         assert_eq!(creates(pool, "rustango_roles", a.get()).await, 1, "role");
-        let id = |r: &rustango::sql::Auto<i64>| *r.get().unwrap();
+        let id = |r: &Auto<i64>| *r.get().unwrap();
         let perm = RolePermission::objects()
             .filter("role_id", role.get())
             .fetch(pool);
@@ -281,11 +330,11 @@ async fn racing_writes_audit_one_create(pool: &Pool) {
 
 /// An unmanaged role, as a user would make it in the admin.
 async fn unmanaged_role(pool: &Pool, name: &str) -> i64 {
-    let mut r = rustango::auth::permissions::Role {
-        id: rustango::sql::Auto::default(),
+    let mut r = Role {
+        id: Auto::default(),
         name: name.to_owned(),
         description: String::new(),
-        data: serde_json::json!({}),
+        data: json!({}),
         managed: false,
     };
     r.insert(pool).await.expect("unmanaged role");
@@ -307,30 +356,26 @@ async fn seeds_find_only_managed_roles(pool: &Pool) {
         }
         other => panic!("expected an unmanaged refusal, got {other:?}"),
     }
-    let adopted = rustango::auth::permissions::adopt_role(&squat, pool)
-        .await
-        .unwrap();
+    let adopted = permissions::adopt_role(&squat, pool).await.unwrap();
     assert_eq!(adopted.get(), id);
     assert_eq!(
         get_or_create_role(&squat, "", pool).await.unwrap().get(),
         id
     );
-    let ops: Vec<String> =
-        rustango::orm::audit::fetch_for_entity(pool, "rustango_roles", &id.to_string())
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|e| e.operation)
-            .collect();
+    let ops: Vec<String> = audit::fetch_for_entity(pool, "rustango_roles", &id.to_string())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.operation)
+        .collect();
     assert!(ops.contains(&"update".to_owned()), "{ops:?}");
 }
 
 /// A name over its column is refused before any write, on every backend:
 /// never a driver error mid-sync, never cut into a different name.
 async fn over_long_names_are_refused_before_any_write(pool: &Pool) {
-    use rustango::auth::permissions::{
-        max_codename_len, max_role_name_len, Role, RolePermission, UserPermission,
-    };
+    use rustango::auth::permissions::max_codename_len;
+    use rustango::auth::permissions::max_role_name_len;
     use rustango::core::Model as _;
     use rustango::sql::FetcherPool as _;
     let over = |max: u32| "x".repeat(max as usize + 1);
@@ -357,9 +402,7 @@ async fn over_long_names_are_refused_before_any_write(pool: &Pool) {
             .await
             .map(|_| ()),
     );
-    too_long(
-        rustango::auth::permissions::seed_reserved_codename(pool, "auth", &codename, "").await,
-    );
+    too_long(permissions::seed_reserved_codename(pool, "auth", &codename, "").await);
     // Nothing went in, not even a cut copy.
     let role_rows = RolePermission::objects()
         .filter("role_id", role.get())
@@ -415,11 +458,11 @@ async fn a_reseeded_codename_keeps_its_row(pool: &Pool) {
 }
 
 /// The codenames a grant form of the admin suggests, and the form.
-async fn suggested(admin: rustango::admin::Builder, uri: &str) -> (Vec<String>, String) {
+async fn suggested(admin: Builder, uri: &str) -> (Vec<String>, String) {
     use http_body_util::BodyExt as _;
     use tower::ServiceExt as _;
-    let req = axum::http::Request::builder().uri(uri);
-    let req = req.body(axum::body::Body::empty()).unwrap();
+    let req = Request::builder().uri(uri);
+    let req = req.body(Body::empty()).unwrap();
     let res = admin.admin_prefix("").build().oneshot(req).await.unwrap();
     assert_eq!(res.status(), 200, "{uri}");
     let body = res.into_body().collect().await.unwrap().to_bytes();
@@ -437,7 +480,7 @@ async fn suggested(admin: rustango::admin::Builder, uri: &str) -> (Vec<String>, 
 /// The grant forms suggest the codenames of the served tables and stay a
 /// text box; a user is shown only what they hold on tables they see.
 async fn the_grant_forms_suggest_codenames(pool: &Pool) {
-    let admin = || rustango::admin::Builder::new(pool.clone());
+    let admin = || Builder::new(pool.clone());
     let has = |names: &[String], c: &str| names.iter().any(|n| n == c);
     for t in ["rustango_role_permissions", "rustango_user_permissions"] {
         let uri = format!("/{t}/new");
@@ -473,7 +516,6 @@ async fn the_grant_forms_suggest_codenames(pool: &Pool) {
 
 /// A codename of the app's own, on no list, is saved and shown again.
 async fn an_own_codename_is_saved_from_the_form(pool: &Pool) {
-    use rustango::auth::permissions::RolePermission;
     use rustango::sql::FetcherPool as _;
     use tower::ServiceExt as _;
     let role = role_with(pool, &["ge_app.publish"]).await;
@@ -484,15 +526,15 @@ async fn an_own_codename_is_saved_from_the_form(pool: &Pool) {
         .unwrap()
         .remove(0);
     let edit = format!("/rustango_role_permissions/{}", row.id.get().unwrap());
-    let admin = || rustango::admin::Builder::new(pool.clone()).admin_prefix("");
+    let admin = || Builder::new(pool.clone()).admin_prefix("");
     let (names, body) = suggested(admin(), &format!("{edit}/edit")).await;
     assert!(!names.contains(&"ge_app.publish".to_owned()), "{names:?}");
     assert!(body.contains(r#"value="ge_app.publish""#), "{body}");
-    let req = axum::http::Request::builder()
+    let req = Request::builder()
         .method("POST")
         .uri(&edit)
         .header("content-type", "application/x-www-form-urlencoded")
-        .body(axum::body::Body::from(format!(
+        .body(Body::from(format!(
             "role_id={role}&codename=ge_app.unpublish"
         )))
         .unwrap();
@@ -517,6 +559,7 @@ tri_dialect_test!(
         own_roles_and_grants_are_off_limits,
         each_grant_change_is_audited,
         racing_writes_audit_one_create,
+        a_denial_that_waits_for_a_grant_still_lands,
         seeds_find_only_managed_roles,
         over_long_names_are_refused_before_any_write,
         a_reseeded_codename_keeps_its_row,
@@ -527,7 +570,6 @@ tri_dialect_test!(
 #[cfg(feature = "admin")]
 #[test]
 fn no_viewset_serves_a_grant_table() {
-    use rustango::auth::permissions::{Role, RolePermission, UserPermission, UserRole};
     use rustango::core::Model as _;
     for schema in [
         Role::SCHEMA,

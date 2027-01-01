@@ -20,12 +20,15 @@ mod field_text;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::response::Response;
+use rustango::tenancy;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use tokio::sync::Mutex;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use rustango::core::tenant::Org;
+use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::sql::sqlx;
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::Provisioner;
@@ -46,9 +49,9 @@ fn unique(prefix: &str) -> String {
 /// The resolver's host cache is process-global, so tests that mutate
 /// hosts cannot interleave — see `org_hosts_sqlite_live`, which learned
 /// this the hard way.
-fn cache_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+fn cache_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 struct Booted {
@@ -93,8 +96,8 @@ async fn boot() -> Booted {
     // as undeletable.
     let slug = unique("acme");
     let mut org = Org::new(slug.clone());
-    org.storage_mode = rustango::core::tenant::StorageMode::Schema;
-    org.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+    org.storage_mode = StorageMode::Schema;
+    org.backend_kind = BackendKind::Sqlite;
     org.schema_name = Some(slug.clone());
     org.host_pattern = Some(format!("{slug}.example.com"));
     org.insert(&registry).await.expect("seed org");
@@ -141,13 +144,13 @@ async fn boot() -> Booted {
     }
 }
 
-async fn body_of(resp: axum::response::Response) -> String {
+async fn body_of(resp: Response) -> String {
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
 impl Booted {
-    async fn get(&self, uri: &str) -> axum::response::Response {
+    async fn get(&self, uri: &str) -> Response {
         self.app
             .clone()
             .oneshot(
@@ -161,7 +164,7 @@ impl Booted {
             .unwrap()
     }
 
-    async fn post(&self, uri: &str, body: &str) -> axum::response::Response {
+    async fn post(&self, uri: &str, body: &str) -> Response {
         self.app
             .clone()
             .oneshot(
@@ -180,7 +183,7 @@ impl Booted {
     }
 
     /// Where a write redirected to, which is where the outcome lives.
-    fn location(resp: &axum::response::Response) -> String {
+    fn location(resp: &Response) -> String {
         resp.headers()
             .get("location")
             .expect("a write should redirect")
@@ -246,9 +249,7 @@ async fn a_host_added_through_the_form_is_listed_and_bound() {
         "an extra host should offer a remove form: {html}"
     );
 
-    let bound = rustango::tenancy::list_for_org(&b.registry, &b.slug)
-        .await
-        .unwrap();
+    let bound = tenancy::list_for_org(&b.registry, &b.slug).await.unwrap();
     assert!(
         bound.iter().any(|h| h.hostname == host && !h.is_base),
         "the row should exist in the registry: {bound:?}"
@@ -275,9 +276,7 @@ async fn an_uppercase_hostname_is_lowercased_rather_than_refused() {
         Booted::location(&resp)
     );
 
-    let bound = rustango::tenancy::list_for_org(&b.registry, &b.slug)
-        .await
-        .unwrap();
+    let bound = tenancy::list_for_org(&b.registry, &b.slug).await.unwrap();
     assert!(
         bound
             .iter()
@@ -304,9 +303,7 @@ async fn a_host_can_be_parked_and_served_again_without_unbinding_it() {
         &format!("hostname={host}"),
     )
     .await;
-    let parked = rustango::tenancy::list_for_org(&b.registry, &b.slug)
-        .await
-        .unwrap();
+    let parked = tenancy::list_for_org(&b.registry, &b.slug).await.unwrap();
     assert!(
         parked.iter().any(|h| h.hostname == host && !h.enabled),
         "should be parked but still bound: {parked:?}"
@@ -318,9 +315,7 @@ async fn a_host_can_be_parked_and_served_again_without_unbinding_it() {
         &format!("hostname={host}&enabled=on"),
     )
     .await;
-    let serving = rustango::tenancy::list_for_org(&b.registry, &b.slug)
-        .await
-        .unwrap();
+    let serving = tenancy::list_for_org(&b.registry, &b.slug).await.unwrap();
     assert!(
         serving.iter().any(|h| h.hostname == host && h.enabled),
         "should be serving again: {serving:?}"
@@ -344,9 +339,7 @@ async fn a_host_removed_through_the_form_is_unbound() {
     )
     .await;
 
-    let bound = rustango::tenancy::list_for_org(&b.registry, &b.slug)
-        .await
-        .unwrap();
+    let bound = tenancy::list_for_org(&b.registry, &b.slug).await.unwrap();
     assert!(
         !bound.iter().any(|h| h.hostname == host),
         "should be gone: {bound:?}"
@@ -376,9 +369,7 @@ async fn the_base_host_survives_a_hand_posted_remove_and_toggle() {
         );
     }
 
-    let hosts = rustango::tenancy::list_for_org(&b.registry, &b.slug)
-        .await
-        .unwrap();
+    let hosts = tenancy::list_for_org(&b.registry, &b.slug).await.unwrap();
     assert!(
         hosts.iter().any(|h| h.hostname == base && h.is_base),
         "the base host must still be there: {hosts:?}"
@@ -444,13 +435,13 @@ async fn a_host_belonging_to_another_tenant_cannot_be_touched() {
 
     let other = unique("other");
     let mut org = Org::new(other.clone());
-    org.storage_mode = rustango::core::tenant::StorageMode::Schema;
-    org.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+    org.storage_mode = StorageMode::Schema;
+    org.backend_kind = BackendKind::Sqlite;
     org.schema_name = Some(other.clone());
     org.host_pattern = Some(format!("{other}.example.com"));
     org.insert(&b.registry).await.expect("seed other org");
     let victim = format!("owned.{other}.example.com");
-    rustango::tenancy::add_host(&b.registry, &other, &victim, "apex.invalid")
+    tenancy::add_host(&b.registry, &other, &victim, "apex.invalid")
         .await
         .expect("bind to the other tenant");
 
@@ -467,9 +458,7 @@ async fn a_host_belonging_to_another_tenant_cannot_be_touched() {
         );
     }
 
-    let still = rustango::tenancy::list_for_org(&b.registry, &other)
-        .await
-        .unwrap();
+    let still = tenancy::list_for_org(&b.registry, &other).await.unwrap();
     assert!(
         still.iter().any(|h| h.hostname == victim && h.enabled),
         "the other tenant's host must be untouched: {still:?}"
@@ -518,9 +507,7 @@ async fn the_routes_require_a_session() {
         );
     }
 
-    let hosts = rustango::tenancy::list_for_org(&b.registry, &b.slug)
-        .await
-        .unwrap();
+    let hosts = tenancy::list_for_org(&b.registry, &b.slug).await.unwrap();
     assert!(
         !hosts.iter().any(|h| h.hostname == "evil.example.com"),
         "an unauthenticated post must not bind a host: {hosts:?}"

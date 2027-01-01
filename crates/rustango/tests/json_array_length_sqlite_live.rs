@@ -5,11 +5,12 @@
 //! when invoked through a `where_raw(ExprCompare)` filter against
 //! SQLite's `json_array_length`.
 
-use rustango::core::funcs::json_array_length;
+use rustango::core::funcs::{json_array_length, json_path};
 use rustango::core::{Expr, JsonAs, Op, SqlValue, WhereExpr, F};
 use rustango::query::QuerySet;
 use rustango::sql::{sqlx, Auto, FetcherPool, Pool};
 use rustango::Model;
+use serde_json::json;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "jal_doc")]
@@ -38,10 +39,10 @@ async fn make_pool() -> Pool {
 
 async fn seed(pool: &Pool) {
     for payload in [
-        serde_json::json!({ "tags": [] }),              // 0 tags
-        serde_json::json!({ "tags": ["a"] }),           // 1 tag
-        serde_json::json!({ "tags": ["a", "b"] }),      // 2 tags
-        serde_json::json!({ "tags": ["a", "b", "c"] }), // 3 tags
+        json!({ "tags": [] }),              // 0 tags
+        json!({ "tags": ["a"] }),           // 1 tag
+        json!({ "tags": ["a", "b"] }),      // 2 tags
+        json!({ "tags": ["a", "b", "c"] }), // 3 tags
     ] {
         let mut d = Doc {
             id: Auto::default(),
@@ -60,7 +61,6 @@ async fn where_json_length_gt_filters_correctly() {
     // — but JsonArrayLength on the bare column counts the top-level
     // object's keys differently per dialect. We need the path
     // extraction first. Use the JsonPath helper.
-    use rustango::core::funcs::json_path;
 
     // `data` is the whole JSON object; `tags` is the array we care
     // about. `json_path(data, &["tags"], JsonAs::Json)` emits the path
@@ -84,8 +84,6 @@ async fn where_json_length_gt_filters_correctly() {
 async fn where_json_length_eq_zero_finds_empty_arrays() {
     let pool = make_pool().await;
     seed(&pool).await;
-
-    use rustango::core::funcs::json_path;
 
     let q = QuerySet::<Doc>::default().where_raw(WhereExpr::ExprCompare {
         lhs: json_array_length(json_path(F("data"), &["tags"], JsonAs::Json)),

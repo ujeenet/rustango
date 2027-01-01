@@ -24,6 +24,9 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use chrono::{NaiveDate, NaiveTime};
+use rustango::testkit::matrix;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use rustango::core::joins::aliased;
@@ -46,7 +49,7 @@ pub struct Post {
     /// building the table from `SCHEMA` rather than by hand.
     pub published: bool,
     pub score: Option<i64>,
-    pub meta: Option<serde_json::Value>,
+    pub meta: Option<Value>,
 }
 
 /// Joined to `Post` by id, so a join reads another model's columns.
@@ -65,7 +68,7 @@ pub struct Author {
 /// Row order is load-bearing: the flat-column assertions below compare
 /// whole vectors, so the seed order *is* the expectation.
 async fn seeded(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Post>(pool).await;
+    matrix::fresh_table::<Post>(pool).await;
 
     for (title, view_count, published, score) in [
         ("Intro to Rust", 100_i64, true, Some(7_i64)),
@@ -79,11 +82,11 @@ async fn seeded(pool: &Pool) {
             view_count,
             published,
             score,
-            meta: Some(serde_json::json!({ "views": view_count })),
+            meta: Some(json!({ "views": view_count })),
         };
         p.insert(pool).await.expect("seed row");
     }
-    rustango::testkit::matrix::fresh_table::<Author>(pool).await;
+    matrix::fresh_table::<Author>(pool).await;
     for (id, active) in [(1, false), (2, false), (3, true), (4, true)] {
         Author { id, active }
             .insert(pool)
@@ -238,7 +241,7 @@ async fn values_keep_bool_and_json_types(pool: &Pool) {
         .expect("values_list");
     let want = [
         SqlValue::Bool(true),
-        SqlValue::Json(serde_json::json!({ "views": 100 })),
+        SqlValue::Json(json!({ "views": 100 })),
     ];
     assert_eq!(
         [dict[0]["published"].clone(), dict[0]["meta"].clone()],
@@ -426,11 +429,11 @@ pub struct Typed {
     pub body: Option<String>,
     #[rustango(max_length = 16)]
     pub label: Option<String>,
-    pub day: Option<chrono::NaiveDate>,
-    pub clock: Option<chrono::NaiveTime>,
+    pub day: Option<NaiveDate>,
+    pub clock: Option<NaiveTime>,
     pub at_ts: Option<chrono::DateTime<chrono::Utc>>,
     pub token: Option<uuid::Uuid>,
-    pub doc: Option<serde_json::Value>,
+    pub doc: Option<Value>,
     pub blob: Option<Vec<u8>>,
 }
 
@@ -441,12 +444,12 @@ const TYPED_COLS: &[&str] = &[
 
 /// Row 1 holds a value in every column, row 2 NULL in every nullable one.
 async fn seed_typed(pool: &Pool) -> Vec<SqlValue> {
-    rustango::testkit::matrix::fresh_table::<Typed>(pool).await;
-    let day = chrono::NaiveDate::from_ymd_opt(2024, 1, 2).unwrap();
-    let clock = chrono::NaiveTime::from_hms_micro_opt(3, 4, 5, 123_456).unwrap();
+    matrix::fresh_table::<Typed>(pool).await;
+    let day = NaiveDate::from_ymd_opt(2024, 1, 2).unwrap();
+    let clock = NaiveTime::from_hms_micro_opt(3, 4, 5, 123_456).unwrap();
     let at = day.and_time(clock).and_utc();
     let token = uuid::uuid!("6f1c2a4e-9b7d-4c3a-8e21-0d5f4b6a7c89");
-    let doc = serde_json::json!({ "k": [1, 2] });
+    let doc = json!({ "k": [1, 2] });
     let blob = vec![0_u8, 1, 2, 255];
     Typed {
         id: 1,

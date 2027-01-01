@@ -2,6 +2,8 @@
 //! follows those of registered models; these are in the database only.
 
 use std::collections::{BTreeMap, HashMap};
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+use std::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 
 use super::model::{lasting, plain};
@@ -47,8 +49,8 @@ fn any_remembered(pin: &TenantPin) -> bool {
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 #[derive(Clone)]
 pub(crate) enum Known {
-    Specs(std::sync::Arc<DynSpecs>),
-    Tables(std::sync::Arc<DynTables>),
+    Specs(Arc<DynSpecs>),
+    Tables(Arc<DynTables>),
 }
 
 /// The models of some tables, by name.
@@ -117,7 +119,7 @@ mod web {
 
     use super::{joined, Known, Models};
     use crate::{DynIdent, DynModel, DynModelError, ReflectOptions};
-    use rustango::__dynmodels::{alias_of, app_judges_rows, FindLinks, RowLinks};
+    use rustango::__dynmodels::{alias_of, app_judges_rows, FindLinks, LinksError, RowLinks};
     use rustango::sql::Pool;
 
     impl DynModel {
@@ -155,6 +157,18 @@ mod web {
             pool: &'a Pool,
         ) -> Pin<Box<dyn Future<Output = Result<RowLinks, String>> + Send + 'a>> {
             Box::pin(async move { self.links_on(pool).await.map_err(|e| e.to_string()) })
+        }
+
+        fn links_or_why<'a>(
+            &'a self,
+            pool: &'a Pool,
+        ) -> Pin<Box<dyn Future<Output = Result<RowLinks, LinksError>> + Send + 'a>> {
+            Box::pin(async move {
+                self.links_on(pool).await.map_err(|e| match e {
+                    DynModelError::Exec(e) => LinksError::Database(*e),
+                    e => LinksError::Logged(e.to_string()),
+                })
+            })
         }
     }
 }

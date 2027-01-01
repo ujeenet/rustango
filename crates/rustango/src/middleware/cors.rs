@@ -32,6 +32,7 @@
 //!     .layer(cors);
 //! ```
 
+use crate::http::vary;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -437,7 +438,7 @@ impl Answer {
         // included, so a shared cache must key on it.
         let always_wildcard = matches!(cfg.allow_origin, AllowOrigin::Any) && cfg.allow_credentials;
         if !always_wildcard {
-            crate::http::vary::add_vary(headers, "Origin");
+            vary::add_vary(headers, "Origin");
         }
         let origin = request_origin.and_then(|v| Some((v, v.to_str().ok()?)));
         let Some(allowed) = cfg.resolve_origin(origin.map(|(_, o)| o)) else {
@@ -463,8 +464,8 @@ impl Answer {
         // the request, so a cache must key on it.
         if let Some(asked) = request_headers.filter(|v| v.to_str().is_ok()) {
             if cfg.allow_headers.is_empty() {
-                crate::http::vary::add_vary(headers, "Access-Control-Request-Headers");
-                crate::http::vary::add_vary(headers, "Access-Control-Request-Method");
+                vary::add_vary(headers, "Access-Control-Request-Headers");
+                vary::add_vary(headers, "Access-Control-Request-Method");
                 headers.insert(ACCESS_CONTROL_ALLOW_HEADERS, asked.clone());
             }
         }
@@ -483,6 +484,9 @@ impl Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "config")]
+    use crate::config::SecuritySettings;
+    use axum::http::header;
 
     fn attach_cors_headers(
         cfg: &CorsLayer,
@@ -563,7 +567,7 @@ mod tests {
             let mut res = Response::new(Body::empty());
             attach_cors_headers(cfg, origin, None, &mut res);
             res.headers()
-                .get(axum::http::header::VARY)
+                .get(header::VARY)
                 .map(|v| v.to_str().unwrap().to_owned())
         };
         let list = CorsLayer::new().allow_origins(vec!["https://app.example.com"]);
@@ -591,7 +595,7 @@ mod tests {
         );
         assert_eq!(res.headers()[ACCESS_CONTROL_ALLOW_HEADERS], "X-Custom");
         assert_eq!(
-            res.headers()[axum::http::header::VARY],
+            res.headers()[header::VARY],
             "Origin, Access-Control-Request-Headers, Access-Control-Request-Method"
         );
     }
@@ -675,7 +679,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_empty_returns_none() {
-        let s = crate::config::SecuritySettings::default();
+        let s = SecuritySettings::default();
         assert!(CorsLayer::from_settings(&s).is_none());
     }
 
@@ -683,7 +687,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_wildcard_returns_permissive() {
-        let mut s = crate::config::SecuritySettings::default();
+        let mut s = SecuritySettings::default();
         s.cors_allowed_origins = vec!["*".into()];
         let layer = CorsLayer::from_settings(&s).expect("Some");
         assert!(layer.resolve_origin(Some("https://random.test")).is_some());
@@ -694,7 +698,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_specific_origins_build_allowlist() {
-        let mut s = crate::config::SecuritySettings::default();
+        let mut s = SecuritySettings::default();
         s.cors_allowed_origins = vec!["https://app.example.com".into()];
         let layer = CorsLayer::from_settings(&s).expect("Some");
         assert!(layer
@@ -709,7 +713,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_merges_configured_headers_and_credentials() {
-        let mut s = crate::config::SecuritySettings::default();
+        let mut s = SecuritySettings::default();
         s.cors_allowed_origins = vec!["https://app.example.com".into()];
         s.cors_allowed_headers = vec!["X-Tenant".into(), "authorization".into()];
         s.cors_expose_headers = vec!["X-Total-Count".into()];
@@ -742,7 +746,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_refuses_credentials_with_any_origin() {
-        let mut s = crate::config::SecuritySettings::default();
+        let mut s = SecuritySettings::default();
         s.cors_allowed_origins = vec!["*".into()];
         s.cors_allow_credentials = Some(true);
         let layer = CorsLayer::from_settings(&s).expect("Some");
@@ -754,7 +758,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_drops_a_star_header_with_credentials() {
-        let mut s = crate::config::SecuritySettings::default();
+        let mut s = SecuritySettings::default();
         s.cors_allowed_origins = vec!["https://app.example.com".into()];
         s.cors_allowed_headers = vec!["*".into(), "X-Tenant".into()];
         s.cors_expose_headers = vec!["*".into(), "X-Total-Count".into()];
@@ -773,7 +777,7 @@ mod tests {
     #[test]
     fn from_settings_covers_the_framework_headers() {
         for origin in ["https://app.example.com", "*"] {
-            let mut s = crate::config::SecuritySettings::default();
+            let mut s = SecuritySettings::default();
             s.cors_allowed_origins = vec![origin.into()];
             let layer = CorsLayer::from_settings(&s).expect("Some");
             let mut resp = Response::new(Body::empty());

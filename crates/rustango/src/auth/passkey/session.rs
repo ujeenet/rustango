@@ -27,6 +27,8 @@
 //! passkey::register(pool, user_id, &outcome.credential_id, outcome.cose_public_key, outcome.sign_count, "").await?;
 //! ```
 
+use crate::core::clock;
+use std::sync::Once;
 use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -72,7 +74,7 @@ pub fn seal_challenge(
     secret: &[u8],
 ) -> String {
     // A broken clock seals a challenge that is already expired.
-    let now = crate::core::clock::unix_now_i64().unwrap_or(0);
+    let now = clock::unix_now_i64().unwrap_or(0);
     seal_at(challenge, purpose, context, secret, now)
 }
 
@@ -122,12 +124,7 @@ fn verify_at(
 
 /// [`verify_at`] on the shared clock; a broken clock opens nothing.
 fn verify_now(sealed: &str, purpose: CeremonyPurpose, secret: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-    verify_at(
-        sealed,
-        purpose,
-        secret,
-        crate::core::clock::unix_now_for_expiry(),
-    )
+    verify_at(sealed, purpose, secret, clock::unix_now_for_expiry())
 }
 
 /// Verify, open and consume a token sealed by [`seal_challenge`].
@@ -161,7 +158,7 @@ pub async fn open_challenge(
         return None;
     }
     if cache.is_process_local() {
-        static WARNED: std::sync::Once = std::sync::Once::new();
+        static WARNED: Once = Once::new();
         WARNED.call_once(|| {
             tracing::warn!(
                 target: "rustango::passkey",
@@ -246,8 +243,7 @@ mod tests {
     fn a_broken_clock_refuses_a_fresh_challenge() {
         let token = seal_challenge(b"chal", Authentication, b"", b"s");
         assert!(verify_now(&token, Authentication, b"s").is_some());
-        let refused =
-            crate::core::clock::with_broken_clock(|| verify_now(&token, Authentication, b"s"));
+        let refused = clock::with_broken_clock(|| verify_now(&token, Authentication, b"s"));
         assert!(refused.is_none());
     }
 

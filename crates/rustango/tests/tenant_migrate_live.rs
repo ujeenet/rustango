@@ -17,12 +17,18 @@
 //!
 //! Reads `DATABASE_URL`. Skips silently when unset.
 
+#[cfg(feature = "signals")]
+use rustango::orm::signals::migrate;
+use rustango::testkit;
+use rustango::testkit::sql;
+use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::{env, fs, process};
 
-use rustango::core::tenant::StorageMode;
+use rustango::core::tenant::{BackendKind, StorageMode};
 use rustango::migrate as rmig;
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::{sqlx, Auto, PgPool};
 use rustango::tenancy::{migrate_registry, migrate_tenants_pg, TenantPools};
 
 #[path = "support/scratch_db.rs"]
@@ -33,7 +39,7 @@ static UNIQ: AtomicU64 = AtomicU64::new(0);
 
 fn unique(prefix: &str) -> String {
     let n = UNIQ.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     format!("{prefix}_{pid}_{n}")
 }
 
@@ -50,18 +56,18 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
-    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
+async fn pool() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
+    Some(PgPool::connect(&url).await.unwrap())
 }
 
 fn fresh_dir(label: &str) -> PathBuf {
     let n = UNIQ.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
-    let mut p = std::env::temp_dir();
+    let pid = process::id();
+    let mut p = env::temp_dir();
     p.push(format!("rustango_tenancy_mig_{label}_{pid}_{n}"));
-    let _ = std::fs::remove_dir_all(&p);
-    std::fs::create_dir_all(&p).unwrap();
+    let _ = fs::remove_dir_all(&p);
+    fs::create_dir_all(&p).unwrap();
     p
 }
 
@@ -71,7 +77,7 @@ fn write_migration(dir: &std::path::Path, mig: &rmig::Migration) {
 }
 
 fn snapshot_with_table(table: &str) -> rmig::SchemaSnapshot {
-    let table: rmig::TableSnapshot = serde_json::from_value(serde_json::json!({
+    let table: rmig::TableSnapshot = serde_json::from_value(json!({
         "name": table,
         "model": "T",
         "fields": [
@@ -82,23 +88,17 @@ fn snapshot_with_table(table: &str) -> rmig::SchemaSnapshot {
     rmig::SchemaSnapshot::new(vec![table])
 }
 
-async fn drop_schema(pool: &rustango::sql::PgPool, name: &str) {
+async fn drop_schema(pool: &PgPool, name: &str) {
     let sql = format!(r#"DROP SCHEMA IF EXISTS "{name}" CASCADE"#);
-    rustango::testkit::sql::query(&sql)
-        .execute(pool)
-        .await
-        .unwrap();
+    sql::query(&sql).execute(pool).await.unwrap();
 }
 
-async fn drop_table_in_public(pool: &rustango::sql::PgPool, table: &str) {
+async fn drop_table_in_public(pool: &PgPool, table: &str) {
     let sql = format!(r#"DROP TABLE IF EXISTS public."{table}" CASCADE"#);
-    rustango::testkit::sql::query(&sql)
-        .execute(pool)
-        .await
-        .unwrap();
+    sql::query(&sql).execute(pool).await.unwrap();
 }
 
-async fn delete_ledger_entry_in_public(pool: &rustango::sql::PgPool, name: &str) {
+async fn delete_ledger_entry_in_public(pool: &PgPool, name: &str) {
     // Best-effort: the user-migration ledger (`public.__rustango_migrations__`)
     // may not exist yet when this test runs in isolation (no sibling binary
     // has created it). A missing ledger simply means there's nothing to
@@ -109,7 +109,7 @@ async fn delete_ledger_entry_in_public(pool: &rustango::sql::PgPool, name: &str)
         .await;
 }
 
-async fn table_exists_in_schema(pool: &rustango::sql::PgPool, schema: &str, table: &str) -> bool {
+async fn table_exists_in_schema(pool: &PgPool, schema: &str, table: &str) -> bool {
     let sql =
         "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2)";
     let row: (bool,) = sqlx::query_as(sql)
@@ -121,13 +121,9 @@ async fn table_exists_in_schema(pool: &rustango::sql::PgPool, schema: &str, tabl
     row.0
 }
 
-async fn ledger_entry_count_in_schema(
-    pool: &rustango::sql::PgPool,
-    schema: &str,
-    name: &str,
-) -> i64 {
+async fn ledger_entry_count_in_schema(pool: &PgPool, schema: &str, name: &str) -> i64 {
     let sql = format!(r#"SELECT COUNT(*) FROM "{schema}".__rustango_migrations__ WHERE name = $1"#);
-    let row: (i64,) = rustango::testkit::sql::query_as(&sql)
+    let row: (i64,) = sql::query_as(&sql)
         .bind(name)
         .fetch_one(pool)
         .await
@@ -153,7 +149,7 @@ async fn registry_migrate_applies_only_registry_scoped() {
     // absent + ledger absent is the one consistent starting state.
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     for ledger in ["__rustango_migrations__", "__rustango_system_migrations__"] {
-        rustango::testkit::sql::query(&format!(
+        sql::query(&format!(
             r#"DROP TABLE IF EXISTS public."{ledger}" CASCADE"#
         ))
         .execute(&pool)
@@ -234,7 +230,7 @@ async fn registry_migrate_applies_only_registry_scoped() {
     delete_ledger_entry_in_public(&pool, &reg_name).await;
     delete_ledger_entry_in_public(&pool, &tenant_name).await;
     rmig::drop_all(&pool.clone().into()).await.unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -247,7 +243,7 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
 
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
@@ -257,12 +253,12 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
     drop_schema(&pool, &acme_schema).await;
     drop_schema(&pool, &globex_schema).await;
 
-    let mut acme = rustango::testkit::org_with(|o| {
+    let mut acme = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = unique("acme");
         o.display_name = "ACME".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some(acme_schema.clone());
         o.host_pattern = None;
@@ -271,12 +267,12 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
     });
     acme.insert(&pool.clone().into()).await.unwrap();
 
-    let mut globex = rustango::testkit::org_with(|o| {
+    let mut globex = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = unique("globex");
         o.display_name = "GLOBEX".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some(globex_schema.clone());
         o.host_pattern = None;
@@ -310,7 +306,7 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
     #[cfg(feature = "signals")]
     let receiver = {
         let seen = seen.clone();
-        rustango::orm::signals::migrate::connect_post_migrate(move |target| {
+        migrate::connect_post_migrate(move |target| {
             let seen = seen.clone();
             async move {
                 let pg = target.pool.as_postgres().expect("pg").clone();
@@ -328,7 +324,7 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
 
     #[cfg(feature = "signals")]
     {
-        rustango::orm::signals::migrate::disconnect_post_migrate(receiver);
+        migrate::disconnect_post_migrate(receiver);
         let mut got = seen.lock().await.clone();
         got.sort();
         let mut want = vec![
@@ -369,10 +365,7 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
     let sql = format!(
         r#"SELECT COUNT(*) FROM "{acme_schema}".rustango_permissions WHERE codename = 'auth.access_admin'"#
     );
-    let (seeded,): (i64,) = rustango::testkit::sql::query_as(&sql)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let (seeded,): (i64,) = sql::query_as(&sql).fetch_one(&pool).await.unwrap();
     assert_eq!(seeded, 1, "schema-mode tenant lacks auth.access_admin");
 
     // `items` table exists in both tenant schemas, NOT in public.
@@ -393,7 +386,7 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
     drop_schema(&pool, &acme_schema).await;
     drop_schema(&pool, &globex_schema).await;
     rmig::drop_all(&pool.clone().into()).await.unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -402,7 +395,7 @@ async fn tenant_migrate_skips_inactive_orgs() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
 
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
@@ -412,12 +405,12 @@ async fn tenant_migrate_skips_inactive_orgs() {
     drop_schema(&pool, &active_schema).await;
     drop_schema(&pool, &inactive_schema).await;
 
-    let mut active = rustango::testkit::org_with(|o| {
+    let mut active = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = unique("active");
         o.display_name = "Active".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some(active_schema.clone());
         o.host_pattern = None;
@@ -426,12 +419,12 @@ async fn tenant_migrate_skips_inactive_orgs() {
     });
     active.insert(&pool.clone().into()).await.unwrap();
 
-    let mut inactive = rustango::testkit::org_with(|o| {
+    let mut inactive = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = unique("inactive");
         o.display_name = "Inactive".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some(inactive_schema.clone());
         o.host_pattern = None;
@@ -474,7 +467,7 @@ async fn tenant_migrate_skips_inactive_orgs() {
 
     drop_schema(&pool, &active_schema).await;
     rmig::drop_all(&pool.clone().into()).await.unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The registry run fills a fresh dir first; every later schema
@@ -483,22 +476,22 @@ async fn tenant_migrate_skips_inactive_orgs() {
 #[tokio::test]
 async fn tenants_after_the_registry_restore_the_schema() {
     let _g = live_lock().lock().await;
-    let Ok(base_url) = std::env::var("DATABASE_URL") else {
+    let Ok(base_url) = env::var("DATABASE_URL") else {
         return;
     };
     let db = ScratchDb::create(&base_url, "rustango_1988_tenants").await;
     let url = db.url().to_owned();
-    let pg = rustango::sql::PgPool::connect(&url).await.unwrap();
+    let pg = PgPool::connect(&url).await.unwrap();
     let pools = TenantPools::new(pg.clone());
     let boot = fresh_dir("1988_boot");
     migrate_registry(&pools, &boot).await.unwrap();
     for slug in ["t1", "t2", "t3"] {
-        let mut org = rustango::testkit::org_with(|o| {
+        let mut org = testkit::org_with(|o| {
             o.id = Auto::default();
             o.slug = slug.into();
             o.display_name = slug.into();
             o.storage_mode = StorageMode::Schema;
-            o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+            o.backend_kind = BackendKind::Postgres;
             o.database_url = None;
             o.schema_name = Some(format!("sch_{slug}"));
             o.host_pattern = None;
@@ -509,7 +502,7 @@ async fn tenants_after_the_registry_restore_the_schema() {
     }
     for label in ["1988_deploy1", "1988_deploy2"] {
         let dir = fresh_dir(label).join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         migrate_registry(&pools, &dir).await.unwrap();
         let report = migrate_tenants_pg(&pools, &dir, &url).await.unwrap();
         assert!(report.all_ok(), "{report:?}");
@@ -546,24 +539,24 @@ async fn schema_mode_tenants_share_citext() {
     let Some(admin) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     let db = unique("rustango_tm_citext");
-    rustango::testkit::sql::query(&format!("CREATE DATABASE {db}"))
+    sql::query(&format!("CREATE DATABASE {db}"))
         .execute(&admin)
         .await
         .unwrap();
     let fresh_url = format!("{}/{db}", url.rsplit_once('/').unwrap().0);
-    let pool = rustango::sql::PgPool::connect(&fresh_url).await.unwrap();
+    let pool = PgPool::connect(&fresh_url).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let schemas = [unique("ci_a"), unique("ci_b")];
     for schema in &schemas {
-        let mut org = rustango::testkit::org_with(|o| {
+        let mut org = testkit::org_with(|o| {
             o.id = Auto::default();
             o.slug = unique("ci");
             o.display_name = "CI".into();
             o.storage_mode = StorageMode::Schema;
-            o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+            o.backend_kind = BackendKind::Postgres;
             o.database_url = None;
             o.schema_name = Some(schema.clone());
             o.host_pattern = None;
@@ -573,7 +566,7 @@ async fn schema_mode_tenants_share_citext() {
         org.insert(&pool.clone().into()).await.unwrap();
     }
     let dir = fresh_dir("tenant_citext");
-    let table: rmig::TableSnapshot = serde_json::from_value(serde_json::json!({
+    let table: rmig::TableSnapshot = serde_json::from_value(json!({
         "name": "ci_users", "model": "T", "fields": [
             {"name": "id", "column": "id", "ty": "i64", "nullable": false, "primary_key": true},
             {"name": "email", "column": "email", "ty": "string", "nullable": false,
@@ -603,13 +596,13 @@ async fn schema_mode_tenants_share_citext() {
     assert!(report.all_ok(), "both tenants migrate: {report:?}");
     drop_schema(&pool, &schemas[0]).await;
     let b = &schemas[1];
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         r#"INSERT INTO "{b}".ci_users (id, email) VALUES (1, 'A@x.com')"#
     ))
     .execute(&pool)
     .await
     .unwrap();
-    let dup = rustango::testkit::sql::query(&format!(
+    let dup = sql::query(&format!(
         r#"INSERT INTO "{b}".ci_users (id, email) VALUES (2, 'a@X.COM')"#
     ))
     .execute(&pool)
@@ -618,8 +611,8 @@ async fn schema_mode_tenants_share_citext() {
 
     pool.close().await;
     drop(pools);
-    let _ = rustango::testkit::sql::query(&format!("DROP DATABASE {db} WITH (FORCE)"))
+    let _ = sql::query(&format!("DROP DATABASE {db} WITH (FORCE)"))
         .execute(&admin)
         .await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -1,5 +1,10 @@
 //! `run-workers`: the job queues and the scheduler without an HTTP listener.
 
+use super::boot_gate::BootGate;
+use crate::cli_args::ArgError;
+#[cfg(feature = "sse")]
+use crate::http::sse::BusError;
+use crate::sql::Pool;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -41,7 +46,7 @@ pub enum WorkersError {
     /// The registry holds an event bus's table, or that could not be read.
     #[cfg(feature = "sse")]
     #[error("run-workers: {0}")]
-    Events(#[from] crate::http::sse::BusError),
+    Events(#[from] BusError),
 }
 
 /// Refuse a shared `DatabaseCache` in the registry's database: workers use only
@@ -53,7 +58,7 @@ pub enum WorkersError {
 ))]
 pub(crate) async fn refuse_registry_cache(
     cache: Option<crate::cache::BoxedCache>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
 ) -> Result<(), WorkersError> {
     use crate::tenancy::db_identity::TablePlace;
     let Some(db) = cache.as_deref().and_then(|c| c.as_database()) else {
@@ -79,10 +84,8 @@ pub(crate) async fn refuse_registry_cache(
 
 /// Refuse every event bus on the registry's `rustango_events`, now and later.
 #[cfg(all(feature = "tenancy", feature = "sse"))]
-pub(crate) async fn refuse_registry_events(
-    registry: &crate::sql::Pool,
-) -> Result<(), WorkersError> {
-    use crate::http::sse::{forbid_tables, BusError};
+pub(crate) async fn refuse_registry_events(registry: &Pool) -> Result<(), WorkersError> {
+    use crate::http::sse::forbid_tables;
     use crate::tenancy::db_identity::TablePlace;
     let place = TablePlace::of(registry, None).await.map_err(BusError::Db)?;
     // `None`: an in-memory SQLite registry, which no other pool reaches.
@@ -135,7 +138,7 @@ pub(super) enum WorkerArgs {
     Help(String),
 }
 
-pub(super) fn parse_args(args: &[String]) -> Result<WorkerArgs, crate::cli_args::ArgError> {
+pub(super) fn parse_args(args: &[String]) -> Result<WorkerArgs, ArgError> {
     const USAGE: &str = "run-workers [--probe-addr <addr>]\n  \
          Runs the job queues and the scheduler without an HTTP server. Waits for \
          migrations, never applies them; stops on SIGTERM.\n  \
@@ -160,13 +163,7 @@ pub(super) fn parse_args(args: &[String]) -> Result<WorkerArgs, crate::cli_args:
                     &mut iter,
                 )?);
             }
-            _ => {
-                return Err(crate::cli_args::ArgError::unexpected(
-                    "run-workers",
-                    flag,
-                    USAGE,
-                ))
-            }
+            _ => return Err(ArgError::unexpected("run-workers", flag, USAGE)),
         }
     }
     Ok(WorkerArgs::Run { probe_addr })
@@ -174,9 +171,8 @@ pub(super) fn parse_args(args: &[String]) -> Result<WorkerArgs, crate::cli_args:
 
 /// The probe address: the flag, then `RUSTANGO_PROBE_ADDR`, then the setting.
 pub(super) fn probe_addr(flag: Option<String>, setting: Option<&str>) -> Option<String> {
-    let env = || std::env::var("RUSTANGO_PROBE_ADDR").ok();
-    flag.or_else(|| env().filter(|a| !a.is_empty()))
-        .or_else(|| setting.filter(|a| !a.is_empty()).map(str::to_owned))
+    flag.or_else(|| crate::env::non_blank("RUSTANGO_PROBE_ADDR"))
+        .or_else(|| setting.filter(|a| !a.trim().is_empty()).map(str::to_owned))
 }
 
 /// How long `/health` stays 200 without a beat: one comes every [`TICK`].
@@ -184,7 +180,7 @@ const PULSE_LIMIT: Duration = Duration::from_secs(30);
 
 /// `run-workers`' `/health` and `/ready`, on their own port.
 pub(crate) struct Probes {
-    gate: super::boot_gate::BootGate<BuiltRouter>,
+    gate: BootGate<BuiltRouter>,
     serving: tokio::task::JoinHandle<()>,
 }
 
@@ -200,7 +196,7 @@ impl Probes {
         let (listener, bound) =
             crate::server::bind(addr, crate::server::shutdown::AddrFrom::Probes).await?;
         tracing::info!(target: "rustango::workers", addr = %bound, "probes on http://{bound}");
-        let gate = super::boot_gate::BootGate::default();
+        let gate = BootGate::default();
         let app = gate.clone();
         let serving = tokio::spawn(async move {
             if let Err(e) = crate::server::shutdown::serve_probes(listener, app).await {
@@ -212,7 +208,7 @@ impl Probes {
 
     /// The workers run: `/ready` pings `pool` until `stop` is set, and
     /// `/health` fails once `pulse` stops, or one of `loops` before the stop.
-    fn open(&self, pool: crate::sql::Pool, pulse: Pulse, loops: Vec<Pulse>, stop: Arc<AtomicBool>) {
+    fn open(&self, pool: Pool, pulse: Pulse, loops: Vec<Pulse>, stop: Arc<AtomicBool>) {
         let stopped = stop.clone();
         let app = crate::http::health::HealthRouter::new(pool)
             .status_only()
@@ -253,7 +249,7 @@ pub(crate) const HEARTBEAT: Duration = Duration::from_secs(60);
 pub(crate) async fn run_until_stopped(
     stop: &Arc<AtomicBool>,
     probes: Option<Probes>,
-    pool: crate::sql::Pool,
+    pool: Pool,
     loops: Vec<Pulse>,
     shutdown: impl std::future::Future<Output = ()>,
 ) {
@@ -261,6 +257,9 @@ pub(crate) async fn run_until_stopped(
     if let Some(p) = &probes {
         p.open(pool, pulse.clone(), loops, stop.clone());
     }
+    // As every serve path does when it binds.
+    #[cfg(feature = "cache")]
+    crate::cache::warn_weak_stores();
     tracing::info!(target: "rustango::workers", "workers started");
     hold_until_stopped(stop, HEARTBEAT, &pulse).await;
     // Jobs may finish for longer than the limit: keep the pulse meanwhile.
@@ -359,7 +358,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn probes_follow_the_pulse_and_the_stop_flag() {
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let probes = Probes::bind(Some("127.0.0.1:0")).await.unwrap().unwrap();
         let app = probes.gate.clone();
         assert_eq!(status(&app, "/health").await.0, 200);
@@ -390,7 +389,7 @@ mod tests {
 
     #[tokio::test]
     async fn holds_until_the_flag_is_set() {
-        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         let set = stop.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(250)).await;

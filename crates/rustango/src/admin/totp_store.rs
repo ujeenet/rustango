@@ -11,8 +11,12 @@
 //! [`ensure_table`]: crate::admin::totp_store::ensure_table
 
 use crate::auth::totp::TotpSecret;
-use crate::sql::Pool;
-use crate::Model;
+use crate::migrate::SchemaSnapshot;
+use crate::query::{QuerySet, Q};
+use crate::sql::{ExecError, Pool};
+use crate::{migrate, sql, Model};
+use chrono::Utc;
+use std::fmt;
 
 /// One admin TOTP device. `confirmed = false` means enrollment is
 /// half done: the secret exists but no code has been verified yet.
@@ -41,7 +45,7 @@ pub struct AdminTotp {
     #[rustango(default = "now()")]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: chrono::DateTime<Utc>,
     /// Time step of the last accepted code. A code is accepted only for
     /// a later step, so each code works once.
     #[rustango(help_text = "Time step of the last accepted code, so each code works once.")]
@@ -58,8 +62,8 @@ pub struct AdminTotp {
 }
 
 /// The secrets are redacted.
-impl std::fmt::Debug for AdminTotp {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for AdminTotp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AdminTotp")
             .field("user_id", &self.user_id)
             .field("secret_base32", &"<redacted>")
@@ -97,15 +101,15 @@ impl AdminTotp {
 /// # Errors
 /// Driver or SQL failures. Duplicate-object errors are ignored, so
 /// repeat calls succeed.
-pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
-    crate::migrate::apply_idempotent(pool, &bootstrap_snapshot()).await?;
+pub async fn ensure_table(pool: &Pool) -> Result<(), ExecError> {
+    migrate::apply_idempotent(pool, &bootstrap_snapshot()).await?;
     Ok(add_new_columns(pool).await?)
 }
 
 /// The table as [`ensure_table`] creates it.
-pub(crate) fn bootstrap_snapshot() -> crate::migrate::SchemaSnapshot {
+pub(crate) fn bootstrap_snapshot() -> SchemaSnapshot {
     use crate::core::Model as _;
-    crate::migrate::SchemaSnapshot::from_models_forced(&[AdminTotp::SCHEMA])
+    SchemaSnapshot::from_models_forced(&[AdminTotp::SCHEMA])
 }
 
 // The admin login fails closed on a missing TOTP table, so a fresh
@@ -124,7 +128,7 @@ inventory::submit! {
 /// "no second factor".
 async fn add_new_columns(pool: &Pool) -> Result<(), sqlx::Error> {
     use crate::core::Model as _;
-    crate::migrate::add_columns_idempotent(
+    migrate::add_columns_idempotent(
         pool,
         &bootstrap_snapshot(),
         &[
@@ -147,7 +151,7 @@ pub async fn redeem_code(
     user_id: i64,
     secret: &TotpSecret,
     code: &str,
-) -> Result<bool, crate::sql::ExecError> {
+) -> Result<bool, ExecError> {
     redeem(pool, user_id, secret, code, false).await
 }
 
@@ -162,7 +166,7 @@ pub async fn confirm_with_code(
     user_id: i64,
     secret: &TotpSecret,
     code: &str,
-) -> Result<bool, crate::sql::ExecError> {
+) -> Result<bool, ExecError> {
     redeem(pool, user_id, secret, code, true).await
 }
 
@@ -172,7 +176,7 @@ async fn redeem(
     secret: &TotpSecret,
     code: &str,
     confirm: bool,
-) -> Result<bool, crate::sql::ExecError> {
+) -> Result<bool, ExecError> {
     redeem_in::<AdminTotp>(pool, user_id, &Stored::plain(secret), code, confirm).await
 }
 
@@ -200,13 +204,11 @@ pub(crate) trait DeviceTable: crate::core::Model + Send + 'static {
     /// A re-enrollment's new secret, beside a confirmed one.
     const PENDING: &'static str;
     /// The stored text for `secret`.
-    fn seal(owner: Self::Owner, secret: &TotpSecret) -> Result<String, crate::sql::ExecError>;
+    fn seal(owner: Self::Owner, secret: &TotpSecret) -> Result<String, ExecError>;
     /// `None` when `stored` does not decode for `owner`.
     fn open(owner: Self::Owner, stored: &str) -> Option<TotpSecret>;
     /// Bring an older table up to date, after a write failed on it.
-    fn upgrade(
-        pool: &Pool,
-    ) -> impl std::future::Future<Output = Result<(), crate::sql::ExecError>> + Send;
+    fn upgrade(pool: &Pool) -> impl std::future::Future<Output = Result<(), ExecError>> + Send;
 }
 
 impl DeviceTable for AdminTotp {
@@ -214,13 +216,13 @@ impl DeviceTable for AdminTotp {
     const OWNER: &'static str = "user_id";
     const SECRET: &'static str = "secret_base32";
     const PENDING: &'static str = "pending_secret_base32";
-    fn seal(_: i64, secret: &TotpSecret) -> Result<String, crate::sql::ExecError> {
+    fn seal(_: i64, secret: &TotpSecret) -> Result<String, ExecError> {
         Ok(secret.to_base32())
     }
     fn open(_: i64, stored: &str) -> Option<TotpSecret> {
         TotpSecret::from_base32(stored)
     }
-    async fn upgrade(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+    async fn upgrade(pool: &Pool) -> Result<(), ExecError> {
         Ok(add_new_columns(pool).await?)
     }
 }
@@ -230,12 +232,13 @@ impl DeviceTable for AdminTotp {
 #[cfg(feature = "tenancy")]
 pub(crate) mod sealed {
     use crate::auth::totp::TotpSecret;
+    use crate::crypto::aead;
     use crate::sql::ExecError;
 
     const SEALED_V1: &str = "enc:v1:";
 
     pub(crate) fn seal(aad: &[u8], secret: &TotpSecret) -> Result<String, ExecError> {
-        crate::crypto::aead::encrypt(secret.as_bytes(), aad)
+        aead::encrypt(secret.as_bytes(), aad)
             .map(|b64| format!("{SEALED_V1}{b64}"))
             .map_err(|_| {
                 ExecError::Driver(sqlx::Error::Configuration(
@@ -246,7 +249,7 @@ pub(crate) mod sealed {
 
     pub(crate) fn open(aad: &[u8], stored: &str) -> Option<TotpSecret> {
         let b64 = stored.strip_prefix(SEALED_V1)?;
-        let bytes = crate::crypto::aead::decrypt(b64, aad).ok()?;
+        let bytes = aead::decrypt(b64, aad).ok()?;
         TotpSecret::try_from(bytes).ok()
     }
 
@@ -254,8 +257,8 @@ pub(crate) mod sealed {
     /// current key, for `reseal-tenant-secrets`.
     pub(crate) fn reseal(aad: &[u8], stored: &str) -> Result<String, String> {
         let b64 = stored.strip_prefix(SEALED_V1).ok_or("not a sealed value")?;
-        let plain = crate::crypto::aead::decrypt(b64, aad).map_err(|e| format!("{e:?}"))?;
-        crate::crypto::aead::encrypt(&plain, aad)
+        let plain = aead::decrypt(b64, aad).map_err(|e| format!("{e:?}"))?;
+        aead::encrypt(&plain, aad)
             .map(|b64| format!("{SEALED_V1}{b64}"))
             .map_err(|e| format!("cannot seal: {e:?}"))
     }
@@ -266,7 +269,7 @@ pub(crate) mod sealed {
 #[cfg(feature = "tenancy")]
 pub(crate) async fn table_missing<M: crate::core::Model>(pool: &Pool) -> bool {
     matches!(
-        crate::migrate::try_table_exists_here(pool, M::SCHEMA.table).await,
+        migrate::try_table_exists_here(pool, M::SCHEMA.table).await,
         Ok(false)
     )
 }
@@ -299,7 +302,7 @@ pub(crate) async fn redeem_in<M: DeviceTable>(
     secret: &Stored,
     code: &str,
     confirm: bool,
-) -> Result<bool, crate::sql::ExecError> {
+) -> Result<bool, ExecError> {
     // The same default shape the enrolment `otpauth_url` advertises.
     let cfg = crate::auth::totp::TotpConfig::default();
     let Some(step) = crate::auth::totp::matched_step(&secret.secret, code, cfg) else {
@@ -323,8 +326,7 @@ async fn write_step<M: DeviceTable>(
     secret: &Stored,
     step: i64,
     confirm: bool,
-) -> Result<u64, crate::sql::ExecError> {
-    use crate::query::{QuerySet, Q};
+) -> Result<u64, ExecError> {
     use crate::sql::UpdaterPool as _;
     if confirm {
         // A re-enroll: swap the pending secret in, in one write.
@@ -366,9 +368,9 @@ async fn write_step<M: DeviceTable>(
 pub(crate) async fn confirmed_in<M: DeviceTable>(
     pool: &Pool,
     owner: M::Owner,
-) -> Result<Option<Stored>, crate::sql::ExecError> {
+) -> Result<Option<Stored>, ExecError> {
     // Only the secret, so a table from before `last_used_step` still reads.
-    let secrets: Vec<String> = crate::query::QuerySet::<M>::new()
+    let secrets: Vec<String> = QuerySet::<M>::new()
         .filter(M::OWNER, owner.id())
         .filter("confirmed", true)
         .values_list_flat(M::SECRET)
@@ -379,7 +381,7 @@ pub(crate) async fn confirmed_in<M: DeviceTable>(
         .next()
         .map(|text| {
             Stored::read::<M>(owner, text).ok_or_else(|| {
-                crate::sql::ExecError::Driver(crate::sql::sqlx::Error::Decode(
+                ExecError::Driver(crate::sql::sqlx::Error::Decode(
                     format!("{}.{} does not decode", M::SCHEMA.table, M::SECRET).into(),
                 ))
             })
@@ -393,8 +395,7 @@ pub(crate) async fn confirmed_in<M: DeviceTable>(
 pub(crate) async fn pending_in<M: DeviceTable>(
     pool: &Pool,
     owner: M::Owner,
-) -> Result<Option<Stored>, crate::sql::ExecError> {
-    use crate::query::{QuerySet, Q};
+) -> Result<Option<Stored>, ExecError> {
     let staged: Vec<String> = QuerySet::<M>::new()
         .filter(M::OWNER, owner.id())
         .filter("confirmed", true)
@@ -421,9 +422,8 @@ pub(crate) async fn start_in<M: DeviceTable>(
     pool: &Pool,
     owner: M::Owner,
     secret: &TotpSecret,
-) -> Result<(), crate::sql::ExecError> {
+) -> Result<(), ExecError> {
     use crate::core::SqlValue;
-    use crate::query::QuerySet;
     use crate::sql::UpdaterPool as _;
     let stored = M::seal(owner, secret)?;
     let staged = QuerySet::<M>::new()
@@ -442,7 +442,7 @@ pub(crate) async fn start_in<M: DeviceTable>(
         .filter(M::OWNER, owner.id())
         .filter("confirmed", false)
         .compile_delete()?;
-    crate::sql::delete_pool(&del, pool).await?;
+    sql::delete_pool(&del, pool).await?;
     let insert = crate::core::InsertQuery::new(
         M::SCHEMA,
         vec![M::OWNER, M::SECRET, "confirmed", "created_at"],
@@ -450,10 +450,10 @@ pub(crate) async fn start_in<M: DeviceTable>(
             SqlValue::I64(owner.id()),
             SqlValue::String(stored),
             SqlValue::Bool(false),
-            SqlValue::DateTime(chrono::Utc::now()),
+            SqlValue::DateTime(Utc::now()),
         ],
     );
-    crate::sql::insert_pool(&insert, pool).await
+    sql::insert_pool(&insert, pool).await
 }
 
 /// Drop the confirmed device whose secret is `secret`; `false` when it changed meanwhile.
@@ -461,24 +461,24 @@ pub(crate) async fn remove_in<M: DeviceTable>(
     pool: &Pool,
     owner: M::Owner,
     secret: &Stored,
-) -> Result<bool, crate::sql::ExecError> {
-    let del = crate::query::QuerySet::<M>::new()
+) -> Result<bool, ExecError> {
+    let del = QuerySet::<M>::new()
         .filter(M::OWNER, owner.id())
         .filter(M::SECRET, secret.text.clone())
         .filter("confirmed", true)
         .compile_delete()?;
-    Ok(crate::sql::delete_pool(&del, pool).await? == 1)
+    Ok(sql::delete_pool(&del, pool).await? == 1)
 }
 
 /// Drop every device of `owner`, confirmed or not: a lost authenticator.
 pub(crate) async fn reset_in<M: DeviceTable>(
     pool: &Pool,
     owner: M::Owner,
-) -> Result<u64, crate::sql::ExecError> {
-    let del = crate::query::QuerySet::<M>::new()
+) -> Result<u64, ExecError> {
+    let del = QuerySet::<M>::new()
         .filter(M::OWNER, owner.id())
         .compile_delete()?;
-    crate::sql::delete_pool(&del, pool).await
+    sql::delete_pool(&del, pool).await
 }
 
 /// Fetch the device row for `user_id`, if any. A failed read is `None` too,
@@ -491,7 +491,7 @@ pub async fn device(pool: &Pool, user_id: i64) -> Option<AdminTotp> {
 pub(crate) async fn device_checked(
     pool: &Pool,
     user_id: i64,
-) -> Result<Option<AdminTotp>, crate::sql::ExecError> {
+) -> Result<Option<AdminTotp>, ExecError> {
     use crate::sql::FetcherPool as _;
     let rows = AdminTotp::objects()
         .filter("user_id", user_id)
@@ -515,7 +515,7 @@ pub(crate) async fn device_checked(
 pub async fn confirmed_secret_checked(
     pool: &Pool,
     user_id: i64,
-) -> Result<Option<TotpSecret>, crate::sql::ExecError> {
+) -> Result<Option<TotpSecret>, ExecError> {
     Ok(confirmed_in::<AdminTotp>(pool, user_id)
         .await?
         .map(|s| s.secret))
@@ -543,7 +543,7 @@ pub async fn start_reenrollment(
     user_id: i64,
     current_code: &str,
     secret: &TotpSecret,
-) -> Result<Reenroll, crate::sql::ExecError> {
+) -> Result<Reenroll, ExecError> {
     let outcome = match confirmed_secret_checked(pool, user_id).await? {
         Some(current) if !redeem_code(pool, user_id, &current, current_code).await? => {
             return Ok(Reenroll::Refused);
@@ -565,7 +565,7 @@ pub async fn start_enrollment(
     pool: &Pool,
     user_id: i64,
     secret: &TotpSecret,
-) -> Result<(), crate::sql::ExecError> {
+) -> Result<(), ExecError> {
     start_in::<AdminTotp>(pool, user_id, secret).await
 }
 
@@ -574,7 +574,7 @@ pub async fn start_enrollment(
 ///
 /// # Errors
 /// Driver or SQL failures.
-pub async fn confirm(pool: &Pool, user_id: i64) -> Result<(), crate::sql::ExecError> {
+pub async fn confirm(pool: &Pool, user_id: i64) -> Result<(), ExecError> {
     use crate::sql::UpdaterPool as _;
     let q = AdminTotp::objects().filter("user_id", user_id);
     let pending = device(pool, user_id)

@@ -8,8 +8,12 @@
 //! An app that needs roles, permissions or profile data adds its own
 //! tables, or moves to the `tenancy` feature and its `auth::user::User`.
 
+use super::derived_fields;
+use super::derived_fields::{AdminDerivedField, DeriveContext};
+use crate::auth::passwords;
 use crate::sql::Auto;
 use crate::Model;
+use chrono::{DateTime, Utc};
 
 /// Admin operator account. [`crate::admin::Builder::with_session_auth`]
 /// creates the table at bootstrap if it is missing.
@@ -77,7 +81,7 @@ pub struct AdminUser {
         help_text = "When the account was made, as the app tells it. Imports and edits may change it."
     )]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: DateTime<Utc>,
     /// Set on insert and never rewritten by `save`: SSO drops a link older
     /// than this, so editing `created_at` cannot strand an account's links.
     #[rustango(auto_now_add)]
@@ -85,30 +89,27 @@ pub struct AdminUser {
         help_text = "When the row was inserted. Set by the framework; SSO links older than it are dropped."
     )]
     #[rustango(verbose_name = "Joined at")]
-    pub(crate) joined_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub(crate) joined_at: Auto<DateTime<Utc>>,
     /// Stamped on logout: sessions issued at or before it are refused, on
     /// every device.
     #[rustango(
         help_text = "Set on logout. Security: sessions issued at or before it are refused on every device."
     )]
     #[rustango(verbose_name = "Sessions revoked at")]
-    pub sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub sessions_revoked_at: Option<DateTime<Utc>>,
 }
 
 redacted_debug!(AdminUser { id, username, is_superuser, active, created_at, joined_at, sessions_revoked_at; password_hash });
 
 // The admin form's password is hashed here, off the runtime.
-fn admin_hash_password<'a>(
-    ctx: super::derived_fields::DeriveContext<'a>,
-) -> super::derived_fields::DeriveFuture<'a> {
-    let super::derived_fields::DeriveContext { values, before, .. } = ctx;
+fn admin_hash_password<'a>(ctx: DeriveContext<'a>) -> super::derived_fields::DeriveFuture<'a> {
+    let DeriveContext { values, before, .. } = ctx;
     Box::pin(async move {
-        let Some(plain) =
-            super::derived_fields::take_new_password(values, before, "password_hash")?
+        let Some(plain) = derived_fields::take_new_password(values, before, "password_hash")?
         else {
             return Ok(());
         };
-        let hash = crate::auth::passwords::hash_async(&plain)
+        let hash = passwords::hash_async(&plain)
             .await
             .map_err(|e| e.to_string())?;
         values.push(("password_hash", crate::core::SqlValue::String(hash)));
@@ -117,14 +118,14 @@ fn admin_hash_password<'a>(
 }
 
 inventory::submit! {
-    super::derived_fields::AdminDerivedField::new("rustango_admin_users", admin_hash_password)
+    AdminDerivedField::new("rustango_admin_users", admin_hash_password)
 }
 
 // A deactivation ends the account's sessions, so reactivating revives none.
 inventory::submit! {
-    super::derived_fields::AdminDerivedField::new(
+    AdminDerivedField::new(
         "rustango_admin_users",
-        super::derived_fields::revoke_on_deactivate,
+        derived_fields::revoke_on_deactivate,
     )
 }
 
@@ -144,7 +145,7 @@ impl AdminUser {
             email: None,
             is_superuser: false,
             active: true,
-            created_at: chrono::Utc::now(),
+            created_at: Utc::now(),
             joined_at: Auto::Unset,
             sessions_revoked_at: None,
         }
@@ -152,14 +153,14 @@ impl AdminUser {
 
     /// When the row was inserted; `None` until it is read back.
     #[must_use]
-    pub fn joined(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+    pub fn joined(&self) -> Option<DateTime<Utc>> {
         self.joined_at.get().copied()
     }
 
     /// Keep an imported account's original insert time, so its SSO links stay.
     /// For trusted import code; `save` never rewrites it.
     #[must_use]
-    pub fn with_joined_at(mut self, at: chrono::DateTime<chrono::Utc>) -> Self {
+    pub fn with_joined_at(mut self, at: DateTime<Utc>) -> Self {
         self.joined_at = Auto::Set(at);
         self
     }
@@ -177,7 +178,7 @@ impl AdminUser {
     ) -> Result<Self, crate::auth::passwords::PasswordError> {
         Ok(Self {
             is_superuser,
-            ..Self::new(username, crate::auth::passwords::hash(password)?)
+            ..Self::new(username, passwords::hash(password)?)
         })
     }
 }

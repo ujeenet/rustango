@@ -1,13 +1,11 @@
-{% extends "_auth_base.html" %}
+{% extends "_tenant_base.html" %}
 {% block title %}Pending sign-ups — {{ brand_name | default(value=tenant_name) }}{% endblock title %}
-{% block brand_name %}{{ brand_name | default(value=tenant_name) }}{% endblock brand_name %}
 {% block main %}
   <div>
     <h1>Pending sign-ups</h1>
     <p class="lead sub">New SSO accounts waiting for approval in <strong>{{ tenant_name | default(value=tenant_slug) }}</strong></p>
   </div>
-  {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
-  {% if success %}<div class="flash success" role="status">{{ success }}</div>{% endif %}
+  {% include "_tenant_messages.html" %}
   {% if rows | length == 0 %}
     <p>No sign-ups are waiting.</p>
   {% else %}

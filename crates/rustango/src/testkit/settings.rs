@@ -40,9 +40,11 @@
 //! [`Settings`]: crate::config::Settings
 //! [`current`]: crate::testkit::settings::current
 
+use std::panic::resume_unwind;
 use std::sync::OnceLock;
 
 use crate::config::Settings;
+use crate::panic_guard;
 
 tokio::task_local! {
     pub(crate) static OVERLAY: Settings;
@@ -56,7 +58,8 @@ static FALLBACK: OnceLock<Settings> = OnceLock::new();
 /// scope [`current`] returns `overlay`; outside it, the fallback.
 ///
 /// A `setting_changed` signal fires on entry and on exit, so code
-/// that caches config can refresh.
+/// that caches config can refresh. When `future` panics the exit signal
+/// fires first, then the panic goes on.
 pub async fn with_overridden<F>(overlay: Settings, future: F) -> F::Output
 where
     F: std::future::Future,
@@ -64,10 +67,12 @@ where
     use crate::orm::signals::setting::{send_setting_changed, SettingChangedContext};
     // Let receivers flush cached config before the overlay applies.
     send_setting_changed(SettingChangedContext { enter: true }).await;
-    let result = OVERLAY.scope(overlay, future).await;
+    let result = OVERLAY
+        .scope(overlay, panic_guard::catch_unwind(future))
+        .await;
     // And again, so they refresh against the restored settings.
     send_setting_changed(SettingChangedContext { enter: false }).await;
-    result
+    result.unwrap_or_else(|panic| resume_unwind(panic))
 }
 
 /// The active Settings: the task's overlay, else the fallback, else
@@ -104,6 +109,7 @@ pub fn has_overlay() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn current_outside_overlay_returns_default() {
@@ -144,11 +150,11 @@ mod tests {
         b.database.url = Some("beta".into());
 
         let ta = tokio::spawn(with_overridden(a, async move {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
             current().database.url
         }));
         let tb = tokio::spawn(with_overridden(b, async move {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
             current().database.url
         }));
         let (got_a, got_b) = (ta.await.unwrap(), tb.await.unwrap());

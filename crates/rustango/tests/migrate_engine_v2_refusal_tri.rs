@@ -4,9 +4,13 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit"))]
 
+use rustango::core::ModelScope;
+use rustango::tenancy::manage;
+use rustango::{migrate, tenancy};
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use rustango::migrate::{MigrateError, ProjectEngine};
+use rustango::migrate::{make, MigrateError, ProjectEngine};
 use rustango::sql::Pool;
 
 #[derive(Clone, Copy, Debug)]
@@ -134,8 +138,8 @@ const PROJECT: &[Shape] = &[
 const FOLDER: &[Shape] = &[Shape::V2, Shape::MixedFolder];
 
 fn put(dir: &Path, name: &str, body: &str) {
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join(format!("{name}.json")), body).unwrap();
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join(format!("{name}.json")), body).unwrap();
 }
 
 /// Lay `shape` out under `root`; returns its `migrations/` dir.
@@ -172,7 +176,7 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
                 out.push((p.clone(), Vec::new()));
                 walk(&p, out);
             } else if !p.to_string_lossy().contains("engine_v2.db") {
-                out.push((p.clone(), std::fs::read(&p).unwrap()));
+                out.push((p.clone(), fs::read(&p).unwrap()));
             }
         }
     }
@@ -206,7 +210,7 @@ async fn refuses(backend: Backend, shapes: &[Shape], entries: Vec<(&str, Call)>)
             let root = tmp
                 .path()
                 .join(format!("{shape:?}_{}", label.replace(' ', "_")));
-            std::fs::create_dir_all(&root).unwrap();
+            fs::create_dir_all(&root).unwrap();
             let dir = lay_out(&root, shape);
             let before = snapshot(&root);
             let ctx = Ctx {
@@ -291,7 +295,7 @@ fn tenancy_cli(args: &'static [&'static str]) -> Call {
     call(move |c| {
         Box::pin(async move {
             let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-            with_pools!(&c.pool, |pools| rustango::tenancy::manage::run_with_writer(
+            with_pools!(&c.pool, |pools| manage::run_with_writer(
                 &pools,
                 &c.url,
                 &c.dir,
@@ -377,7 +381,7 @@ async fn a_v2_project_runs_check_deploy(backend: Backend) {
         let single =
             rustango::manage::migrate::run_with_writer(&pool, &dir, args(), &mut out).await;
         let mut tout = Vec::new();
-        let tenancy = with_pools!(&pool, |pools| rustango::tenancy::manage::run_with_writer(
+        let tenancy = with_pools!(&pool, |pools| manage::run_with_writer(
             &pools,
             &url,
             &dir,
@@ -509,7 +513,7 @@ async fn v1_refuses_v2_provisioning(backend: Backend) {
                 call(|c| {
                     Box::pin(async move {
                         let org = rustango::testkit::org_with(|o| o.slug = "t1".into());
-                        with_pools!(&c.pool, |pools| rustango::tenancy::migrate_one_tenant(
+                        with_pools!(&c.pool, |pools| tenancy::migrate_one_tenant(
                             &pools, &org, &c.dir, &c.url, None
                         ))
                     })
@@ -541,9 +545,7 @@ async fn v1_refuses_v2_tenancy_pub_apis(backend: Backend) {
                 "migrate_registry",
                 call(|c| {
                     Box::pin(async move {
-                        with_pools!(&c.pool, |pools| rustango::tenancy::migrate_registry(
-                            &pools, &c.dir
-                        ))
+                        with_pools!(&c.pool, |pools| tenancy::migrate_registry(&pools, &c.dir))
                     })
                 }),
             ),
@@ -551,7 +553,7 @@ async fn v1_refuses_v2_tenancy_pub_apis(backend: Backend) {
                 "migrate_registry_pool",
                 call(|c| {
                     Box::pin(async move {
-                        rustango::tenancy::migrate_registry_pool(&c.pool, &c.dir)
+                        tenancy::migrate_registry_pool(&c.pool, &c.dir)
                             .await
                             .map(drop)
                             .map_err(|e| e.to_string())
@@ -562,7 +564,7 @@ async fn v1_refuses_v2_tenancy_pub_apis(backend: Backend) {
                 "migrate_tenants_dyn",
                 call(|c| {
                     Box::pin(async move {
-                        with_pools!(&c.pool, |pools| rustango::tenancy::migrate_tenants_dyn(
+                        with_pools!(&c.pool, |pools| tenancy::migrate_tenants_dyn(
                             &pools, &c.dir, &c.url
                         ))
                     })
@@ -572,7 +574,7 @@ async fn v1_refuses_v2_tenancy_pub_apis(backend: Backend) {
                 "migrate_tenants_db",
                 call(|c| {
                     Box::pin(async move {
-                        with_pools!(&c.pool, |pools| rustango::tenancy::migrate_tenants_db(
+                        with_pools!(&c.pool, |pools| tenancy::migrate_tenants_db(
                             &pools, &c.dir, &c.url
                         ))
                     })
@@ -628,18 +630,16 @@ async fn v1_refuses_v2_make_apis(backend: Backend) {
             (
                 "make_migrations",
                 call(|c| {
-                    Box::pin(
-                        async move { err_string(rustango::migrate::make_migrations(&c.dir, None)) },
-                    )
+                    Box::pin(async move { err_string(migrate::make_migrations(&c.dir, None)) })
                 }),
             ),
             (
                 "make_migrations_for_scope",
                 call(|c| {
                     Box::pin(async move {
-                        err_string(rustango::migrate::make::make_migrations_for_scope(
+                        err_string(make::make_migrations_for_scope(
                             &c.dir,
-                            rustango::core::ModelScope::Tenant,
+                            ModelScope::Tenant,
                             None,
                         ))
                     })
@@ -649,27 +649,21 @@ async fn v1_refuses_v2_make_apis(backend: Backend) {
                 "make_migrations_for_app",
                 call(|c| {
                     Box::pin(async move {
-                        err_string(rustango::migrate::make_migrations_for_app(
-                            &c.root, "shop", None,
-                        ))
+                        err_string(migrate::make_migrations_for_app(&c.root, "shop", None))
                     })
                 }),
             ),
             (
                 "make_merge_migration",
-                call(|c| {
-                    Box::pin(async move {
-                        err_string(rustango::migrate::make::make_merge_migration(&c.dir))
-                    })
-                }),
+                call(|c| Box::pin(async move { err_string(make::make_merge_migration(&c.dir)) })),
             ),
             (
                 "make_migrations_system",
                 call(|c| {
                     Box::pin(async move {
-                        err_string(rustango::migrate::make_migrations_system(
+                        err_string(migrate::make_migrations_system(
                             &c.root,
-                            rustango::core::ModelScope::Tenant,
+                            ModelScope::Tenant,
                             None,
                         ))
                     })
@@ -695,7 +689,7 @@ async fn v1_refuses_v2_make_apis(backend: Backend) {
                 "sqlmigrate_one",
                 call(|c| {
                     Box::pin(async move {
-                        err_string(rustango::migrate::sqlmigrate_one(
+                        err_string(migrate::sqlmigrate_one(
                             &c.dir,
                             "0001_initial",
                             c.pool.dialect(),
@@ -801,12 +795,12 @@ async fn v1_refuses_v2_runner_apis(backend: Backend) {
                 "migrate_embedded",
                 call(|c| {
                     Box::pin(async move {
-                        let entries: Vec<(String, String)> = std::fs::read_dir(&c.dir)
+                        let entries: Vec<(String, String)> = fs::read_dir(&c.dir)
                             .unwrap()
                             .map(|e| {
                                 let p = e.unwrap().path();
                                 let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
-                                (stem, std::fs::read_to_string(&p).unwrap())
+                                (stem, fs::read_to_string(&p).unwrap())
                             })
                             .collect();
                         let slice: Vec<(&str, &str)> = entries
@@ -909,10 +903,7 @@ async fn v1_migrate_refuses_switched_db(backend: Backend) {
         "{err}"
     );
     let t = tables(&pool).await;
-    assert!(
-        !t.iter().any(|t| t == rustango::migrate::LEDGER_TABLE),
-        "{t:?}"
-    );
+    assert!(!t.iter().any(|t| t == migrate::LEDGER_TABLE), "{t:?}");
     // Refused at the system chain, before anything ran.
     assert!(
         !t.iter().any(|t| t == "__rustango_system_migrations__"),
@@ -921,20 +912,20 @@ async fn v1_migrate_refuses_switched_db(backend: Backend) {
 
     // Every v1 ledger write starts at the same check, custom ledgers included.
     exec(&pool, "CREATE TABLE ev2_custom_v2 (id VARCHAR(64))").await;
-    let err = rustango::migrate::migrate_with_ledger(&pool, &dir, "ev2_custom")
+    let err = migrate::migrate_with_ledger(&pool, &dir, "ev2_custom")
         .await
         .expect_err("custom ledger");
     assert!(matches!(err, MigrateError::SwitchedToV2 { .. }), "{err}");
-    let err = rustango::migrate::ensure_ledger(&pool)
+    let err = migrate::ensure_ledger(&pool)
         .await
         .expect_err("ensure_ledger");
     assert!(matches!(err, MigrateError::SwitchedToV2 { .. }), "{err}");
-    let err = rustango::migrate::ensure_ledger_with_ledger(&pool, "ev2_custom")
+    let err = migrate::ensure_ledger_with_ledger(&pool, "ev2_custom")
         .await
         .expect_err("ensure_ledger_with_ledger");
     assert!(matches!(err, MigrateError::SwitchedToV2 { .. }), "{err}");
     // The system chain checks the project's v2 ledger (it has none of its own).
-    let err = rustango::migrate::ensure_ledger_with_ledger(&pool, "__rustango_system_migrations__")
+    let err = migrate::ensure_ledger_with_ledger(&pool, "__rustango_system_migrations__")
         .await
         .expect_err("system ledger");
     assert!(
@@ -942,7 +933,7 @@ async fn v1_migrate_refuses_switched_db(backend: Backend) {
         "{err}"
     );
     // A ledger without a v2 twin still works.
-    rustango::migrate::ensure_ledger_with_ledger(&pool, "ev2_other")
+    migrate::ensure_ledger_with_ledger(&pool, "ev2_other")
         .await
         .expect("unswitched ledger");
 }
@@ -968,10 +959,7 @@ async fn v1_boot_serves_on_switched_registry(backend: Backend) {
         .await
         .expect("boot serves");
     let t = tables(&pool).await;
-    assert!(
-        !t.iter().any(|t| t == rustango::migrate::LEDGER_TABLE),
-        "{t:?}"
-    );
+    assert!(!t.iter().any(|t| t == migrate::LEDGER_TABLE), "{t:?}");
 }
 
 macro_rules! per_backend {

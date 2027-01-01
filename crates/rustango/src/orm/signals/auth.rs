@@ -68,7 +68,7 @@ pub struct AuthRequestMeta {
     pub ip_address: Option<String>,
     /// The `User-Agent` header.
     pub user_agent: Option<String>,
-    /// Request path with its query string, for debugging and audit.
+    /// The path the client asked for, without its query (it may hold a token).
     pub path: Option<String>,
 }
 
@@ -382,6 +382,18 @@ pub fn meta_from_parts(
             .map(str::to_owned),
         path: path.map(str::to_owned),
     }
+}
+
+/// [`meta_from_parts`] with the path the client asked for, so a mounted or
+/// renamed sign-in route is named as it is.
+#[cfg(feature = "admin")]
+pub(crate) fn meta_of(
+    uri: &axum::http::Uri,
+    extensions: &axum::http::Extensions,
+    headers: &axum::http::HeaderMap,
+) -> AuthRequestMeta {
+    let asked = crate::http::urls::original_uri(uri, extensions);
+    meta_from_parts(extensions, headers, Some(asked.path()))
 }
 
 // ---------------------------------------------------------------- Maintenance

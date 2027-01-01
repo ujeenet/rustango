@@ -3,6 +3,7 @@
 //! `/` so the files survive the Tera 2 switch, which stops escaping `/`.
 
 use std::path::PathBuf;
+use std::{env, fs};
 
 fn golden_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -17,9 +18,9 @@ fn normalize(html: &str) -> String {
 /// `true` only for `RUSTANGO_BLESS=1`, so a stray `0` or empty value
 /// never rewrites the files; refused under CI, where nothing may bless.
 fn blessing() -> bool {
-    let bless = std::env::var("RUSTANGO_BLESS").is_ok_and(|v| v == "1");
+    let bless = env::var("RUSTANGO_BLESS").is_ok_and(|v| v == "1");
     assert!(
-        !(bless && std::env::var_os("CI").is_some()),
+        !(bless && env::var_os("CI").is_some()),
         "RUSTANGO_BLESS=1 under CI would pass every golden check"
     );
     bless
@@ -30,10 +31,10 @@ pub(crate) fn check(name: &str, rendered: &str) {
     let got = normalize(rendered);
     let path = golden_path(name);
     if blessing() {
-        std::fs::write(&path, &got).expect("write golden file");
+        fs::write(&path, &got).expect("write golden file");
         return;
     }
-    let want = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+    let want = fs::read_to_string(&path).unwrap_or_else(|_| {
         panic!(
             "no golden file {}; run with RUSTANGO_BLESS=1 to create it",
             path.display()
@@ -85,7 +86,7 @@ fn every_golden_file_has_a_case() {
         .chain(errors::golden_names())
         .collect();
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/templates");
-    let orphans: Vec<String> = std::fs::read_dir(&dir)
+    let orphans: Vec<String> = fs::read_dir(&dir)
         .expect("golden dir")
         .filter_map(|e| {
             let name = e.ok()?.file_name().into_string().ok()?;

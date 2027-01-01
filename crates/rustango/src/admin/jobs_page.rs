@@ -2,6 +2,12 @@
 //! why one failed, and retry, cancel or delete. Never a secret: a sealed
 //! payload stays sealed, a plain one needs its own codename.
 
+use super::audit;
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::RequestTenant;
+use crate::orm::audit::PendingEntry;
+use axum::http::Extensions;
+use axum::Router;
 use std::collections::HashMap;
 
 use axum::extract::{Path, Query};
@@ -24,7 +30,7 @@ use crate::jobs::{JobId, JobRun, RunOutcome, RunSummary};
 pub(crate) const PATH: &str = "/__jobs";
 
 /// The page's routes, mounted with the other admin pages.
-pub(crate) fn routes<S>(router: axum::Router<S>) -> axum::Router<S>
+pub(crate) fn routes<S>(router: Router<S>) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
     AppState: axum::extract::FromRequestParts<S>,
@@ -342,7 +348,7 @@ fn may(state: &AppState, job: &JobDetail, cutoff: DateTime<Utc>) -> Value {
 pub(crate) async fn detail_view(
     Path(id): Path<String>,
     state: AppState,
-    extensions: axum::http::Extensions,
+    extensions: Extensions,
 ) -> Result<Response, AdminError> {
     gate(&state, JobsPerm::View)?;
     let tenant = tenant_of(&extensions).map(|t| t.1);
@@ -437,11 +443,9 @@ fn gone_view(state: &AppState, newest: &JobRun, runs: Vec<Value>, more_runs: boo
 
 /// The request's tenant, by org id and slug: whose workers a retry wakes,
 /// and whose users a job's page names.
-fn tenant_of(extensions: &axum::http::Extensions) -> Option<(i64, String)> {
+fn tenant_of(extensions: &Extensions) -> Option<(i64, String)> {
     #[cfg(feature = "tenancy")]
-    if let Some(crate::core::tenant::RequestTenant::Tenant(t)) =
-        crate::core::tenant::RequestTenant::get(extensions)
-    {
+    if let Some(RequestTenant::Tenant(t)) = RequestTenant::get(extensions) {
         return Some((t.org_id, t.slug.clone()));
     }
     let _ = extensions;
@@ -459,12 +463,7 @@ fn dead_list(state: &AppState) -> String {
 
 /// What the audit entry of an action keeps: sizes and a hash of the error,
 /// never its text, the payload or the context.
-fn audit(
-    state: &AppState,
-    action: &str,
-    job: &JobDetail,
-    extra: Value,
-) -> crate::orm::audit::PendingEntry {
+fn audit(state: &AppState, action: &str, job: &JobDetail, extra: Value) -> PendingEntry {
     let error = job.error.as_deref().unwrap_or("");
     let hash = crate::crypto::internal::sha256_hex(error.as_bytes());
     let mut changes = json!({
@@ -480,7 +479,7 @@ fn audit(
         map.extend(more);
     }
     let _ = state;
-    crate::orm::audit::PendingEntry::new(
+    PendingEntry::new(
         LIVE,
         job.job.as_str().to_owned(),
         crate::orm::audit::AuditOp::Action,
@@ -493,7 +492,7 @@ fn audit(
 pub(crate) async fn retry_submit(
     Path(id): Path<String>,
     state: AppState,
-    extensions: axum::http::Extensions,
+    extensions: Extensions,
 ) -> Result<Response, AdminError> {
     gate(&state, JobsPerm::Manage)?;
     let (key, shape, job) = find(&state, &id).await?;
@@ -509,7 +508,7 @@ pub(crate) async fn retry_submit(
                 &job,
                 json!({ "max_attempts_after": max_attempts }),
             );
-            super::audit::emit_best_effort(&state, &entry).await;
+            audit::emit_best_effort(&state, &entry).await;
             let woke = crate::jobs::local_wake::wake(tenant_of(&extensions).map(|t| t.0));
             back(
                 &dead_list(&state),
@@ -551,7 +550,7 @@ pub(crate) async fn cancel_submit(
     Ok(match admin_ops::cancel(&state.pool, key).await? {
         Cancelled::Done => {
             let entry = audit(&state, "cancel", &job, Value::Null);
-            super::audit::emit_best_effort(&state, &entry).await;
+            audit::emit_best_effort(&state, &entry).await;
             back(&list, Notice::Job(JobNotice::Cancelled))
         }
         Cancelled::Started => back(&page, Notice::Job(JobNotice::Started)),
@@ -591,7 +590,7 @@ pub(crate) async fn delete_submit(
     let deleted = admin_ops::delete(&state.pool, &shape, key, &job, cutoff).await?;
     Ok(if deleted {
         let entry = audit(&state, "delete", &job, Value::Null);
-        super::audit::emit_best_effort(&state, &entry).await;
+        audit::emit_best_effort(&state, &entry).await;
         back(&list, Notice::Deleted)
     } else {
         back(&list, Notice::Job(JobNotice::Gone))

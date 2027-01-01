@@ -4,6 +4,9 @@
 //! Small helpers for the common bits of text-handling boilerplate
 //! every web app needs.
 
+use std::future::Future;
+use std::{iter, mem};
+
 /// Number formatter — `numberformat::format(value,
 /// decimal_sep, decimal_pos, grouping, thousand_sep)`. Thousands
 /// grouping, per-locale separators, optional fixed decimal width.
@@ -111,30 +114,41 @@ pub fn slugify(s: &str) -> String {
     trimmed.to_owned()
 }
 
+/// Lowercase Latin letters that NFKD does not reduce to ASCII, and their
+/// ASCII spelling.
+const LATIN_FOLDS: &[(char, &str)] = &[
+    ('æ', "ae"),
+    ('đ', "d"),
+    ('ð', "d"),
+    ('ħ', "h"),
+    ('ı', "i"),
+    ('ĸ', "k"),
+    ('ł', "l"),
+    ('ŀ', "l"),
+    ('ŉ', "n"),
+    ('ŋ', "n"),
+    ('ø', "o"),
+    ('œ', "oe"),
+    ('ß', "ss"),
+    ('ŧ', "t"),
+    ('þ', "th"),
+];
+
+/// The folds of [`slugify`] for a page's script, which builds slugs as you type.
+#[cfg(feature = "admin")]
+pub(crate) fn latin_folds() -> std::collections::BTreeMap<char, &'static str> {
+    LATIN_FOLDS.iter().copied().collect()
+}
+
 /// ASCII spelling of a Latin letter that NFKD does not reduce to ASCII.
 fn fold_latin(c: char) -> Option<&'static str> {
-    const FOLDS: &[(&str, &str)] = &[
-        ("æ", "ae"),
-        ("đð", "d"),
-        ("ħ", "h"),
-        ("ı", "i"),
-        ("ĸ", "k"),
-        ("łŀ", "l"),
-        ("ŉ", "n"),
-        ("ŋ", "n"),
-        ("ø", "o"),
-        ("œ", "oe"),
-        ("ß", "ss"),
-        ("ŧ", "t"),
-        ("þ", "th"),
-    ];
     if c.is_ascii() {
         return None;
     }
     let lower = c.to_lowercase().next()?;
-    FOLDS
+    LATIN_FOLDS
         .iter()
-        .find(|(from, _)| from.contains(lower))
+        .find(|(from, _)| *from == lower)
         .map(|(_, to)| *to)
 }
 
@@ -142,14 +156,22 @@ fn fold_latin(c: char) -> Option<&'static str> {
 /// Useful when your URL infrastructure handles UTF-8 paths.
 #[must_use]
 pub fn slugify_unicode(s: &str) -> String {
+    slug_unicode(s, false)
+}
+
+/// [`slugify_unicode`], which may keep `_`. A combining mark stays with its
+/// letter, so it does not split the word.
+pub(crate) fn slug_unicode(s: &str, keep_underscore: bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut last_was_dash = false;
-    for c in s.chars() {
-        if c.is_alphanumeric() {
-            for lower in c.to_lowercase() {
-                out.push(lower);
-            }
+    for c in s.to_lowercase().chars() {
+        if c.is_alphanumeric() || (keep_underscore && c == '_') {
+            out.push(c);
             last_was_dash = false;
+        } else if unicode_normalization::char::is_combining_mark(c) {
+            if !out.is_empty() && !last_was_dash {
+                out.push(c);
+            }
         } else if !out.is_empty() && !last_was_dash {
             out.push('-');
             last_was_dash = true;
@@ -218,7 +240,7 @@ fn slug_base(input: &str) -> String {
 pub async fn unique_slug_async<F, Fut>(input: &str, mut is_taken: F) -> String
 where
     F: FnMut(String) -> Fut,
-    Fut: std::future::Future<Output = bool>,
+    Fut: Future<Output = bool>,
 {
     let base = slug_base(input);
     let free = first_untaken(numbered_slugs(&base, u32::MAX), |c| {
@@ -249,7 +271,7 @@ pub(crate) async fn first_untaken<I, F, Fut, E>(
 where
     I: IntoIterator<Item = String>,
     F: FnMut(String) -> Fut,
-    Fut: std::future::Future<Output = Result<bool, E>>,
+    Fut: Future<Output = Result<bool, E>>,
 {
     for candidate in candidates {
         if !is_taken(candidate.clone()).await? {
@@ -386,6 +408,25 @@ pub(crate) fn xml_escape_into(out: &mut String, s: &str) {
             _ => out.push(c),
         }
     }
+}
+
+/// Emit `<name>escaped-text</name>\n` with `indent` leading spaces.
+pub(crate) fn push_text_element(out: &mut String, name: &str, text: &str, indent: usize) {
+    for _ in 0..indent {
+        out.push(' ');
+    }
+    out.push('<');
+    out.push_str(name);
+    out.push('>');
+    xml_escape_into(out, text);
+    out.push_str("</");
+    out.push_str(name);
+    out.push_str(">\n");
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ`, the date Atom and sitemaps ask for.
+pub(crate) fn format_iso8601(ts: chrono::DateTime<chrono::Utc>) -> String {
+    ts.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 /// Escape only `&`, `<` and `>`, Slack's text control characters; quotes stay literal.
@@ -959,7 +1000,7 @@ pub fn ljust(s: &str, n: usize) -> String {
     }
     let mut out = String::with_capacity(s.len() + (n - chars));
     out.push_str(s);
-    out.extend(std::iter::repeat(' ').take(n - chars));
+    out.extend(iter::repeat(' ').take(n - chars));
     out
 }
 
@@ -976,7 +1017,7 @@ pub fn rjust(s: &str, n: usize) -> String {
         return s.to_owned();
     }
     let mut out = String::with_capacity(n);
-    out.extend(std::iter::repeat(' ').take(n - chars));
+    out.extend(iter::repeat(' ').take(n - chars));
     out.push_str(s);
     out
 }
@@ -999,9 +1040,9 @@ pub fn center(s: &str, n: usize) -> String {
     let left = total_pad / 2;
     let right = total_pad - left;
     let mut out = String::with_capacity(n);
-    out.extend(std::iter::repeat(' ').take(left));
+    out.extend(iter::repeat(' ').take(left));
     out.push_str(s);
-    out.extend(std::iter::repeat(' ').take(right));
+    out.extend(iter::repeat(' ').take(right));
     out
 }
 
@@ -1518,7 +1559,7 @@ pub fn smart_split(text: &str) -> Vec<String> {
             current.push(c);
         } else if c.is_whitespace() && !in_quotes {
             if !current.is_empty() {
-                out.push(std::mem::take(&mut current));
+                out.push(mem::take(&mut current));
             }
         } else {
             current.push(c);
@@ -1528,6 +1569,73 @@ pub fn smart_split(text: &str) -> Vec<String> {
         out.push(current);
     }
     out
+}
+
+/// Escape a string for safe embedding inside a JavaScript string
+/// literal in HTML.
+///
+/// Use this when you want to inject a server-side value directly
+/// into a `<script>` tag string literal. Prefer
+/// [`json_script`] for typed JSON payloads — it sets the right
+/// MIME type and is read back via `JSON.parse(document.getElementById(…).textContent)`,
+/// which is the modern best practice. `escapejs` is the older
+/// inline-string form, for callers that still need it.
+///
+/// The escape set defangs both HTML-parser and JS-syntax breakage:
+///
+/// * Quote / backslash chars (`\`, `'`, `"`, `` ` ``) that would
+///   close the literal early.
+/// * Angle brackets / `&` (`<`, `>`, `&`) that would break out of
+///   the surrounding `<script>` tag.
+/// * Selected ASCII punctuation escaped defensively
+///   (`=`, `-`, `;`) so a payload like `</script><script>alert(1)`
+///   cannot construct an event-handler attribute.
+/// * `$` and `{`, so `${...}` cannot run code in a template literal.
+/// * Line terminators U+2028 / U+2029 — JS treats these as line
+///   terminators in pre-ES2019 engines, which would split a
+///   string literal mid-content.
+/// * All ASCII control chars (< 0x20).
+///
+/// Every escaped character emits a 6-char `\uXXXX` sequence.
+///
+/// ```
+/// use rustango::text::escapejs;
+///
+/// assert_eq!(escapejs("hello"), "hello");
+/// assert_eq!(escapejs("a<b"), "a\\u003Cb");
+/// assert_eq!(escapejs("\""), "\\u0022");
+/// ```
+#[must_use]
+pub fn escapejs(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' | '\'' | '"' | '>' | '<' | '&' | '=' | '-' | ';' | '`' | '$' | '{' => {
+                out.push_str(&format!("\\u{:04X}", ch as u32));
+            }
+            '\u{2028}' | '\u{2029}' => {
+                out.push_str(&format!("\\u{:04X}", ch as u32));
+            }
+            ch if (ch as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04X}", ch as u32));
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// `name` for a `Content-Disposition` header: `_` for each character that
+/// would break the header (controls) or disguise the extension (bidi
+/// overrides such as U+202E). The caller still handles `"` and `\`.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub(crate) fn header_filename(name: &str) -> String {
+    let unsafe_char = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}'
+                | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    name.replace(unsafe_char, "_")
 }
 
 /// Embed a JSON-serialized `value` into a
@@ -1560,60 +1668,8 @@ pub fn smart_split(text: &str) -> Vec<String> {
 /// ```
 ///
 /// The `element_id` is HTML-attribute-escaped before insertion.
-/// `</script>` inside a string can't break out because `<` →
-/// `&lt;`-equivalent.
-/// Escape a string for safe embedding inside a JavaScript string
-/// literal in HTML.
-///
-/// Use this when you want to inject a server-side value directly
-/// into a `<script>` tag string literal. Prefer
-/// [`json_script`] for typed JSON payloads — it sets the right
-/// MIME type and is read back via `JSON.parse(document.getElementById(…).textContent)`,
-/// which is the modern best practice. `escapejs` is the older
-/// inline-string form, for callers that still need it.
-///
-/// The escape set defangs both HTML-parser and JS-syntax breakage:
-///
-/// * Quote / backslash chars (`\`, `'`, `"`, `` ` ``) that would
-///   close the literal early.
-/// * Angle brackets / `&` (`<`, `>`, `&`) that would break out of
-///   the surrounding `<script>` tag.
-/// * Selected ASCII punctuation escaped defensively
-///   (`=`, `-`, `;`) so a payload like `</script><script>alert(1)`
-///   cannot construct an event-handler attribute.
-/// * Line terminators U+2028 / U+2029 — JS treats these as line
-///   terminators in pre-ES2019 engines, which would split a
-///   string literal mid-content.
-/// * All ASCII control chars (< 0x20).
-///
-/// Every escaped character emits a 6-char `\uXXXX` sequence.
-///
-/// ```
-/// use rustango::text::escapejs;
-///
-/// assert_eq!(escapejs("hello"), "hello");
-/// assert_eq!(escapejs("a<b"), "a\\u003Cb");
-/// assert_eq!(escapejs("\""), "\\u0022");
-/// ```
-pub fn escapejs(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\\' | '\'' | '"' | '>' | '<' | '&' | '=' | '-' | ';' | '`' => {
-                out.push_str(&format!("\\u{:04X}", ch as u32));
-            }
-            '\u{2028}' | '\u{2029}' => {
-                out.push_str(&format!("\\u{:04X}", ch as u32));
-            }
-            ch if (ch as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04X}", ch as u32));
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
+/// `</script>` inside a string can't break out, because `<` becomes
+/// `\u003C`.
 pub fn json_script<T: serde::Serialize>(
     value: &T,
     element_id: &str,
@@ -1696,8 +1752,8 @@ pub fn truncate_lines(text: &str, max_lines: usize, suffix: &str) -> String {
 ///
 /// CSV-injection defense (formula-prefix `=`, `+`, `-`, `@`, `\t`)
 /// is a separate concern — Excel will execute leading-`=` values
-/// as formulas regardless of quoting. Pair with a prefix-strip
-/// pass when the CSV will be opened in spreadsheet software.
+/// as formulas regardless of quoting. Pair with
+/// [`csv::neutralize_formula`] when a person opens the file.
 #[must_use]
 pub fn escape_csv(value: &str) -> String {
     let needs_quotes =
@@ -2417,7 +2473,7 @@ pub fn linebreaks(value: &str, autoescape: bool) -> String {
     for line in safe.split('\n') {
         if line.is_empty() {
             if !current.is_empty() {
-                paragraphs.push(std::mem::take(&mut current));
+                paragraphs.push(mem::take(&mut current));
             }
             blank_run = true;
         } else {
@@ -2771,6 +2827,7 @@ pub fn phone2numeric(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn slugify_basic() {
@@ -2903,7 +2960,7 @@ mod tests {
 
     #[test]
     fn unique_slug_never_builds_an_empty_slug() {
-        let mut taken = std::collections::HashSet::new();
+        let mut taken = HashSet::new();
         assert_eq!(unique_slug("!!!", |s| taken.contains(s)), "untitled");
         taken.insert("untitled".to_owned());
         assert_eq!(unique_slug("???", |s| taken.contains(s)), "untitled-2");
@@ -2917,7 +2974,7 @@ mod tests {
 
     #[test]
     fn unique_slug_appends_2_when_base_taken() {
-        let mut existing = std::collections::HashSet::new();
+        let mut existing = HashSet::new();
         existing.insert("hello-world".to_owned());
         let result = unique_slug("Hello World", |s| existing.contains(s));
         assert_eq!(result, "hello-world-2");
@@ -2925,7 +2982,7 @@ mod tests {
 
     #[test]
     fn unique_slug_keeps_incrementing_until_free() {
-        let mut existing = std::collections::HashSet::new();
+        let mut existing = HashSet::new();
         for i in 1..=5 {
             let s = if i == 1 {
                 "hello".to_owned()
@@ -2940,7 +2997,7 @@ mod tests {
 
     #[tokio::test]
     async fn unique_slug_async_works() {
-        let mut existing = std::collections::HashSet::new();
+        let mut existing = HashSet::new();
         existing.insert("foo".to_owned());
         existing.insert("foo-2".to_owned());
 
@@ -3970,6 +4027,13 @@ mod tests {
         assert_eq!(escapejs("="), "\\u003D");
         assert_eq!(escapejs("-"), "\\u002D");
         assert_eq!(escapejs(";"), "\\u003B");
+    }
+
+    #[test]
+    fn escapejs_cannot_run_code_in_a_template_literal() {
+        assert_eq!(escapejs("${x}"), "\\u0024\\u007Bx}");
+        // The page itself may have a `$` before the value.
+        assert_eq!(escapejs("{x}"), "\\u007Bx}");
     }
 
     #[test]

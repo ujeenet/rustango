@@ -9,17 +9,20 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use rustango::auth::permissions;
+use rustango::testkit::sql;
+use std::env;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::core::tenant::StorageMode;
-use rustango::sql::sqlx;
+use rustango::sql::{sqlx, PgPool};
 use rustango::tenancy::{
     admin::TenantAdminBuilder, ChainResolver, HeaderResolver, SubdomainResolver, TenantPools,
 };
-use rustango::{migrate as rmig, Model};
+use rustango::{migrate as rmig, testkit, Model};
 use tower::ServiceExt;
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);
@@ -43,17 +46,14 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
-    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
+async fn pool() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
+    Some(PgPool::connect(&url).await.unwrap())
 }
 
-async fn drop_schema(pool: &rustango::sql::PgPool, name: &str) {
+async fn drop_schema(pool: &PgPool, name: &str) {
     let sql = format!(r#"DROP SCHEMA IF EXISTS "{name}" CASCADE"#);
-    rustango::testkit::sql::query(&sql)
-        .execute(pool)
-        .await
-        .unwrap();
+    sql::query(&sql).execute(pool).await.unwrap();
 }
 
 /// Define a tiny model for the per-tenant data so the admin actually
@@ -79,7 +79,7 @@ async fn no_tenant_match_returns_404() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
@@ -102,7 +102,7 @@ async fn unknown_slug_in_header_returns_404() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
@@ -132,7 +132,7 @@ async fn schema_mode_admin_dispatches_with_search_path_set() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
 
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
@@ -148,7 +148,7 @@ async fn schema_mode_admin_dispatches_with_search_path_set() {
     drop_schema(&pool, &globex_schema).await;
     let acme_slug = unique("acme");
     let globex_slug = unique("globex");
-    let mut acme_org = rustango::testkit::org_with(|o| {
+    let mut acme_org = testkit::org_with(|o| {
         o.slug = acme_slug.clone();
         o.display_name = "ACME".into();
         o.storage_mode = StorageMode::Schema;
@@ -156,7 +156,7 @@ async fn schema_mode_admin_dispatches_with_search_path_set() {
     });
     acme_org.insert(&pool.clone().into()).await.unwrap();
 
-    let mut globex_org = rustango::testkit::org_with(|o| {
+    let mut globex_org = testkit::org_with(|o| {
         o.slug = globex_slug.clone();
         o.display_name = "Globex".into();
         o.storage_mode = StorageMode::Schema;
@@ -165,7 +165,7 @@ async fn schema_mode_admin_dispatches_with_search_path_set() {
     globex_org.insert(&pool.clone().into()).await.unwrap();
     // Migrated like `migrate-tenants`: a tenant pool refuses a bare schema.
     for org in [&acme_org, &globex_org] {
-        rustango::testkit::migrate_schema_tenant(&TenantPools::new(pool.clone()), org, &url)
+        testkit::migrate_schema_tenant(&TenantPools::new(pool.clone()), org, &url)
             .await
             .expect("migrate tenant");
     }
@@ -180,18 +180,15 @@ async fn schema_mode_admin_dispatches_with_search_path_set() {
                 "label" VARCHAR(64) NOT NULL
             )"#
         );
-        rustango::testkit::sql::query(&sql)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sql::query(&sql).execute(&pool).await.unwrap();
     }
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         r#"INSERT INTO "{acme_schema}"."ten_admin_widget" (label) VALUES ('acme_only_widget')"#
     ))
     .execute(&pool)
     .await
     .unwrap();
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         r#"INSERT INTO "{globex_schema}"."ten_admin_widget" (label) VALUES ('globex_only_widget')"#
     ))
     .execute(&pool)
@@ -251,13 +248,13 @@ async fn subdomain_chain_resolves_via_host_header() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("subdomain_acme");
     let host = format!("{slug}.app.test");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.clone();
         o.display_name = "ACME".into();
         o.storage_mode = StorageMode::Database;
@@ -302,7 +299,7 @@ async fn schema_mode_admin_refuses_grant_escalation() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
     // A tenant table has no business in `public`: with an extension there it blocks the pool.
@@ -313,20 +310,20 @@ async fn schema_mode_admin_refuses_grant_escalation() {
     let schema = unique("admin_grants");
     drop_schema(&pool, &schema).await;
     let slug = unique("grants");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.clone();
         o.storage_mode = StorageMode::Schema;
         o.schema_name = Some(schema.clone());
     });
     org.insert(&pool.clone().into()).await.unwrap();
-    rustango::testkit::migrate_schema_tenant(&TenantPools::new(pool.clone()), &org, &url)
+    testkit::migrate_schema_tenant(&TenantPools::new(pool.clone()), &org, &url)
         .await
         .expect("migrate tenant");
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let tenant = pools.scoped_pool(&org).await.unwrap();
 
     let seed = |name: &str| {
-        let mut u = rustango::testkit::user();
+        let mut u = testkit::user();
         u.username = unique(name);
         u.password_hash =
             rustango::auth::passwords::hash(&secrets::password("pw-123456789")).unwrap();
@@ -337,7 +334,7 @@ async fn schema_mode_admin_refuses_grant_escalation() {
     let mut other = seed("other");
     other.insert(&tenant).await.unwrap();
     for p in [
-        rustango::auth::permissions::ACCESS_ADMIN_CODENAME,
+        permissions::ACCESS_ADMIN_CODENAME,
         "rustango_user_permissions.view",
         "rustango_user_permissions.add",
         "rustango_roles.view",
@@ -412,7 +409,7 @@ async fn schema_mode_admin_refuses_grant_escalation() {
         .collect();
     assert_eq!(held, ["rustango_user_permissions.view"]);
     // A managed role, which seeds find by name, is a superuser's to delete.
-    let seeded = rustango::auth::permissions::create_role(&unique("seeded"), "", &tenant)
+    let seeded = permissions::create_role(&unique("seeded"), "", &tenant)
         .await
         .unwrap();
     let uri = format!("/__admin/rustango_roles/{seeded}/delete");

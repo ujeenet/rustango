@@ -75,7 +75,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::extract::State;
@@ -83,7 +83,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::sql::Pool;
 
@@ -404,7 +404,7 @@ async fn handle_ready(State(state): State<HealthState>) -> Response {
 
 /// Run every readiness check: the status and the JSON body.
 async fn run_ready(state: &HealthState) -> (StatusCode, Value) {
-    let mut checks = serde_json::Map::new();
+    let mut checks = Map::new();
     let mut all_ok = true;
 
     if state.include_db_probe {
@@ -416,7 +416,7 @@ async fn run_ready(state: &HealthState) -> (StatusCode, Value) {
             // hung database could look the same, so ping.
             let recent = last_ok
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(PoisonError::into_inner)
                 .is_some_and(|at| at.elapsed() < BUSY_POOL_GRACE);
             if recent && pool.is_saturated() {
                 return Ok(());
@@ -426,9 +426,7 @@ async fn run_ready(state: &HealthState) -> (StatusCode, Value) {
             crate::sql::raw_execute_pool("SELECT 1", Vec::new(), &pool)
                 .await
                 .map_err(|e| e.to_string())?;
-            *last_ok
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
+            *last_ok.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
             Ok(())
         })
         .await;
@@ -487,7 +485,7 @@ where
 /// Add one check result to the response map. Returns `true` when the
 /// check failed, so the caller can clear the overall status.
 fn record(
-    checks: &mut serde_json::Map<String, Value>,
+    checks: &mut Map<String, Value>,
     name: &str,
     (outcome, elapsed): (Result<(), String>, Duration),
     show_errors: bool,
@@ -500,7 +498,7 @@ fn record(
             ("error", show_errors.then(|| truncate(&e, 200)))
         }
     };
-    let mut entry = serde_json::Map::new();
+    let mut entry = Map::new();
     entry.insert("status".into(), Value::String(status_str.into()));
     entry.insert("latency_ms".into(), Value::Number(latency_ms.into()));
     if let Some(err) = error_field {
@@ -523,8 +521,15 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "cache")]
+    use crate::cache::{BoxedCache, CacheError, InMemoryCache};
+    #[cfg(feature = "http-client")]
+    use crate::http::http_client::{HttpClient, RetryPolicy};
+    #[cfg(feature = "sqlite")]
+    use crate::sql::SqlitePoolOptions;
     use axum::body::Body;
     use axum::http::Request;
+    use std::sync::atomic;
     use tower::ServiceExt;
 
     fn lazy_pool() -> Pool {
@@ -542,7 +547,7 @@ mod tests {
         #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
         {
             return Pool::Sqlite(
-                crate::sql::SqlitePoolOptions::new()
+                SqlitePoolOptions::new()
                     .max_connections(1)
                     .connect_lazy("sqlite::memory:")
                     .unwrap(),
@@ -617,7 +622,7 @@ mod tests {
                 .skip_db_probe()
                 .ready_cache(cache)
                 .check("counted", move || {
-                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    seen.fetch_add(1, atomic::Ordering::SeqCst);
                     async { Ok(()) }
                 })
                 .into_router();
@@ -628,7 +633,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(app.clone().oneshot(req).await.unwrap().status(), 200);
             }
-            assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), runs);
+            assert_eq!(count.load(atomic::Ordering::SeqCst), runs);
         }
     }
 
@@ -668,7 +673,7 @@ mod tests {
                 Ok(())
             })
             .into_router();
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         let resp = app
             .oneshot(
                 Request::builder()
@@ -712,7 +717,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn ready_when_every_connection_is_busy() {
-        let sqlite = crate::sql::SqlitePoolOptions::new()
+        let sqlite = SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -739,7 +744,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn busy_pool_without_a_recent_ping_is_not_ready() {
-        let sqlite = crate::sql::SqlitePoolOptions::new()
+        let sqlite = SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -851,8 +856,8 @@ mod tests {
     #[cfg(feature = "http-client")]
     #[tokio::test]
     async fn http_probe_error_hides_url_secrets() {
-        let client = crate::http::http_client::HttpClient::builder()
-            .retry_policy(crate::http::http_client::RetryPolicy::off())
+        let client = HttpClient::builder()
+            .retry_policy(RetryPolicy::off())
             .build()
             .unwrap();
         let app = HealthRouter::new(lazy_pool())
@@ -887,15 +892,15 @@ mod tests {
     #[cfg(feature = "http-client")]
     #[tokio::test]
     async fn http_probe_counts_a_redirect_as_up() {
-        let target = axum::Router::new().route(
+        let target = Router::new().route(
             "/",
             get(|| async { (StatusCode::FOUND, [("location", "/login")]) }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let srv = tokio::spawn(async move { axum::serve(listener, target).await.unwrap() });
-        let client = crate::http::http_client::HttpClient::builder()
-            .retry_policy(crate::http::http_client::RetryPolicy::off())
+        let client = HttpClient::builder()
+            .retry_policy(RetryPolicy::off())
             .build()
             .unwrap();
         let app = HealthRouter::new(lazy_pool())
@@ -920,7 +925,6 @@ mod tests {
     #[cfg(feature = "cache")]
     #[tokio::test]
     async fn cache_probe_succeeds_with_in_memory_cache() {
-        use crate::cache::{BoxedCache, InMemoryCache};
         let cache: BoxedCache = Arc::new(InMemoryCache::new());
         let app = HealthRouter::new(lazy_pool())
             .skip_db_probe()
@@ -943,19 +947,15 @@ mod tests {
 
     /// An `InMemoryCache` that yields inside `get`, so probes interleave.
     #[cfg(feature = "cache")]
-    struct Yielding(crate::cache::InMemoryCache);
+    struct Yielding(InMemoryCache);
 
     #[cfg(feature = "cache")]
     #[async_trait::async_trait]
     impl crate::cache::Cache for Yielding {
-        async fn touch(
-            &self,
-            _: &str,
-            _: Option<std::time::Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+        async fn touch(&self, _: &str, _: Option<Duration>) -> Result<bool, CacheError> {
             Ok(false)
         }
-        async fn get(&self, key: &str) -> Result<Option<String>, crate::cache::CacheError> {
+        async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
             tokio::task::yield_now().await;
             self.0.get(key).await
         }
@@ -964,16 +964,16 @@ mod tests {
             key: &str,
             value: &str,
             ttl: Option<Duration>,
-        ) -> Result<(), crate::cache::CacheError> {
+        ) -> Result<(), CacheError> {
             self.0.set(key, value, ttl).await
         }
-        async fn delete(&self, key: &str) -> Result<(), crate::cache::CacheError> {
+        async fn delete(&self, key: &str) -> Result<(), CacheError> {
             self.0.delete(key).await
         }
-        async fn exists(&self, key: &str) -> Result<bool, crate::cache::CacheError> {
+        async fn exists(&self, key: &str) -> Result<bool, CacheError> {
             self.0.exists(key).await
         }
-        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+        async fn clear(&self) -> Result<(), CacheError> {
             self.0.clear().await
         }
     }
@@ -982,8 +982,7 @@ mod tests {
     #[cfg(feature = "cache")]
     #[tokio::test]
     async fn concurrent_cache_probes_do_not_collide() {
-        let cache: crate::cache::BoxedCache =
-            Arc::new(Yielding(crate::cache::InMemoryCache::new()));
+        let cache: BoxedCache = Arc::new(Yielding(InMemoryCache::new()));
         let app = HealthRouter::new(lazy_pool())
             .skip_db_probe()
             .show_errors()

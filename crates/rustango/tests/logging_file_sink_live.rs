@@ -9,11 +9,12 @@
 //! exists at `<dir>/<prefix>.YYYY-MM-DD` with the event line.
 
 use rustango::logging::{Rotation, Setup};
+use std::fs;
 
 #[test]
 fn with_file_actually_writes_to_disk() {
     let dir = std::env::temp_dir().join(format!("rustango_logging_test_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 
     {
         let _guard = Setup::new()
@@ -28,7 +29,7 @@ fn with_file_actually_writes_to_disk() {
         // is on disk.
     }
 
-    let entries = std::fs::read_dir(&dir)
+    let entries = fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("logging dir `{}` was never created: {e}", dir.display()))
         .filter_map(Result::ok)
         .filter(|e| e.file_name().to_string_lossy().starts_with("app."))
@@ -41,7 +42,7 @@ fn with_file_actually_writes_to_disk() {
 
     let mut found_marker = false;
     for entry in entries {
-        let body = std::fs::read_to_string(entry.path()).unwrap_or_default();
+        let body = fs::read_to_string(entry.path()).unwrap_or_default();
         if body.contains("regression-test-marker-line") {
             found_marker = true;
             break;
@@ -52,5 +53,5 @@ fn with_file_actually_writes_to_disk() {
         "marker line missing from rolling file — appender never flushed?"
     );
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }

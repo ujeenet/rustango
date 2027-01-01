@@ -13,7 +13,9 @@ use axum::Router;
 use rustango::core::tenant::Org;
 use rustango::core::{Filter, Model as _, Op, SqlValue, WhereExpr};
 use rustango::orm::audit::AuditLog;
-use rustango::sql::{sqlx, Auto, CounterPool as _, FetcherPool as _, Pool, UpdaterPool as _};
+use rustango::sql::{
+    sqlx, Auto, CounterPool as _, FetcherPool as _, Pool, SqlitePool, UpdaterPool as _,
+};
 use rustango::templates::views::{
     DeleteView, DetailView, ListView, TenantBulkActionPoolFn, UpdateView,
 };
@@ -21,7 +23,7 @@ use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
     session::SessionSecret, ChainResolver, OrgResolver, TenancyError, TenantPools,
 };
-use rustango::Model;
+use rustango::{testkit, Model};
 use tera::Tera;
 use tower::ServiceExt as _;
 
@@ -125,15 +127,11 @@ fn retag_tx_action() -> rustango::templates::views::BulkActionTxFn {
 /// The tenant app, its seeding pool, and the `(visible, hidden)` PKs.
 async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
     let url = db_url(name);
-    let pool = Pool::Sqlite(
-        rustango::sql::SqlitePool::connect(&url)
-            .await
-            .expect("tenant db"),
-    );
-    rustango::testkit::create_tables_for::<Note>(&pool)
+    let pool = Pool::Sqlite(SqlitePool::connect(&url).await.expect("tenant db"));
+    testkit::create_tables_for::<Note>(&pool)
         .await
         .expect("notes table");
-    rustango::testkit::create_tables_for::<Memo>(&pool)
+    testkit::create_tables_for::<Memo>(&pool)
         .await
         .expect("memos table");
     rustango::orm::audit::ensure_table(&pool)
@@ -155,13 +153,13 @@ async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
         }
     }
 
-    let org = rustango::testkit::org_with(|o| {
+    let org = testkit::org_with(|o| {
         o.slug = "acme".into();
         o.storage_mode = rustango::core::tenant::StorageMode::Database;
         o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(url);
     });
-    let registry = rustango::sql::SqlitePool::connect("sqlite::memory:")
+    let registry = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry");
     let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(

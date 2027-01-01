@@ -7,7 +7,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use rustango::core::SqlValue;
 use rustango::query::{DateKind, DateTimeKind, QuerySet};
 use rustango::sql::{fetch_dates_pool, fetch_datetimes_pool, Pool};
-use rustango::Model;
+use rustango::{sql, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "qsd_post")]
@@ -17,12 +17,12 @@ pub struct QsdPost {
     id: rustango::Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
-    published_at: chrono::DateTime<chrono::Utc>,
+    published_at: DateTime<Utc>,
 }
 
 async fn build_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE IF NOT EXISTS "qsd_post" (
             "id"           INTEGER PRIMARY KEY AUTOINCREMENT,
             "title"        TEXT NOT NULL,
@@ -40,10 +40,9 @@ async fn build_pool() -> Pool {
         ("d", "2025-03-22T14:00:00Z"),
         ("e", "2025-11-15T18:00:00Z"),
     ] {
-        let dt = Utc.from_utc_datetime(
-            &chrono::NaiveDateTime::parse_from_str(ts, "%Y-%m-%dT%H:%M:%SZ").unwrap(),
-        );
-        rustango::sql::raw_execute_pool(
+        let dt = Utc
+            .from_utc_datetime(&NaiveDateTime::parse_from_str(ts, "%Y-%m-%dT%H:%M:%SZ").unwrap());
+        sql::raw_execute_pool(
             r#"INSERT INTO "qsd_post" ("title", "published_at") VALUES (?, ?)"#,
             vec![SqlValue::String(title.into()), SqlValue::DateTime(dt)],
             &pool,

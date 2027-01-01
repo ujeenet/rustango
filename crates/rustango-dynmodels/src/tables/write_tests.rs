@@ -4,9 +4,11 @@
 use axum::body::{to_bytes, Body};
 use axum::http::Request;
 use axum::response::IntoResponse as _;
+use axum::Router;
 use rustango::auth::{AuthenticatedUser, UserId};
 use rustango::core::SqlValue;
 use rustango::http::api_errors::ApiError;
+use rustango::sql;
 use rustango::testkit::matrix::live_lock;
 use serde_json::{json, Map, Value};
 
@@ -109,11 +111,11 @@ async fn the_wrong_row_of_many_has_its_number() {
     }
 }
 
-async fn post(app: &axum::Router, body: &Map<String, Value>) -> (u16, Value) {
+async fn post(app: &Router, body: &Map<String, Value>) -> (u16, Value) {
     post_to(app, "/api/ud_goods", body).await
 }
 
-async fn post_to(app: &axum::Router, to: &str, body: &Map<String, Value>) -> (u16, Value) {
+async fn post_to(app: &Router, to: &str, body: &Map<String, Value>) -> (u16, Value) {
     let req = Request::post(to).header("content-type", "application/json");
     let mut req = req.body(Body::from(json!(body).to_string())).unwrap();
     let root = AuthenticatedUser::new(UserId::new(1), "root").superuser(true);
@@ -630,7 +632,7 @@ async fn many_rows_in_the_callers_transaction() {
         let (at, pool) = (p.label, p.editor.pool());
         let m = codes(&p).await;
         for commit in [false, true] {
-            let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
+            let mut tx = sql::transaction_pool(pool).await.unwrap();
             let t = &mut tx;
             m.insert_many_on(&[code("a", 1), code("b", 1)], t)
                 .await
@@ -682,7 +684,7 @@ async fn an_upsert_in_the_callers_transaction() {
         p.editor.create(&spec, "").await.unwrap();
         let m = model(&p.editor, "ud_codes").await;
         m.insert(&code("a", 1), pool).await.unwrap();
-        let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
+        let mut tx = sql::transaction_pool(pool).await.unwrap();
         m.upsert_many_on(&[code("a", 2), code("b", 2)], &["code"], &mut tx)
             .await
             .unwrap();
@@ -832,5 +834,50 @@ async fn a_text_passes_its_validators() {
         own.columns[1].validators = vec!["nothing".to_owned()];
         let e = DynModel::from_spec(&own, ReflectOptions::default(), pool).await;
         refused!(e, InvalidSpec, at);
+    }
+}
+
+/// A write that sets the soft-delete mark is saved, and says so.
+#[tokio::test]
+async fn a_write_may_set_the_mark() {
+    let _g = live_lock().lock().await;
+    for p in places("a_write_may_set_the_mark").await {
+        let (at, pool) = (p.label, p.editor.pool());
+        let m = codes(&p).await;
+        let gone = json!("2026-01-02T03:04:05Z");
+        let new = row(json!({"code": "a", "n": 1, "gone": gone}));
+        let made = m.insert(&new, pool).await;
+        let made = made.unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        assert_eq!(made.get("code"), Some(&json!("a")), "{at}");
+
+        let made = m.insert(&code("b", 1), pool).await.unwrap();
+        let key = made.get("id").and_then(Value::as_i64).unwrap();
+        let mark = row(json!({ "gone": gone }));
+        let marked = m.update(key, &mark, pool).await.unwrap();
+        let marked = marked.unwrap_or_else(|| panic!("{at}: it was saved"));
+        assert!(marked.get("gone").is_some_and(Value::is_string), "{at}");
+        // It is no live row any more.
+        let late = m.update(key, &row(json!({"n": 2})), pool).await.unwrap();
+        assert_eq!(late, None, "{at}");
+        assert_eq!(m.get(key, pool).await.unwrap(), None, "{at}");
+    }
+}
+
+/// An insert into a column that is gone tells of a changed table, as a read does.
+#[tokio::test]
+async fn an_insert_into_a_dropped_column_is_a_changed_table() {
+    let _g = live_lock().lock().await;
+    for p in places("an_insert_into_a_dropped_column_is_a_changed_table").await {
+        let (e, at, pool) = (&p.editor, p.label, p.editor.pool());
+        let old = table("ud_goods", vec![col("n", DynType::I32), text("about", 20)]);
+        e.create(&old, "").await.unwrap();
+        let was = model(e, "ud_goods").await;
+        let gone = id("n");
+        e.drop_column(&id("ud_goods"), &gone, DataLoss::Allow)
+            .await
+            .unwrap();
+        let new = row(json!({"n": 1, "about": "red"}));
+        let err = was.insert(&new, pool).await.expect_err(at);
+        assert!(err.table_changed(), "{at}: {err:?}");
     }
 }

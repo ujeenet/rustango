@@ -13,18 +13,24 @@
 //!   [`tenant_status`](crate::tenancy::TenantPools::tenant_status) fills a small
 //!   panel on the tenant's console page.
 
+use super::pools::TenantUrls;
+use super::{db_server, pools, provision, TenantDatabase};
+use crate::crypto::random;
+use crate::{error, panic_guard, text};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use crate::core::tenant::Org;
 use crate::core::Column as _;
-use crate::sql::{DatabaseName, Pool};
+use crate::sql::{schema_alias, DatabaseName, Pool};
 
 use super::error::TenancyError;
 use super::first_admin::{FirstAdmin, SetPasswordLink};
-use super::provision::StepStatus;
+use super::provision::{ProvisionRequest, StepStatus};
 
 /// What a hook returns when it fails. Any error type converts with `?`.
 pub type HookError = Box<dyn std::error::Error + Send + Sync>;
@@ -53,7 +59,7 @@ const SLUG_BASE_MAX: usize = 56;
 /// ```
 #[must_use]
 pub fn slug_from_name(name: &str) -> String {
-    let mut slug = crate::text::slugify(&crate::text::transliterate(name));
+    let mut slug = text::slugify(&text::transliterate(name));
     // `slugify` keeps non-ASCII letters when nothing else is left.
     if !slug.is_ascii() {
         slug.clear();
@@ -95,7 +101,7 @@ impl HostFrom {
         let (Self::Slug, Some(apex)) = (self, apex) else {
             return Ok(false);
         };
-        let host = super::provision::host_on_apex(slug, &apex);
+        let host = provision::host_on_apex(slug, &apex);
         Ok(super::org_host::host_claimed(registry, &host, None).await?)
     }
 }
@@ -109,8 +115,6 @@ pub(crate) const SLUG_TRIES: usize = 5;
 pub(crate) struct PickedSlug {
     name: String,
     host: HostFrom,
-    /// Set once the request's host was made from the slug.
-    apex: Option<String>,
     /// Every slug picked so far; the last is the current one.
     tried: Vec<String>,
 }
@@ -124,7 +128,6 @@ impl PickedSlug {
         Ok(Self {
             name: name.to_owned(),
             host,
-            apex: None,
             tried: vec![free_slug(registry, name, host, &[]).await?],
         })
     }
@@ -133,26 +136,18 @@ impl PickedSlug {
         self.tried.last().map_or("", String::as_str)
     }
 
-    /// The request's host is `<slug>.<apex>`.
-    pub(crate) fn host_on(&mut self, apex: String) {
-        self.apex = Some(apex);
-    }
-
     pub(crate) fn tries_left(&self) -> bool {
         self.tried.len() < SLUG_TRIES
     }
 
-    /// `request` under the next free slug, its default host included.
+    /// `request` under the next free slug; a default host follows the slug.
     pub(crate) async fn again(
         mut self,
         registry: &Pool,
-        request: &super::provision::ProvisionRequest,
-    ) -> Result<super::provision::ProvisionRequest, TenancyError> {
+        request: &ProvisionRequest,
+    ) -> Result<ProvisionRequest, TenancyError> {
         let slug = free_slug(registry, &self.name, self.host, &self.tried).await?;
         let mut out = request.clone();
-        if let Some(apex) = &self.apex {
-            out.host_pattern = Some(super::provision::host_on_apex(&slug, apex));
-        }
         self.tried.push(slug.clone());
         out.slug = slug;
         out.picked = Some(self);
@@ -189,17 +184,14 @@ where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = Result<bool, TenancyError>>,
 {
-    let random = (0..5).map(|_| format!("{base}-{}", crate::crypto::random::random_hex(4)));
-    crate::text::first_untaken(
-        crate::text::numbered_slugs(base, numbered).chain(random),
-        taken,
-    )
-    .await?
-    .ok_or_else(|| {
-        TenancyError::Naming(super::error::NamingError::SlugsTaken {
-            base: base.to_owned(),
+    let random = (0..5).map(|_| format!("{base}-{}", random::random_hex(4)));
+    text::first_untaken(text::numbered_slugs(base, numbered).chain(random), taken)
+        .await?
+        .ok_or_else(|| {
+            TenancyError::Naming(super::error::NamingError::SlugsTaken {
+                base: base.to_owned(),
+            })
         })
-    })
 }
 
 /// Whether a new tenant may not take `slug`.
@@ -211,10 +203,10 @@ async fn slug_taken(registry: &Pool, slug: String, host: HostFrom) -> Result<boo
 async fn records_of(
     registry: &Pool,
     slug: &str,
-) -> Result<Vec<super::TenantDatabase>, crate::sql::ExecError> {
+) -> Result<Vec<TenantDatabase>, crate::sql::ExecError> {
     use crate::sql::FetcherPool as _;
-    super::TenantDatabase::objects()
-        .where_(super::TenantDatabase::org_slug.eq(slug.to_owned()))
+    TenantDatabase::objects()
+        .where_(TenantDatabase::org_slug.eq(slug.to_owned()))
         .fetch(registry)
         .await
 }
@@ -238,7 +230,7 @@ pub(crate) async fn slug_lost(
 /// Whether a tenant or an open run has `slug` or its default host, or a
 /// rule refuses it.
 async fn slug_in_use(registry: &Pool, slug: &str, host: HostFrom) -> Result<bool, TenancyError> {
-    if super::provision::validate_slug_for_new(slug).is_err() {
+    if provision::validate_slug_for_new(slug).is_err() {
         return Ok(true);
     }
     let org = Org::objects()
@@ -360,7 +352,7 @@ impl DatabaseNameTemplate {
     /// The name for the tenant `slug`, with fresh random digits.
     #[must_use]
     pub fn render(&self, slug: &str) -> String {
-        self.render_with(slug, &mut crate::crypto::random::random_hex)
+        self.render_with(slug, &mut random::random_hex)
     }
 
     fn render_with(&self, slug: &str, random: &mut dyn FnMut(usize) -> String) -> String {
@@ -409,8 +401,8 @@ impl std::str::FromStr for DatabaseNameTemplate {
     }
 }
 
-impl std::fmt::Display for DatabaseNameTemplate {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for DatabaseNameTemplate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.source)
     }
 }
@@ -421,10 +413,7 @@ impl std::fmt::Display for DatabaseNameTemplate {
 /// # Errors
 /// What is wrong with it, for the operator.
 pub(crate) fn check_database_name(name: &str) -> Result<DatabaseName, String> {
-    check_database_name_with(
-        name,
-        crate::sql::schema_alias::schema_alias_rule().as_deref(),
-    )
+    check_database_name_with(name, schema_alias::schema_alias_rule().as_deref())
 }
 
 /// [`check_database_name`] against `rule` rather than the installed one.
@@ -449,11 +438,11 @@ fn check_database_name_with(
 #[derive(Clone)]
 pub(crate) enum NameRule {
     Template(DatabaseNameTemplate),
-    Code(Arc<dyn Fn(&super::provision::ProvisionRequest) -> String + Send + Sync>),
+    Code(Arc<dyn Fn(&ProvisionRequest) -> String + Send + Sync>),
 }
 
 impl NameRule {
-    fn render(&self, request: &super::provision::ProvisionRequest) -> String {
+    fn render(&self, request: &ProvisionRequest) -> String {
         match self {
             Self::Template(t) => t.render(&request.slug),
             Self::Code(f) => f(request),
@@ -476,7 +465,7 @@ struct Recorded {
     default_server: Option<String>,
 }
 
-static RECORDED: std::sync::RwLock<Option<Recorded>> = std::sync::RwLock::new(None);
+static RECORDED: RwLock<Option<Recorded>> = RwLock::new(None);
 
 /// Record `[tenancy.provision]` for this process.
 ///
@@ -491,9 +480,7 @@ pub(crate) fn set_provision_settings(
         .map(DatabaseNameTemplate::parse)
         .transpose()
         .map_err(|e| format!("[tenancy.provision] database_name: {e}"))?;
-    *RECORDED
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Recorded {
+    *RECORDED.write().unwrap_or_else(PoisonError::into_inner) = Some(Recorded {
         database_name,
         default_server: default_server
             .map(str::trim)
@@ -506,15 +493,13 @@ pub(crate) fn set_provision_settings(
 /// Forget [`set_provision_settings`], for tests.
 #[cfg(test)]
 pub(crate) fn reset_provision_settings() {
-    *RECORDED
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *RECORDED.write().unwrap_or_else(PoisonError::into_inner) = None;
 }
 
 fn recorded_template() -> Option<DatabaseNameTemplate> {
     RECORDED
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
         .and_then(|r| r.database_name.clone())
 }
@@ -523,7 +508,7 @@ fn recorded_template() -> Option<DatabaseNameTemplate> {
 pub(crate) fn default_server_setting() -> Option<String> {
     RECORDED
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
         .and_then(|r| r.default_server.clone())
 }
@@ -632,10 +617,7 @@ impl ProvisionHooks {
     /// The database name for `request` on a saved server, and whether
     /// asking again may give another: the request's own, the rule's, else
     /// the slug.
-    pub(crate) fn database_name_for(
-        &self,
-        request: &super::provision::ProvisionRequest,
-    ) -> (String, bool) {
+    pub(crate) fn database_name_for(&self, request: &ProvisionRequest) -> (String, bool) {
         if let Some(name) = &request.database_name {
             return (name.clone(), false);
         }
@@ -694,13 +676,10 @@ impl ProvisionHooks {
 
 /// Await `fut`, turning an error or a panic into its text.
 async fn run_one<T>(fut: impl Future<Output = Result<T, HookError>>) -> Result<T, String> {
-    match crate::panic_guard::catch_unwind(fut).await {
+    match panic_guard::catch_unwind(fut).await {
         Ok(Ok(v)) => Ok(v),
-        Ok(Err(e)) => Err(crate::error::display_chain(&*e).to_string()),
-        Err(p) => Err(format!(
-            "it panicked: {}",
-            crate::panic_guard::panic_message(&*p)
-        )),
+        Ok(Err(e)) => Err(error::display_chain(&*e).to_string()),
+        Err(p) => Err(format!("it panicked: {}", panic_guard::panic_message(&*p))),
     }
 }
 
@@ -757,7 +736,7 @@ struct Inner {
     org: Org,
     pool: Pool,
     registry: Pool,
-    urls: super::pools::TenantUrls,
+    urls: TenantUrls,
     first_admin: Option<FirstAdmin>,
     rerun: bool,
     server: Option<ServerAccess>,
@@ -768,8 +747,8 @@ struct Inner {
     creating: Arc<tokio::sync::RwLock<()>>,
 }
 
-impl std::fmt::Debug for ProvisionContext {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ProvisionContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProvisionContext")
             .field("slug", &self.inner.org.slug)
             .field("rerun", &self.inner.rerun)
@@ -782,7 +761,7 @@ pub(crate) struct ContextParts {
     pub(crate) org: Org,
     pub(crate) pool: Pool,
     pub(crate) registry: Pool,
-    pub(crate) urls: super::pools::TenantUrls,
+    pub(crate) urls: TenantUrls,
     pub(crate) first_admin: Option<FirstAdmin>,
     pub(crate) rerun: bool,
     pub(crate) server: Option<ServerAccess>,
@@ -790,7 +769,7 @@ pub(crate) struct ContextParts {
 }
 
 /// How long a run waits for a create its hook gave up on.
-const CREATE_SETTLES_WITHIN: std::time::Duration = std::time::Duration::from_secs(300);
+const CREATE_SETTLES_WITHIN: Duration = Duration::from_secs(300);
 
 impl ProvisionContext {
     pub(crate) fn new(
@@ -868,7 +847,7 @@ impl ProvisionContext {
                 Ok(v)
             }
             Err(e) => {
-                let cause = crate::error::display_chain(&*e).to_string();
+                let cause = error::display_chain(&*e).to_string();
                 self.emit(
                     &wire,
                     StepStatus::Failed(cause.clone()),
@@ -891,7 +870,7 @@ impl ProvisionContext {
         self.inner
             .undo
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .push(Box::new(move || Box::pin(undo())));
     }
 
@@ -953,13 +932,13 @@ impl ProvisionContext {
     #[must_use]
     pub fn database_url(&self, database: &str) -> Option<String> {
         let url = self.inner.tenant_url.as_deref()?;
-        let url = super::provision::tenant_url_on_registry_server(url, database)?;
+        let url = provision::tenant_url_on_registry_server(url, database)?;
         // Tagged as the tenant's pools are, so a purge may end its sessions.
-        Some(super::pools::tag_org_url(&self.inner.org, &url).into_owned())
+        Some(pools::tag_org_url(&self.inner.org, &url).into_owned())
     }
 
     fn render_name(&self, name: &str, own: &str) -> Result<String, HookError> {
-        let mut values: BTreeMap<String, String> = crate::sql::schema_alias::schema_alias_rule()
+        let mut values: BTreeMap<String, String> = schema_alias::schema_alias_rule()
             .and_then(|r| r.captures(own))
             .unwrap_or_default();
         values.insert("own".to_owned(), own.to_owned());
@@ -1007,8 +986,12 @@ impl ProvisionContext {
     ) -> Result<bool, HookError> {
         let admin = access
             .server
-            .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
+            .connect(db_server::ADMIN_CONNECT_TIMEOUT)
             .await?;
+        // As the tenant's own database; a fallback is logged there.
+        let registry = &self.inner.registry;
+        let (collation, _) = provision::collation_for(&admin, registry, &access.server.name).await;
+        let admin = admin.with_collation(collation);
         let done = self.create_as(&admin, access, db).await;
         admin.close().await;
         done
@@ -1024,9 +1007,9 @@ impl ProvisionContext {
         let registry = &self.inner.registry;
         let org_id = self.inner.org.id.require()?;
         let server = &access.server.name;
-        let existing = super::TenantDatabase::objects()
-            .where_(super::TenantDatabase::server_name.eq(server.clone()))
-            .where_(super::TenantDatabase::database_name.eq(db.to_string()))
+        let existing = TenantDatabase::objects()
+            .where_(TenantDatabase::server_name.eq(server.clone()))
+            .where_(TenantDatabase::database_name.eq(db.to_string()))
             .first(registry)
             .await?;
         let (record, again) = match existing {
@@ -1034,7 +1017,7 @@ impl ProvisionContext {
             other => {
                 // Refused while its tenant lives; else a dead run's, dropped.
                 if let Some(left) = other {
-                    super::provision::reclaim_record(admin, &access.server, left, &self.inner.urls)
+                    provision::reclaim_record(admin, &access.server, left, &self.inner.urls)
                         .await?
                         .or_refuse(db)?;
                 }
@@ -1093,7 +1076,7 @@ impl ProvisionContext {
         access: &ServerAccess,
         db: &DatabaseName,
         org_id: i64,
-    ) -> Result<super::TenantDatabase, HookError> {
+    ) -> Result<TenantDatabase, HookError> {
         use crate::sql::FetcherTx as _;
         let mut tx = crate::sql::own_transaction(&self.inner.registry).await?;
         Org::objects()
@@ -1101,10 +1084,10 @@ impl ProvisionContext {
             .select_for_update()
             .fetch_tx(&mut tx)
             .await?;
-        let own = super::TenantDatabase::objects()
-            .where_(super::TenantDatabase::server_name.eq(access.server.name.clone()))
-            .where_(super::TenantDatabase::database_name.eq(access.own.clone()))
-            .where_(super::TenantDatabase::made_by_app.eq(false))
+        let own = TenantDatabase::objects()
+            .where_(TenantDatabase::server_name.eq(access.server.name.clone()))
+            .where_(TenantDatabase::database_name.eq(access.own.clone()))
+            .where_(TenantDatabase::made_by_app.eq(false))
             .fetch_tx(&mut tx)
             .await?;
         if own.is_empty() {
@@ -1113,7 +1096,7 @@ impl ProvisionContext {
                 "the tenant's own database is no longer on its saved server; it was moved".into(),
             );
         }
-        let mut record = super::TenantDatabase::new(
+        let mut record = TenantDatabase::new(
             self.inner.org.slug.clone(),
             access.server.name.clone(),
             db.to_string(),
@@ -1130,18 +1113,16 @@ impl ProvisionContext {
         &self,
         access: &ServerAccess,
         db: &DatabaseName,
-        record: &super::TenantDatabase,
+        record: &TenantDatabase,
         org_id: i64,
     ) {
         let server = access.server.clone();
         let slug = self.inner.org.slug.clone();
-        let tag = super::pools::tenant_session_tag(org_id);
+        let tag = pools::tenant_session_tag(org_id);
         let registry = self.inner.registry.clone();
         let (name, record) = (db.clone(), record.clone());
         self.on_rollback(move || async move {
-            let admin = server
-                .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
-                .await?;
+            let admin = server.connect(db_server::ADMIN_CONNECT_TIMEOUT).await?;
             let admin = super::decommission::DropAdmin::of(&slug, admin)?;
             let dropped = admin.drop_app_database(&name, &tag).await;
             admin.close().await;
@@ -1172,7 +1153,7 @@ impl ProvisionContext {
                 .inner
                 .undo
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                .unwrap_or_else(PoisonError::into_inner),
         );
         undo.reverse();
         undo
@@ -1187,12 +1168,12 @@ impl ProvisionContext {
 /// Set `created` on an app database's record.
 async fn set_created(
     registry: &Pool,
-    record: &super::TenantDatabase,
+    record: &TenantDatabase,
     created: bool,
 ) -> Result<(), HookError> {
     use crate::sql::UpdaterPool as _;
-    super::TenantDatabase::objects()
-        .where_(super::TenantDatabase::id.eq(record.id.require()?))
+    TenantDatabase::objects()
+        .where_(TenantDatabase::id.eq(record.id.require()?))
         .update()
         .set("created", created)
         .execute(registry)
@@ -1202,7 +1183,7 @@ async fn set_created(
 
 /// Delete the record of a database that was not made. A record left
 /// behind is `created = false`, which a purge deletes without a drop.
-async fn forget_record(registry: &Pool, record: &super::TenantDatabase) {
+async fn forget_record(registry: &Pool, record: &TenantDatabase) {
     if let Err(e) = record.delete(registry).await {
         tracing::warn!(target: "rustango::tenancy::provision", database = %record.database_name, error = %e, "could not delete an app database's record");
     }
@@ -1251,8 +1232,8 @@ impl TenantPurged {
     }
 }
 
-impl std::fmt::Debug for TenantPurged {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for TenantPurged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TenantPurged")
             .field("slug", &self.org.slug)
             .finish_non_exhaustive()
@@ -1306,8 +1287,8 @@ impl FirstAdminRequest {
     }
 }
 
-impl std::fmt::Debug for FirstAdminRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for FirstAdminRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FirstAdminRequest")
             .field("slug", &self.org.slug)
             .field("admin", &self.admin)
@@ -1347,8 +1328,8 @@ impl AppAdmin {
     }
 }
 
-impl std::fmt::Debug for AppAdmin {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for AppAdmin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AppAdmin")
             .field("user_id", &self.user_id)
             .field("link", &self.link)
@@ -1382,8 +1363,8 @@ impl StatusRequest {
     }
 }
 
-impl std::fmt::Debug for StatusRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for StatusRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StatusRequest")
             .field("slug", &self.org.slug)
             .finish_non_exhaustive()
@@ -1439,11 +1420,11 @@ mod tests {
     fn a_slug_with_a_reserved_name_is_refused_for_new_tenants() {
         for reserved in ["public", "postgres", "template1", "mysql", "sys"] {
             assert!(
-                super::super::provision::validate_slug_for_new(reserved).is_err(),
+                provision::validate_slug_for_new(reserved).is_err(),
                 "{reserved}"
             );
         }
-        assert!(super::super::provision::validate_slug_for_new("acme").is_ok());
+        assert!(provision::validate_slug_for_new("acme").is_ok());
     }
 
     #[test]
@@ -1467,10 +1448,7 @@ mod tests {
             &"ü".repeat(100),
         ] {
             let slug = slug_from_name(name);
-            assert!(
-                super::super::provision::is_legal_slug(&slug),
-                "{name} -> {slug}"
-            );
+            assert!(provision::is_legal_slug(&slug), "{name} -> {slug}");
         }
     }
 
@@ -1559,13 +1537,13 @@ mod tests {
         hooks.set_database_name(NameRule::Template(
             DatabaseNameTemplate::parse("db_{slug_underscored}").unwrap(),
         ));
-        let r = super::super::provision::ProvisionRequest::on_server("big-co", "main");
+        let r = ProvisionRequest::on_server("big-co", "main");
         assert_eq!(hooks.database_name_for(&r), ("db_big_co".to_owned(), false));
         let r = r.with_database_name(Some("chosen".into()));
         assert_eq!(hooks.database_name_for(&r), ("chosen".to_owned(), false));
         let plain = ProvisionHooks::default();
         reset_provision_settings();
-        let r = super::super::provision::ProvisionRequest::on_server("big-co", "main");
+        let r = ProvisionRequest::on_server("big-co", "main");
         assert_eq!(plain.database_name_for(&r), ("big-co".to_owned(), false));
     }
 

@@ -1,0 +1,3 @@
+{% for link in view_links | default(value=[]) %}
+<a class="btn btn-ghost btn-sm view-link" href="{{ link.url }}">{{ link.label }}</a>
+{% endfor %}

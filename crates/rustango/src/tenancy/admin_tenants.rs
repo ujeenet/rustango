@@ -15,6 +15,8 @@
 //!
 //! [`set_admin_provisioner`]: super::provision::set_admin_provisioner
 
+use super::first_admin::Handover;
+use axum::http::request::Parts;
 use std::collections::HashMap;
 
 use axum::body::Body;
@@ -22,14 +24,16 @@ use axum::http::{Method, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 
 use crate::admin::{AdminCrumb, AdminHtml, AdminPage, AdminViewCtx};
+use crate::auth::object_permissions::is_allowed;
 use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::http::api_errors::ApiError;
 use crate::sql::Pool;
 
-use super::form_once;
 use super::provision::{self, ProvisionRequest, TenantProvisioner};
 use super::provision_store as store;
+use super::registry_audit::{self, Door};
+use super::{form_once, TenancyError};
 
 const TABLE: &str = "rustango_orgs";
 
@@ -134,12 +138,7 @@ fn org_id(path: &str) -> Option<i64> {
 /// The org `{id}` names, read as the admin's own pages read it: outside the
 /// row scope or hidden by a `view` hook it is a 404, refused by the
 /// `action` hook a 403.
-async fn scoped_org(
-    pool: &Pool,
-    parts: &axum::http::request::Parts,
-    action: &str,
-) -> Result<Org, Response> {
-    use crate::auth::object_permissions::is_allowed;
+async fn scoped_org(pool: &Pool, parts: &Parts, action: &str) -> Result<Org, Response> {
     let not_found = || StatusCode::NOT_FOUND.into_response();
     let id = org_id(parts.uri.path()).ok_or_else(not_found)?;
     let model = <Org as crate::core::Model>::SCHEMA;
@@ -163,6 +162,11 @@ async fn scoped_org(
         .await
         .map_err(|e| ApiError::page_fault("admin tenants: reading the org", &e))?
         .ok_or_else(not_found)
+}
+
+/// The app's `add` hook refuses this user, as it does the admin's own add form.
+fn may_not_add(parts: &Parts) -> Option<Response> {
+    (!is_allowed(TABLE, "add", parts, None)).then(|| StatusCode::FORBIDDEN.into_response())
 }
 
 fn requested_by() -> Option<String> {
@@ -267,6 +271,10 @@ async fn new_form(_pool: Pool, req: Request<Body>) -> Response {
     let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
         return not_admin();
     };
+    let (parts, _) = req.into_parts();
+    if let Some(refused) = may_not_add(&parts) {
+        return refused;
+    }
     let Some(p) = provision::admin_provisioner() else {
         return no_provisioner(&ctx);
     };
@@ -278,15 +286,19 @@ async fn new_submit(_pool: Pool, req: Request<Body>) -> Response {
     let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
         return not_admin();
     };
+    let (parts, body) = req.into_parts();
+    if let Some(refused) = may_not_add(&parts) {
+        return refused;
+    }
     let Some(p) = provision::admin_provisioner() else {
         return no_provisioner(&ctx);
     };
-    let host = req
-        .headers()
+    let host = parts
+        .headers
         .get(axum::http::header::HOST)
         .and_then(|v| v.to_str().ok())
         .map(ToOwned::to_owned);
-    let form = read_form(req).await;
+    let form = read_form(Request::from_parts(parts, body)).await;
     let again = |error: &str| {
         ctx.render(
             AdminPage::new(
@@ -330,6 +342,7 @@ async fn new_submit(_pool: Pool, req: Request<Body>) -> Response {
             if let Some(run_id) = form_once::twin(&registry, key.as_deref()).await {
                 return already_sent(&ctx, run_id);
             }
+            audit_failed_create(&registry, &request).await;
             let msg = e.user_facing().unwrap_or_else(|| {
                 tracing::warn!(target: "rustango::tenancy::admin", error = %e, "tenant create failed");
                 "Could not create the tenant. The run history has the details.".to_owned()
@@ -338,6 +351,7 @@ async fn new_submit(_pool: Pool, req: Request<Body>) -> Response {
         }
     };
     let run_id = run.id.get().copied().unwrap_or_default();
+    audit(&registry, &outcome.slug, "create", run_id).await;
     let mut body = html("<p>Tenant <code>")
         .push(text(&outcome.slug))
         .push(html("</code> is ready.</p>"));
@@ -350,12 +364,8 @@ async fn new_submit(_pool: Pool, req: Request<Body>) -> Response {
             tracing::warn!(target: "rustango::tenancy::admin", error = %e, "first admin handover failed");
         }
         if let Some(admin) = &outcome.first_admin {
-            body = body.push(first_admin_note(admin, handover.ttl_hours()));
-            shows_link = admin
-                .handover
-                .as_ref()
-                .and_then(super::first_admin::Handover::link)
-                .is_some();
+            body = body.push(first_admin_note(admin, &handover.valid_for()));
+            shows_link = admin.handover.as_ref().and_then(Handover::link).is_some();
         }
     }
     body = body
@@ -373,6 +383,23 @@ async fn new_submit(_pool: Pool, req: Request<Body>) -> Response {
     resp
 }
 
+/// The row of an act on tenant `slug` in run `run_id`.
+async fn audit(registry: &Pool, slug: &str, verb: &str, run_id: i64) {
+    let detail = registry_audit::entry("run_id", run_id);
+    registry_audit::tenant_or_log(registry, Door::Admin, slug, verb, detail).await;
+}
+
+/// The row of a create that failed. The org may be there all the same.
+async fn audit_failed_create(registry: &Pool, request: &ProvisionRequest) {
+    let name = registry_audit::entry("name", request.display_name.clone());
+    // No slug was typed, and the one made from the name is not known here.
+    let slug = match request.slug.as_str() {
+        "" => "*",
+        slug => slug,
+    };
+    registry_audit::record_or_log(registry, Door::Admin, TABLE, slug, "create_failed", name).await;
+}
+
 /// The answer to a second send of one form.
 fn already_sent(ctx: &AdminViewCtx, run_id: i64) -> Response {
     let body = html(
@@ -383,8 +410,7 @@ fn already_sent(ctx: &AdminViewCtx, run_id: i64) -> Response {
     ctx.render(AdminPage::new("Form already sent", body).with_crumbs(crumbs(ctx)))
 }
 
-fn first_admin_note(admin: &super::first_admin::CreatedAdmin, hours: u64) -> AdminHtml {
-    use super::first_admin::Handover;
+fn first_admin_note(admin: &super::first_admin::CreatedAdmin, valid_for: &str) -> AdminHtml {
     let user = text(&admin.username);
     match &admin.handover {
         Some(Handover::Mailed { to }) => html("<p>A set-password link for <code>")
@@ -401,9 +427,9 @@ fn first_admin_note(admin: &super::first_admin::CreatedAdmin, hours: u64) -> Adm
                 .push(html(
                     "</code>. It is shown only now, works once, and expires in ",
                 ))
-                .push(text(&hours.to_string()))
+                .push(text(valid_for))
                 .push(html(
-                    " hours.</p><p><input type=\"text\" readonly size=\"80\" value=\"",
+                    ".</p><p><input type=\"text\" readonly size=\"80\" value=\"",
                 ))
                 .push(text(link.expose()))
                 .push(html("\"></p>")),
@@ -541,6 +567,7 @@ async fn rerun_setup(pool: Pool, req: Request<Body>) -> Response {
         Err(e) => return done_page(&ctx, "Rerun setup", Err(e), None).await,
     };
     let run_id = run.id.get().copied().unwrap_or_default();
+    audit(&registry, &org.slug, "rerun_setup", run_id).await;
     let result = p.setup_in_run(run_id, &org.slug).await;
     done_page(&ctx, "Rerun setup", result, Some((&registry, run_id))).await
 }
@@ -578,12 +605,14 @@ async fn purge(pool: Pool, req: Request<Body>) -> Response {
         Err(e) => return done_page(&ctx, "Purge", Err(e), None).await,
     };
     let run_id = run.id.get().copied().unwrap_or_default();
+    // Before the outcome: a purge that stops half-way has destroyed something too.
+    audit(&registry, &org.slug, "tenant_purge", run_id).await;
     let purge_database = field(&form, "purge_database").is_some();
     let brand = p.brand_storage();
     let result = super::decommission::spawn_purge(p, run_id, org.slug, purge_database, brand)
         .await
         .unwrap_or_else(|e| {
-            Err(super::TenancyError::Validation(format!(
+            Err(TenancyError::Validation(format!(
                 "the purge task stopped: {e}"
             )))
         })
@@ -595,7 +624,7 @@ async fn purge(pool: Pool, req: Request<Body>) -> Response {
 async fn done_page(
     ctx: &AdminViewCtx,
     title: &str,
-    result: Result<(), super::TenancyError>,
+    result: Result<(), TenancyError>,
     run: Option<(&Pool, i64)>,
 ) -> Response {
     let mut body = match &result {

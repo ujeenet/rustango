@@ -3,7 +3,22 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "testkit"))]
 
+use axum::Router;
+use rustango::admin::Builder;
+#[cfg(feature = "passkey")]
+use rustango::auth::passkey;
+#[cfg(feature = "postgres")]
+use rustango::core::tenant::{BackendKind, StorageMode};
+#[cfg(feature = "jobs-postgres")]
+use rustango::jobs::DatabaseJobQueue;
+use rustango::manage::migrate;
+#[cfg(feature = "jobs-postgres")]
+use rustango::sql::DialectKind;
+use rustango::{sql, tenancy, testkit};
+use std::fs;
 use std::path::Path;
+#[cfg(feature = "jobs-postgres")]
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -69,14 +84,14 @@ async fn fresh(backend: Backend, tmp: &Path, tag: &str) -> Option<(Pool, String,
     Some((Pool::connect(&url).await.expect("connect"), url, guard))
 }
 
-async fn send(router: &axum::Router, req: Request<Body>) -> (StatusCode, String) {
+async fn send(router: &Router, req: Request<Body>) -> (StatusCode, String) {
     let res = router.clone().oneshot(req).await.unwrap();
     let status = res.status();
     let body = res.into_body().collect().await.unwrap().to_bytes();
     (status, String::from_utf8_lossy(&body).into_owned())
 }
 
-async fn get(router: &axum::Router, uri: &str) -> (StatusCode, String) {
+async fn get(router: &Router, uri: &str) -> (StatusCode, String) {
     send(
         router,
         Request::builder().uri(uri).body(Body::empty()).unwrap(),
@@ -85,11 +100,8 @@ async fn get(router: &axum::Router, uri: &str) -> (StatusCode, String) {
 }
 
 /// A tenant admin over `pool`, mounted at `/a`.
-fn tenant_admin(pool: Pool) -> axum::Router {
-    rustango::admin::Builder::new(pool)
-        .tenant_mode()
-        .admin_prefix("/a")
-        .build()
+fn tenant_admin(pool: Pool) -> Router {
+    Builder::new(pool).tenant_mode().admin_prefix("/a").build()
 }
 
 /// The tables the admin index links to.
@@ -110,7 +122,7 @@ fn listed_tables(index: &str) -> Vec<String> {
 }
 
 /// Every table the admin lists opens with a 200.
-async fn assert_listed_tables_exist(router: &axum::Router, what: &str) -> Vec<String> {
+async fn assert_listed_tables_exist(router: &Router, what: &str) -> Vec<String> {
     let (status, index) = get(router, "/").await;
     assert_eq!(status, StatusCode::OK, "{what}: index");
     let tables = listed_tables(&index);
@@ -143,7 +155,7 @@ fn assert_no_registry_tables(listed: &[String]) {
 
 /// The translations editor and export are registry-only: a 404 on a
 /// tenant admin, and nothing reaches the registry's table.
-async fn assert_no_translations_editor(router: &axum::Router, registry: &Pool) {
+async fn assert_no_translations_editor(router: &Router, registry: &Pool) {
     let post = Request::post("/rustango_translations/editor")
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Body::from("tr:en:greeting=pwned"))
@@ -170,11 +182,11 @@ async fn database_mode_tenant_admin(backend: Backend) {
     };
     let (_, tenant_url, _ten) = fresh(backend, tmp.path(), "ten").await.unwrap();
     let dir = tmp.path().join("app/migrations");
-    std::fs::create_dir_all(&dir).unwrap();
-    rustango::tenancy::migrate_registry_pool(&registry, &dir)
+    fs::create_dir_all(&dir).unwrap();
+    tenancy::migrate_registry_pool(&registry, &dir)
         .await
         .expect("registry migrate");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "t1".into();
         o.display_name = "t1".into();
         o.backend_kind = backend.kind().parse().unwrap();
@@ -185,21 +197,21 @@ async fn database_mode_tenant_admin(backend: Backend) {
         #[cfg(feature = "postgres")]
         Pool::Postgres(pg) => {
             let pools = rustango::tenancy::TenantPools::new(pg.clone());
-            let r = rustango::tenancy::migrate_tenants_db(&pools, &dir, "").await;
+            let r = tenancy::migrate_tenants_db(&pools, &dir, "").await;
             assert!(r.expect("tenants").all_ok());
             pools.scoped_pool(&org).await.unwrap()
         }
         #[cfg(feature = "mysql")]
         Pool::Mysql(my) => {
             let pools = rustango::tenancy::TenantPools::new(my.clone());
-            let r = rustango::tenancy::migrate_tenants_db(&pools, &dir, "").await;
+            let r = tenancy::migrate_tenants_db(&pools, &dir, "").await;
             assert!(r.expect("tenants").all_ok());
             pools.scoped_pool(&org).await.unwrap()
         }
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(sq) => {
             let pools = rustango::tenancy::TenantPools::new(sq.clone());
-            let r = rustango::tenancy::migrate_tenants_db(&pools, &dir, "").await;
+            let r = tenancy::migrate_tenants_db(&pools, &dir, "").await;
             assert!(r.expect("tenants").all_ok());
             pools.scoped_pool(&org).await.unwrap()
         }
@@ -215,7 +227,7 @@ async fn database_mode_tenant_admin(backend: Backend) {
     assert_no_translations_editor(&router, &registry).await;
 
     // The registry holds the translations the tenant admin no longer lists.
-    let registry_admin = rustango::admin::Builder::new(registry.clone())
+    let registry_admin = Builder::new(registry.clone())
         .registry_mode()
         .admin_prefix("/a")
         .build();
@@ -239,14 +251,12 @@ async fn single_database_admin(backend: Backend) {
         return;
     };
     let dir = tmp.path().join("app/migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let mut out = Vec::new();
-    rustango::manage::migrate::run_with_writer(&pool, &dir, ["migrate".to_owned()], &mut out)
+    migrate::run_with_writer(&pool, &dir, ["migrate".to_owned()], &mut out)
         .await
         .expect("migrate");
-    let router = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("/a")
-        .build();
+    let router = Builder::new(pool.clone()).admin_prefix("/a").build();
     // Registry-only tables are not created here, so not listed.
     let listed = assert_listed_tables_exist(&router, "single-database admin").await;
     // Shared system tables stay listed.
@@ -263,12 +273,10 @@ async fn single_database_admin(backend: Backend) {
     assert_no_passkey_admin(&router).await;
     // `migrate` creates the passkey store sign-in reads.
     #[cfg(feature = "passkey")]
-    rustango::auth::passkey::for_user(&pool, 1)
-        .await
-        .expect("passkey table");
+    passkey::for_user(&pool, 1).await.expect("passkey table");
     // ...and the job tables, so a queue needs no `ensure_table`.
     #[cfg(feature = "jobs-postgres")]
-    rustango::jobs::DatabaseJobQueue::reclaim_stuck_jobs(&pool, std::time::Duration::ZERO)
+    DatabaseJobQueue::reclaim_stuck_jobs(&pool, Duration::ZERO)
         .await
         .expect("rustango_jobs");
 }
@@ -278,13 +286,11 @@ async fn single_database_admin(backend: Backend) {
 async fn assert_passkeys_on_tenant_only(tenant: &Pool, registry: &Pool) {
     #[cfg(feature = "passkey")]
     {
-        rustango::auth::passkey::for_user(tenant, 1)
+        passkey::for_user(tenant, 1)
             .await
             .expect("tenant passkey table");
         assert!(
-            rustango::auth::passkey::for_user(registry, 1)
-                .await
-                .is_err(),
+            passkey::for_user(registry, 1).await.is_err(),
             "the registry holds a passkey table"
         );
     }
@@ -295,8 +301,7 @@ async fn assert_passkeys_on_tenant_only(tenant: &Pool, registry: &Pool) {
 async fn assert_jobs_on_tenant_only(tenant: &Pool, registry: &Pool) {
     #[cfg(feature = "jobs-postgres")]
     {
-        use rustango::jobs::DatabaseJobQueue;
-        let zero = std::time::Duration::ZERO;
+        let zero = Duration::ZERO;
         DatabaseJobQueue::reclaim_stuck_jobs(tenant, zero)
             .await
             .expect("tenant rustango_jobs");
@@ -314,7 +319,7 @@ async fn assert_jobs_on_tenant_only(tenant: &Pool, registry: &Pool) {
 }
 
 /// No admin serves passkeys: a row signs in as its `user_id`.
-async fn assert_no_passkey_admin(router: &axum::Router) {
+async fn assert_no_passkey_admin(router: &Router) {
     let (status, _) = get(router, "/rustango_webauthn_credentials").await;
     assert_eq!(
         status,
@@ -332,24 +337,20 @@ async fn bootstrap_previews_create_their_tables(backend: Backend) {
         return;
     };
     let dir = tmp.path().join("app/migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let manage = |args: &'static [&'static str]| {
         let (pool, dir) = (pool.clone(), dir.clone());
         async move {
             let mut out = Vec::new();
             let args = args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-            rustango::manage::migrate::run_with_writer(&pool, &dir, args, &mut out)
+            migrate::run_with_writer(&pool, &dir, args, &mut out)
                 .await
                 .map(|()| String::from_utf8(out).unwrap())
         }
     };
     let has_table = |t: &str| {
         let (pool, sql) = (pool.clone(), format!("SELECT 1 FROM {t} WHERE 1 = 0"));
-        async move {
-            rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
-                .await
-                .is_ok()
-        }
+        async move { sql::raw_execute_pool(&sql, Vec::new(), &pool).await.is_ok() }
     };
     manage(&["migrate"]).await.expect("migrate");
     #[allow(unused_mut)]
@@ -366,7 +367,7 @@ async fn bootstrap_previews_create_their_tables(backend: Backend) {
         "rustango_job_runs",
     ]);
     for t in &tables {
-        rustango::sql::raw_execute_pool(&format!("DROP TABLE {t}"), Vec::new(), &pool)
+        sql::raw_execute_pool(&format!("DROP TABLE {t}"), Vec::new(), &pool)
             .await
             .expect("drop");
     }
@@ -381,7 +382,7 @@ async fn bootstrap_previews_create_their_tables(backend: Backend) {
         let section = section.split("\n\n").next().unwrap();
         for stmt in section.split(";\n").map(|s| s.trim().trim_end_matches(';')) {
             if !stmt.is_empty() {
-                rustango::sql::raw_execute_pool(stmt, Vec::new(), &pool)
+                sql::raw_execute_pool(stmt, Vec::new(), &pool)
                     .await
                     .unwrap_or_else(|e| panic!("{t}: {stmt}: {e}"));
             }
@@ -402,7 +403,6 @@ async fn bootstrap_previews_create_their_tables(backend: Backend) {
 async fn migrate_adopts_an_older_jobs_table(backend: Backend) {
     #[cfg(feature = "jobs-postgres")]
     for verb in [&["migrate"][..], &["dbmigrate", "apply"]] {
-        use rustango::jobs::DatabaseJobQueue;
         let tmp = tempfile::tempdir().unwrap();
         let Some((pool, _, _db)) = fresh(backend, tmp.path(), "jobs").await else {
             eprintln!("skipping — backend URL unset");
@@ -417,19 +417,17 @@ async fn migrate_adopts_an_older_jobs_table(backend: Backend) {
             continue;
         }
         let dir = tmp.path().join("app/migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let (id, json, now) = match pool.dialect().kind() {
-            rustango::sql::DialectKind::Postgres => {
-                ("BIGSERIAL PRIMARY KEY", "JSONB", "TIMESTAMPTZ")
-            }
-            rustango::sql::DialectKind::Mysql => (
+            DialectKind::Postgres => ("BIGSERIAL PRIMARY KEY", "JSONB", "TIMESTAMPTZ"),
+            DialectKind::Mysql => (
                 "BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY",
                 "JSON",
                 "DATETIME(6)",
             ),
             _ => ("INTEGER PRIMARY KEY AUTOINCREMENT", "TEXT", "TEXT"),
         };
-        let name = if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+        let name = if pool.dialect().kind() == DialectKind::Mysql {
             "VARCHAR(255)"
         } else {
             "TEXT"
@@ -450,13 +448,13 @@ async fn migrate_adopts_an_older_jobs_table(backend: Backend) {
              VALUES ('old', '{}', 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
                 .to_owned(),
         ] {
-            rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+            sql::raw_execute_pool(&sql, Vec::new(), &pool)
                 .await
                 .unwrap_or_else(|e| panic!("{sql}: {e}"));
         }
         let mut out = Vec::new();
         let args = verb.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        rustango::manage::migrate::run_with_writer(&pool, &dir, args, &mut out)
+        migrate::run_with_writer(&pool, &dir, args, &mut out)
             .await
             .unwrap_or_else(|e| panic!("{verb:?}: {e}"));
         type Old = (
@@ -467,7 +465,7 @@ async fn migrate_adopts_an_older_jobs_table(backend: Backend) {
             Option<i32>,
             Option<i32>,
         );
-        let rows: Vec<Old> = rustango::sql::raw_query_pool(
+        let rows: Vec<Old> = sql::raw_query_pool(
             "SELECT name, queue_name, unique_key, limit_key, limit_max, budget FROM rustango_jobs",
             Vec::new(),
             &pool,
@@ -479,7 +477,7 @@ async fn migrate_adopts_an_older_jobs_table(backend: Backend) {
             [("old".to_owned(), None, None, None, None, None)],
             "{verb:?}"
         );
-        let gate: Vec<(i64,)> = rustango::sql::raw_query_pool(
+        let gate: Vec<(i64,)> = sql::raw_query_pool(
             "SELECT COUNT(*) FROM rustango_job_gate WHERE id = 1",
             Vec::new(),
             &pool,
@@ -487,7 +485,7 @@ async fn migrate_adopts_an_older_jobs_table(backend: Backend) {
         .await
         .unwrap_or_else(|e| panic!("{verb:?}: no rustango_job_gate: {e}"));
         assert_eq!(gate, [(1,)], "{verb:?}: the gate has no row");
-        let unstarted: Vec<(i64,)> = rustango::sql::raw_query_pool(
+        let unstarted: Vec<(i64,)> = sql::raw_query_pool(
             "SELECT COUNT(*) FROM rustango_jobs WHERE started_at IS NULL",
             Vec::new(),
             &pool,
@@ -498,11 +496,11 @@ async fn migrate_adopts_an_older_jobs_table(backend: Backend) {
         DatabaseJobQueue::purge_runs(&pool, &rustango::jobs::RunHistory::new())
             .await
             .unwrap_or_else(|e| panic!("{verb:?}: no rustango_job_runs: {e}"));
-        DatabaseJobQueue::purge_failed_jobs(&pool, std::time::Duration::ZERO)
+        DatabaseJobQueue::purge_failed_jobs(&pool, Duration::ZERO)
             .await
             .unwrap_or_else(|e| panic!("{verb:?}: no rustango_jobs_failed: {e}"));
         type Dead = (Option<String>, Option<i32>, Option<i32>, Option<i32>);
-        let dead: Vec<Dead> = rustango::sql::raw_query_pool(
+        let dead: Vec<Dead> = sql::raw_query_pool(
             "SELECT limit_key, limit_max, max_attempts, budget FROM rustango_jobs_failed",
             Vec::new(),
             &pool,
@@ -555,22 +553,22 @@ async fn schema_mode_tenant_admin() {
         return;
     };
     let dir = tmp.path().join("app/migrations");
-    std::fs::create_dir_all(&dir).unwrap();
-    rustango::tenancy::migrate_registry_pool(&registry, &dir)
+    fs::create_dir_all(&dir).unwrap();
+    tenancy::migrate_registry_pool(&registry, &dir)
         .await
         .expect("registry migrate");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "t1".into();
         o.display_name = "t1".into();
-        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.storage_mode = StorageMode::Schema;
+        o.backend_kind = BackendKind::Postgres;
         o.schema_name = Some("t1".into());
         o.database_url = None;
     });
     org.insert(&registry).await.unwrap();
     let pg = registry.as_postgres().expect("a Postgres pool");
     let pools = rustango::tenancy::TenantPools::new(pg.clone());
-    let report = rustango::tenancy::migrate_tenants_pg(&pools, &dir, &registry_url)
+    let report = tenancy::migrate_tenants_pg(&pools, &dir, &registry_url)
         .await
         .expect("tenants");
     assert!(report.all_ok(), "{report:?}");
@@ -609,17 +607,17 @@ async fn schema_mode_passkeys_stay_per_tenant() {
         return;
     };
     let dir = tmp.path().join("app/migrations");
-    std::fs::create_dir_all(&dir).unwrap();
-    rustango::tenancy::migrate_registry_pool(&registry, &dir)
+    fs::create_dir_all(&dir).unwrap();
+    tenancy::migrate_registry_pool(&registry, &dir)
         .await
         .expect("registry migrate");
     let mut orgs = Vec::new();
     for slug in ["pa", "pb"] {
-        let mut org = rustango::testkit::org_with(|o| {
+        let mut org = testkit::org_with(|o| {
             o.slug = slug.into();
             o.display_name = slug.into();
-            o.storage_mode = rustango::core::tenant::StorageMode::Schema;
-            o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+            o.storage_mode = StorageMode::Schema;
+            o.backend_kind = BackendKind::Postgres;
             o.schema_name = Some(slug.into());
             o.database_url = None;
         });
@@ -627,28 +625,26 @@ async fn schema_mode_passkeys_stay_per_tenant() {
         orgs.push(org);
     }
     let pools = rustango::tenancy::TenantPools::new(registry.as_postgres().unwrap().clone());
-    let report = rustango::tenancy::migrate_tenants_pg(&pools, &dir, &registry_url)
+    let report = tenancy::migrate_tenants_pg(&pools, &dir, &registry_url)
         .await
         .expect("tenants");
     assert!(report.all_ok(), "{report:?}");
     let a = pools.scoped_pool(&orgs[0]).await.unwrap();
     let b = pools.scoped_pool(&orgs[1]).await.unwrap();
-    rustango::auth::passkey::register(&a, 7, "cred-a", vec![1, 2, 3], 0, "laptop")
+    passkey::register(&a, 7, "cred-a", vec![1, 2, 3], 0, "laptop")
         .await
         .expect("enroll on tenant a");
-    assert!(rustango::auth::passkey::by_credential_id(&a, "cred-a")
+    assert!(passkey::by_credential_id(&a, "cred-a")
         .await
         .unwrap()
         .is_some());
-    let on_b = rustango::auth::passkey::by_credential_id(&b, "cred-a").await;
+    let on_b = passkey::by_credential_id(&b, "cred-a").await;
     assert!(
         matches!(on_b, Ok(None)),
         "tenant b sees a's passkey: {on_b:?}"
     );
     assert!(
-        rustango::auth::passkey::for_user(&registry, 7)
-            .await
-            .is_err(),
+        passkey::for_user(&registry, 7).await.is_err(),
         "the registry holds a passkey table"
     );
 }

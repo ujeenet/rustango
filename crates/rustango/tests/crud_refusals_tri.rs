@@ -7,6 +7,9 @@
     any(feature = "admin", feature = "tenancy")
 ))]
 
+use axum::body;
+use rustango::testkit::matrix;
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -50,10 +53,10 @@ pub struct Post {
 const CSRF: &str = "crfcrfc-csrf-token-crfcrfc-csrf-token-crfcr";
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Post::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Author>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Post>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Tag>(pool).await;
+    matrix::drop_table(pool, Post::SCHEMA.table).await;
+    matrix::fresh_table::<Author>(pool).await;
+    matrix::fresh_table::<Post>(pool).await;
+    matrix::fresh_table::<Tag>(pool).await;
 }
 
 fn app(pool: &Pool) -> axum::Router {
@@ -118,9 +121,7 @@ async fn send(pool: &Pool, method: Method, uri: &str, body: &str) -> (StatusCode
         .await
         .unwrap();
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -178,18 +179,11 @@ async fn a_bad_fk_is_a_form_error(pool: &Pool) {
 
 /// Queries and response of one JSON bulk create.
 async fn bulk_create(pool: &Pool, names: &[&str]) -> (StatusCode, String, usize) {
-    let rows: Vec<_> = names
-        .iter()
-        .map(|n| serde_json::json!({ "name": n }))
-        .collect();
+    let rows: Vec<_> = names.iter().map(|n| json!({ "name": n })).collect();
     bulk_post(pool, "/api/authors", &rows).await
 }
 
-async fn bulk_post(
-    pool: &Pool,
-    uri: &str,
-    rows: &[serde_json::Value],
-) -> (StatusCode, String, usize) {
+async fn bulk_post(pool: &Pool, uri: &str, rows: &[Value]) -> (StatusCode, String, usize) {
     use rustango::testkit::assertions::QueryCounter;
     let body = serde_json::to_string(rows).unwrap();
     QueryCounter::scope(async {
@@ -205,9 +199,7 @@ async fn bulk_post(
             .await
             .unwrap();
         let status = resp.status();
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let text = String::from_utf8_lossy(&bytes).into_owned();
         (status, text, QueryCounter::current())
     })
@@ -223,7 +215,7 @@ async fn bulk_create_reads_back_in_one_select(pool: &Pool) {
         (StatusCode::CREATED, StatusCode::CREATED),
         "{body}"
     );
-    let names: Vec<String> = serde_json::from_str::<Vec<serde_json::Value>>(&body)
+    let names: Vec<String> = serde_json::from_str::<Vec<Value>>(&body)
         .expect("JSON array")
         .iter()
         .map(|r| r["name"].as_str().unwrap_or_default().to_owned())
@@ -236,11 +228,11 @@ async fn bulk_create_reads_back_in_one_select(pool: &Pool) {
     let codes = ["m", "c", "x", "a"];
     let rows: Vec<_> = codes
         .iter()
-        .map(|c| serde_json::json!({ "code": c, "name": format!("n-{c}") }))
+        .map(|c| json!({ "code": c, "name": format!("n-{c}") }))
         .collect();
     let (status, body, _) = bulk_post(pool, "/api/tags", &rows).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let back: Vec<serde_json::Value> = serde_json::from_str(&body).expect("JSON array");
+    let back: Vec<Value> = serde_json::from_str(&body).expect("JSON array");
     let got: Vec<(&str, &str)> = back
         .iter()
         .map(|r| {

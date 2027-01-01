@@ -9,6 +9,7 @@
 use rustango::query::QuerySet;
 use rustango::sql::{fetch_with_prefetch_filtered, sqlx, Auto, ForeignKey, Pool};
 use rustango::Model;
+use std::collections::HashMap;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "pff_author")]
@@ -117,7 +118,7 @@ async fn filtered_prefetch_skips_unpublished_children() {
         }
     }
     // Ada had 2 published; Grace had 1.
-    let by_name: std::collections::HashMap<String, usize> = groups
+    let by_name: HashMap<String, usize> = groups
         .iter()
         .map(|(a, ps)| (a.name.clone(), ps.len()))
         .collect();
@@ -168,7 +169,7 @@ async fn unfiltered_child_queryset_falls_back_to_every_child() {
             .await
             .expect("prefetch filtered");
 
-    let by_name: std::collections::HashMap<String, usize> = groups
+    let by_name: HashMap<String, usize> = groups
         .iter()
         .map(|(a, ps)| (a.name.clone(), ps.len()))
         .collect();

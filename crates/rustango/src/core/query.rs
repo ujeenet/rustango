@@ -8,9 +8,12 @@
 #![deny(clippy::exhaustive_structs)]
 
 use std::borrow::Cow;
+use std::hash::Hasher;
+use std::time::Duration;
+use std::{fmt, ptr};
 
 use super::expr::Expr;
-use super::{validate::validate_value, ModelSchema, QueryError, SqlValue};
+use super::{validate::validate_value, FieldSchema, ModelSchema, QueryError, SqlValue};
 
 /// Comparison operator on a single column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -457,19 +460,6 @@ impl WhereExpr {
                         field: f.column.to_owned(),
                     });
                 };
-                // A raw LIKE casts a non-text column, as `Q::like("n", "%4%")`.
-                let like = matches!(
-                    f.op,
-                    Op::Like
-                        | Op::NotLike
-                        | Op::LikeEscaped
-                        | Op::ILike
-                        | Op::NotILike
-                        | Op::ILikeEscaped
-                );
-                if like && matches!(f.value, SqlValue::String(_)) {
-                    return Ok(());
-                }
                 check_value_type(model, field, f.op, &f.value)
             }
             Self::ColumnCompare(cf) => {
@@ -509,34 +499,34 @@ impl WhereExpr {
                 }
                 Ok(())
             }
-            // ExprCompare is used in JOIN ON predicates, where both
-            // sides usually carry their own alias. `model` is the
-            // wrong schema for the alias side, and that schema is not
-            // reachable here, so a bad column shows up at runtime.
-            Self::ExprCompare { .. } => Ok(()),
+            // A column of a joined table is an `AliasedColumn`, whose
+            // schema is not reachable here: a bad one shows up at runtime.
+            Self::ExprCompare { lhs, rhs, .. } => {
+                validate_expr_columns(model, lhs)?;
+                validate_expr_columns(model, rhs)
+            }
         }
     }
 }
 
 /// A predicate value must have its field's type. `IsNull` carries a flag,
-/// `In` a list, `JsonHasKey` a text key, and a text pattern on a JSON
-/// column matches its text, so those skip the check.
+/// `In` a list, `JsonHasKey` a text key, and a text pattern matches any
+/// column's text (`"n", "%4%"`), so those skip the check.
 ///
 /// # Errors
 /// [`QueryError::TypeMismatch`] when the value has another type.
 pub(crate) fn check_value_type(
     model: &'static ModelSchema,
-    field: &super::FieldSchema,
+    field: &FieldSchema,
     op: Op,
     value: &SqlValue,
 ) -> Result<(), QueryError> {
-    let json_text = field.ty == super::FieldType::Json
-        && matches!(value, SqlValue::String(_))
+    let pattern = matches!(value, SqlValue::String(_))
         && matches!(
             op,
             Op::Like | Op::NotLike | Op::LikeEscaped | Op::ILike | Op::NotILike | Op::ILikeEscaped
         );
-    if json_text || matches!(op, Op::IsNull | Op::In | Op::JsonHasKey) {
+    if pattern || matches!(op, Op::IsNull | Op::In | Op::JsonHasKey) {
         return Ok(());
     }
     match value.field_type() {
@@ -552,7 +542,10 @@ pub(crate) fn check_value_type(
 
 /// Walk an [`Expr`] and confirm every `Column` it names resolves on
 /// `model`. Literals and arithmetic pass straight through.
-fn validate_expr_columns(model: &'static ModelSchema, expr: &Expr) -> Result<(), QueryError> {
+pub(crate) fn validate_expr_columns(
+    model: &'static ModelSchema,
+    expr: &Expr,
+) -> Result<(), QueryError> {
     match expr {
         Expr::Literal(_) => Ok(()),
         Expr::Column(name) => {
@@ -727,7 +720,7 @@ pub struct SelectQuery {
     /// Stop the whole statement after this long, on MySQL and MariaDB. SQLite
     /// has no such limit; on Postgres the caller's transaction sets
     /// `statement_timeout`.
-    pub(crate) run_time_limit: Option<std::time::Duration>,
+    pub(crate) run_time_limit: Option<Duration>,
     /// Values selected after the columns, read by position; aggregates too.
     /// With an empty [`Self::projection`] these are the whole select list, and
     /// with neither each row is a bare `1`.
@@ -995,7 +988,7 @@ impl PartialEq for SelectQuery {
             computed,
             index_hint,
         } = self;
-        std::ptr::eq(*model, other.model)
+        ptr::eq(*model, other.model)
             && *where_clause == other.where_clause
             && *search == other.search
             && *joins == other.joins
@@ -1029,7 +1022,7 @@ impl PartialEq for Join {
             on,
             project,
         } = self;
-        std::ptr::eq(*target, other.target)
+        ptr::eq(*target, other.target)
             && *alias == other.alias
             && *kind == other.kind
             && *on == other.on
@@ -1452,7 +1445,7 @@ pub struct InsertQuery {
     pub generated: Vec<&'static str>,
     /// How long the statement waits for the table; see
     /// [`Self::table_lock_wait`](fn@Self::table_lock_wait).
-    pub table_lock_wait: Option<std::time::Duration>,
+    pub table_lock_wait: Option<Duration>,
 }
 
 /// `INSERT INTO model (columns) <source>`: rows copied by one statement,
@@ -1511,7 +1504,7 @@ impl InsertQuery {
     /// [`ExecError::is_transient`]: crate::sql::ExecError::is_transient
     /// [`SqlError::FeatureNotSupportedInDialect`]: crate::sql::SqlError::FeatureNotSupportedInDialect
     #[must_use]
-    pub fn table_lock_wait(mut self, limit: std::time::Duration) -> Self {
+    pub fn table_lock_wait(mut self, limit: Duration) -> Self {
         self.table_lock_wait = Some(limit);
         self
     }
@@ -1750,16 +1743,16 @@ struct ConflictKey<'a> {
 }
 
 impl std::hash::Hash for ConflictKey<'_> {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+    fn hash<H: Hasher>(&self, state: &mut H) {
         struct Feed<'h, H>(&'h mut H);
-        impl<H: std::hash::Hasher> std::fmt::Write for Feed<'_, H> {
-            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        impl<H: Hasher> fmt::Write for Feed<'_, H> {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
                 self.0.write(s.as_bytes());
                 Ok(())
             }
         }
         for &k in self.idx {
-            let _ = std::fmt::Write::write_fmt(&mut Feed(state), format_args!("{:?}", self.row[k]));
+            let _ = fmt::Write::write_fmt(&mut Feed(state), format_args!("{:?}", self.row[k]));
             // Never in UTF-8: ends the cell, so cells cannot run together.
             state.write_u8(0xff);
         }
@@ -1816,7 +1809,7 @@ pub struct UpdateQuery {
     pub where_clause: WhereExpr,
     /// How long the statement waits for the table; see
     /// [`Self::table_lock_wait`](fn@Self::table_lock_wait).
-    pub table_lock_wait: Option<std::time::Duration>,
+    pub table_lock_wait: Option<Duration>,
 }
 
 impl UpdateQuery {
@@ -1841,7 +1834,7 @@ impl UpdateQuery {
     /// Wait at most `limit` while another session keeps the table busy, as
     /// [`InsertQuery::table_lock_wait`](fn@InsertQuery::table_lock_wait).
     #[must_use]
-    pub fn table_lock_wait(mut self, limit: std::time::Duration) -> Self {
+    pub fn table_lock_wait(mut self, limit: Duration) -> Self {
         self.table_lock_wait = Some(limit);
         self
     }
@@ -2563,7 +2556,7 @@ pub(crate) fn aggregate_field(
     model: &'static ModelSchema,
     joins: impl Iterator<Item = (&'static str, &'static ModelSchema)> + Clone,
     name: &str,
-) -> Option<&'static crate::core::FieldSchema> {
+) -> Option<&'static FieldSchema> {
     if let Some((alias, col)) = name.split_once('.') {
         let own = (alias == model.table).then_some(model);
         let joined = || joins.clone().find(|(a, _)| *a == alias).map(|(_, m)| m);
@@ -2602,7 +2595,7 @@ impl PartialEq for AggregateQuery {
             offset,
             source,
         } = self;
-        std::ptr::eq(*model, other.model)
+        ptr::eq(*model, other.model)
             && *joins == other.joins
             && *where_clause == other.where_clause
             && *group_by == other.group_by

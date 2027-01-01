@@ -1,7 +1,10 @@
 //! Tenant-scope tables of the SSO access policy. Only a superuser adds,
 //! changes, deletes or views their rows in the admin.
 
+#[cfg(feature = "admin")]
+use crate::auth::object_permissions;
 use crate::sql::Auto;
+use chrono::{DateTime, Utc};
 
 /// One invitation to sign up through SSO: an email or a whole domain.
 #[derive(crate::Model, Debug, Clone)]
@@ -42,7 +45,7 @@ pub struct SsoInvite {
         help_text = "After this time the invite no longer works. Empty: it does not expire."
     )]
     #[rustango(verbose_name = "Expires at")]
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
     /// Empty: unlimited.
     #[rustango(help_text = "How many sign-ups may use this invite. Empty: no limit.")]
     #[rustango(verbose_name = "Max uses")]
@@ -53,7 +56,7 @@ pub struct SsoInvite {
     pub uses: i32,
     #[rustango(verbose_name = "Used at")]
     #[rustango(help_text = "When the invite was last used.")]
-    pub used_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub used_at: Option<DateTime<Utc>>,
     #[rustango(verbose_name = "Used by")]
     #[rustango(help_text = "Id of the user who last signed up with it.")]
     pub used_by: Option<i64>,
@@ -77,7 +80,7 @@ pub struct SsoInvite {
     #[rustango(auto_now_add)]
     #[rustango(verbose_name = "Created at")]
     #[rustango(help_text = "When the row was created. Set by the database.")]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
 }
 
 /// A tenant's tightening of one shared provider. Empty fields keep the
@@ -324,98 +327,98 @@ pub struct SsoLandingRule {
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_invites",
     "add",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_invites",
     "change",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_invites",
     "delete",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_shared_overrides",
     "add",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_shared_overrides",
     "change",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_shared_overrides",
     "delete",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_tenant_policy",
     "add",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_tenant_policy",
     "change",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_tenant_policy",
     "delete",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_invites",
     "view",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_shared_overrides",
     "view",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_tenant_policy",
     "view",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 // Landing rules name roles and claims.
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_landing_rules",
     "add",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_landing_rules",
     "change",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_landing_rules",
     "delete",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_landing_rules",
     "view",
-    crate::auth::object_permissions::superuser_only
+    object_permissions::superuser_only
 );
 
 /// An SSO sign-up waiting for approval. While the row exists its user cannot
@@ -460,5 +463,5 @@ pub struct SsoPendingSignup {
     #[rustango(auto_now_add)]
     #[rustango(verbose_name = "Requested at")]
     #[rustango(help_text = "When the user signed up. Set by the database.")]
-    pub requested_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub requested_at: Auto<DateTime<Utc>>,
 }

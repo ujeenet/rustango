@@ -233,8 +233,7 @@ pub(crate) fn parse_viewset_attrs(input: &DeriveInput) -> syn::Result<ViewSetAtt
                 return Ok(());
             }
             if meta.path.is_ident("ordering") {
-                let s: LitStr = meta.value()?.parse()?;
-                ordering = parse_ordering_list(&s.value());
+                ordering = parse_ordering_list(&meta.value()?.parse()?)?;
                 return Ok(());
             }
             if meta.path.is_ident("page_size") {

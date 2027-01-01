@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.99.4"
+version = "0.99.5"
 readme = "README.md"
 edition = "2021"
 rust-version = "1.94"
@@ -17,8 +17,8 @@ categories = ["web-programming", "web-programming::http-server", "database", "au
 [workspace.dependencies]
 # The library `rustango`, plus the proc-macro crate that Rust requires to be
 # separate.
-rustango-macros     = { version = "=0.99.4", path = "crates/rustango-macros" }
-rustango            = { version = "0.99.4", path = "crates/rustango" }
+rustango-macros     = { version = "=0.99.5", path = "crates/rustango-macros" }
+rustango            = { version = "0.99.5", path = "crates/rustango" }
 
 # Async runtime
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "signal", "net"] }
@@ -148,9 +148,9 @@ pedantic = { level = "warn", priority = -1 }
 [profile.dev]
 opt-level = 0
 # Line tables keep backtrace line numbers at a fraction of full debuginfo,
-# which made up most of `target/`; dependencies carry none. That frees the
-# room incremental needs. CI sets CARGO_INCREMENTAL=0 and debug 0 itself.
-incremental = true
+# which made up most of `target/`; dependencies carry none. Incremental files
+# take gigabytes, so they are off. CI sets debug 0 itself.
+incremental = false
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
@@ -158,7 +158,7 @@ debug = false
 
 [profile.test]
 opt-level = 0
-incremental = true
+incremental = false
 debug = "line-tables-only"
 
 [profile.test.package."*"]

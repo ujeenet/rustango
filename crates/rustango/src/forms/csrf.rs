@@ -33,18 +33,28 @@
 //! `admin` feature to skip both the middleware code and the cookie
 //! / rand / base64 deps.
 
+#[cfg(feature = "sessions")]
+use crate::auth::session_store::CurrentSession;
+use crate::http::api_errors::ApiError;
+use crate::http::urls;
+#[cfg(feature = "template_views")]
+use crate::templates::extensions;
+#[cfg(feature = "template_views")]
+use serde_json::Value;
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::Request;
-use axum::http::{HeaderValue, Method, Response, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode, Uri};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use rand::RngCore;
 use tower::Service;
+
+use crate::middleware::after::take_ready;
 
 /// Default cookie name set by the CSRF middleware. Distinct from
 /// the tenancy session cookies (`rustango_session` /
@@ -274,23 +284,6 @@ impl CsrfConfig {
     }
 }
 
-/// Origin-header check — defense-in-depth over the double-submit
-/// cookie. Returns `true` if the request's Origin header is allowed:
-///
-/// * No Origin header → allow (some clients / curl don't send it).
-/// * Origin's scheme **and** host match the request → allow
-///   (same-origin POST is the common case). An Origin that is not
-///   `scheme://host` — empty, the opaque `null`, a bare hostname —
-///   never counts as same-origin, and a plain `http://` Origin does
-///   not match a request that visibly arrived over TLS.
-/// * Origin matches an entry in `trusted_origins` (exact or
-///   `*.subdomain.example.com` wildcard) → allow.
-/// * Anything else → reject.
-///
-/// An empty `trusted_origins` does not skip the check: the request's
-/// own `Host` is the implicit trusted origin, so same-origin traffic
-/// passes with no configuration and a foreign Origin is rejected by
-/// default.
 /// Split an `Origin` header into `(scheme, host[:port])`.
 ///
 /// `None` when it is not `scheme://host` — an empty header, the
@@ -309,7 +302,7 @@ fn split_origin(origin: &str) -> Option<(&str, &str)> {
 /// *reject* a plain-http Origin, so a proxy that forwards neither
 /// header leaves behaviour exactly as it was rather than locking
 /// anyone out.
-fn request_is_https(h: &axum::http::HeaderMap, uri_is_https: bool) -> bool {
+fn request_is_https(h: &HeaderMap, uri_is_https: bool) -> bool {
     if uri_is_https {
         return true;
     }
@@ -331,39 +324,50 @@ fn request_is_https(h: &axum::http::HeaderMap, uri_is_https: bool) -> bool {
         .is_some_and(|v| {
             v.split(';')
                 .flat_map(|p| p.split(','))
-                .filter_map(|p| p.trim().strip_prefix("proto="))
-                .any(|p| p.trim_matches('"').eq_ignore_ascii_case("https"))
+                .filter_map(|p| p.trim().split_once('='))
+                .any(|(name, proto)| {
+                    name.eq_ignore_ascii_case("proto")
+                        && proto.trim_matches('"').eq_ignore_ascii_case("https")
+                })
         })
 }
 
+/// Origin-header check — defense-in-depth over the double-submit
+/// cookie. Returns `true` if the request's Origin header is allowed:
+///
+/// * No Origin header → allow over plain HTTP only (curl and other
+///   servers don't send it).
+/// * Origin's scheme **and** host match the request → allow
+///   (same-origin POST is the common case). An Origin that is not
+///   `scheme://host` — empty, the opaque `null`, a bare hostname —
+///   never counts as same-origin, and a plain `http://` Origin does
+///   not match a request that visibly arrived over TLS.
+/// * Origin matches an entry in `trusted_origins` (exact or
+///   `*.subdomain.example.com` wildcard) → allow.
+/// * Anything else → reject.
+///
+/// An empty `trusted_origins` does not skip the check: the request's
+/// own `Host` is the implicit trusted origin, so same-origin traffic
+/// passes with no configuration and a foreign Origin is rejected by
+/// default.
 fn origin_allowed(req: &Request<Body>, trusted: &[String]) -> bool {
     origin_allowed_in(req.headers(), uri_is_https(req.uri()), trusted)
 }
 
 /// Whether the request target names `https` (HTTP/2, or an absolute URI).
-fn uri_is_https(uri: &axum::http::Uri) -> bool {
+fn uri_is_https(uri: &Uri) -> bool {
     uri.scheme_str() == Some("https")
 }
 
 /// [`origin_allowed_in`] for a GET handshake (WebSocket): browsers always send
 /// `Origin` there, so none means a non-browser client, which no cookie rides on.
 #[cfg(feature = "websocket")]
-pub(crate) fn handshake_origin_allowed(
-    headers: &axum::http::HeaderMap,
-    trusted: &[String],
-) -> bool {
-    !headers.contains_key(axum::http::header::ORIGIN) || origin_allowed_in(headers, false, trusted)
+pub(crate) fn handshake_origin_allowed(headers: &HeaderMap, trusted: &[String]) -> bool {
+    !headers.contains_key(header::ORIGIN) || origin_allowed_in(headers, false, trusted)
 }
 
-fn origin_allowed_in(
-    headers: &axum::http::HeaderMap,
-    uri_is_https: bool,
-    trusted: &[String],
-) -> bool {
-    let Some(origin) = headers
-        .get(axum::http::header::ORIGIN)
-        .and_then(|h| h.to_str().ok())
-    else {
+fn origin_allowed_in(headers: &HeaderMap, uri_is_https: bool, trusted: &[String]) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|h| h.to_str().ok()) else {
         // No Origin header. Over TLS this is refused: unsigned
         // double-submit alone is forgeable by anyone who can write a
         // cookie on the parent domain — XSS on a sibling subdomain, a
@@ -378,10 +382,7 @@ fn origin_allowed_in(
         return !request_is_https(headers, uri_is_https);
     };
     // Same-origin: Origin's scheme AND host must match the request.
-    if let Some(host) = headers
-        .get(axum::http::header::HOST)
-        .and_then(|h| h.to_str().ok())
-    {
+    if let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) {
         // An Origin that is not `scheme://host` is not same-origin.
         // Never compare the raw header against Host: `Origin: example.com`,
         // or the opaque `Origin: null` a sandboxed iframe sends, could match.
@@ -430,8 +431,8 @@ fn origin_allowed_in(
 /// that reads as flaky rather than as a config problem.
 fn wildcard_matches(authority: &str, wild: &str) -> bool {
     let (Some((host, _)), Some((wild_host, _))) = (
-        crate::http::urls::split_host_port(authority),
-        crate::http::urls::split_host_port(wild),
+        urls::split_host_port(authority),
+        urls::split_host_port(wild),
     ) else {
         return false;
     };
@@ -655,7 +656,7 @@ where
         let cfg = Arc::clone(&self.cfg);
         let secure_from = self.secure_from;
         let reject = self.reject.clone();
-        let mut inner = self.inner.clone();
+        let mut inner = take_ready(&mut self.inner);
         match self.source {
             TokenSource::Cookie => {}
             #[cfg(feature = "sessions")]
@@ -665,10 +666,8 @@ where
                         let report = is_browser_report(&req, &cfg.report_paths);
                         let expected = req
                             .extensions()
-                            .get::<crate::auth::session_store::CurrentSession>()
-                            .and_then(
-                                crate::auth::session_store::CurrentSession::existing_csrf_token,
-                            );
+                            .get::<CurrentSession>()
+                            .and_then(CurrentSession::existing_csrf_token);
                         match check_request(req, &cfg, expected.as_deref(), report, &reject).await {
                             Ok(req) => req,
                             Err(refused) => return Ok(refused),
@@ -751,7 +750,8 @@ where
                 // and the stored cookie disagreed, and their first submit was
                 // a 403. Reloading masked it, which is why it survived: only
                 // brand-new visitors ever saw it.
-                if cookie_value.is_none()
+                // An empty cookie never matches, so it is replaced too.
+                if cookie_value.as_deref().is_none_or(str::is_empty)
                     && !nested
                     && !sets_cookie(&response, &cfg.cookie_name)
                     && !is_publicly_cacheable(response.headers())
@@ -759,9 +759,7 @@ where
                     let cookie_str =
                         CsrfCookieSpec::of(&cfg, secure_from).set_cookie(&mint_token());
                     if let Ok(hv) = HeaderValue::from_str(&cookie_str) {
-                        response
-                            .headers_mut()
-                            .append(axum::http::header::SET_COOKIE, hv);
+                        response.headers_mut().append(header::SET_COOKIE, hv);
                     }
                 }
                 Ok(response)
@@ -797,9 +795,9 @@ fn is_token_api_call(req: &Request<Body>, cfg: &CsrfConfig) -> bool {
 
 /// Whether any cookie other than `name` rides on the request; an
 /// unreadable `Cookie` header counts as one.
-fn has_cookie_besides(headers: &axum::http::HeaderMap, name: &str) -> bool {
+fn has_cookie_besides(headers: &HeaderMap, name: &str) -> bool {
     headers
-        .get_all(axum::http::header::COOKIE)
+        .get_all(header::COOKIE)
         .iter()
         .any(|h| match h.to_str() {
             Ok(raw) => raw.split(';').any(|pair| {
@@ -822,7 +820,7 @@ async fn check_request(
     // Origin-header defense-in-depth. Always runs; an empty
     // `trusted_origins` means same-host only. A report
     // only logs, so one sent without an Origin is taken.
-    let no_origin = !req.headers().contains_key(axum::http::header::ORIGIN);
+    let no_origin = !req.headers().contains_key(header::ORIGIN);
     if !((report && no_origin) || origin_allowed(&req, &cfg.trusted_origins)) {
         return Err(reject.respond(CsrfFailure::Origin));
     }
@@ -861,9 +859,9 @@ async fn check_request(
     let mut limited = Request::new(body);
     *limited.extensions_mut() = parts.extensions.clone();
     cap_an_unbounded_read(&mut limited);
-    let bytes = axum::RequestExt::extract::<axum::body::Bytes, _>(limited)
+    let bytes = axum::RequestExt::extract::<Bytes, _>(limited)
         .await
-        .map_err(|r| crate::http::api_errors::ApiError::refused_body(r.status(), &r.body_text()))?;
+        .map_err(|r| ApiError::refused_body(r.status(), &r.body_text()))?;
     let form_token = read_form_field(&bytes, CSRF_FORM_FIELD);
     if !tokens_match(expected, form_token.as_deref()) {
         return Err(reject.respond(CsrfFailure::Token));
@@ -876,7 +874,7 @@ const MULTIPART_TOKEN_CAP: usize = 64 * 1024;
 
 /// The boundary of a `multipart/form-data` request.
 fn multipart_boundary(req: &Request<Body>) -> Option<String> {
-    let ct = req.headers().get(axum::http::header::CONTENT_TYPE)?;
+    let ct = req.headers().get(header::CONTENT_TYPE)?;
     multer::parse_boundary(ct.to_str().ok()?).ok()
 }
 
@@ -888,10 +886,9 @@ async fn read_multipart_token(
     req: Request<Body>,
     boundary: String,
 ) -> Result<(Option<String>, Request<Body>), Response<Body>> {
-    use axum::response::IntoResponse as _;
     use http_body::Body as _;
     let (parts, mut rest) = req.into_parts();
-    let (mut seen, mut read, mut failed) = (Vec::<axum::body::Bytes>::new(), 0, None);
+    let (mut seen, mut read, mut failed) = (Vec::<Bytes>::new(), 0, None);
     let head = futures_util::stream::poll_fn(|cx| loop {
         if read >= MULTIPART_TOKEN_CAP || failed.is_some() {
             return Poll::Ready(None);
@@ -923,9 +920,9 @@ async fn read_multipart_token(
     drop(form);
     if let Some(e) = failed {
         return Err(if crate::http::body::over_cap(&e) {
-            crate::http::api_errors::ApiError::refused_body(StatusCode::PAYLOAD_TOO_LARGE, "")
+            ApiError::refused_body(StatusCode::PAYLOAD_TOO_LARGE, "")
         } else {
-            StatusCode::BAD_REQUEST.into_response()
+            ApiError::rejection(StatusCode::BAD_REQUEST, "the form could not be read")
         });
     }
     // One chunk goes on as is; copying it would double a big one.
@@ -949,7 +946,7 @@ fn cap_an_unbounded_read(req: &mut Request) {
         return;
     }
     // axum keeps the limit private: read it as the bound it puts on an unsized body.
-    let empty = futures_util::stream::empty::<Result<axum::body::Bytes, Infallible>>();
+    let empty = futures_util::stream::empty::<Result<Bytes, Infallible>>();
     let mut probe = Request::new(Body::from_stream(empty));
     *probe.extensions_mut() = req.extensions().clone();
     let probe = probe.with_limited_body();
@@ -964,9 +961,7 @@ fn cap_an_unbounded_read(req: &mut Request) {
 /// `true` when `path` is under any configured exempt prefix, by whole
 /// segment, so `/beacon` does not exempt `/beacon-admin`.
 fn path_is_exempt(path: &str, prefixes: &[String]) -> bool {
-    prefixes
-        .iter()
-        .any(|p| crate::http::urls::path_under_prefix(path, p))
+    prefixes.iter().any(|p| urls::path_under_prefix(path, p))
 }
 
 /// Whether `m` is exempt from CSRF token enforcement: a safe method. The
@@ -975,7 +970,7 @@ fn path_is_exempt(path: &str, prefixes: &[String]) -> bool {
 fn method_is_csrf_exempt(m: &Method, cfg: &CsrfConfig) -> bool {
     match m.as_str() {
         "QUERY" => !cfg.require_csrf_on_query,
-        name => crate::http::urls::is_safe_method(name),
+        name => urls::is_safe_method(name),
     }
 }
 
@@ -985,19 +980,14 @@ fn method_is_csrf_exempt(m: &Method, cfg: &CsrfConfig) -> bool {
 /// token into its template keeps the value it rendered.
 /// `true` when a shared cache may store the response (`Cache-Control:
 /// public`). A `Set-Cookie` on it would hand one token to every visitor.
-pub(crate) fn is_publicly_cacheable(headers: &axum::http::HeaderMap) -> bool {
-    headers
-        .get_all(axum::http::header::CACHE_CONTROL)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .any(|d| d.trim().eq_ignore_ascii_case("public"))
+pub(crate) fn is_publicly_cacheable(headers: &HeaderMap) -> bool {
+    crate::http::vary::has_directive(headers, "public")
 }
 
 fn sets_cookie<B>(response: &Response<B>, name: &str) -> bool {
     response
         .headers()
-        .get_all(axum::http::header::SET_COOKIE)
+        .get_all(header::SET_COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .any(|v| {
@@ -1012,7 +1002,7 @@ fn read_csrf_cookie(req: &Request<Body>, name: &str) -> Option<String> {
     read_csrf_cookie_from_headers(req.headers(), name)
 }
 
-fn read_csrf_cookie_from_headers(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
+fn read_csrf_cookie_from_headers(headers: &HeaderMap, name: &str) -> Option<String> {
     crate::http::cookies::cookie_from_headers(headers, name).map(str::to_owned)
 }
 
@@ -1033,11 +1023,7 @@ fn is_browser_report(req: &Request<Body>, report_paths: &[String]) -> bool {
 
 /// The lowercased `Content-Type` without its parameters.
 fn media_type(req: &Request<Body>) -> Option<String> {
-    let ct = req
-        .headers()
-        .get(axum::http::header::CONTENT_TYPE)?
-        .to_str()
-        .ok()?;
+    let ct = req.headers().get(header::CONTENT_TYPE)?.to_str().ok()?;
     Some(crate::http::content_negotiation::media_type(ct))
 }
 
@@ -1108,10 +1094,7 @@ fn is_minted_token(t: &str) -> bool {
 /// CSRF validation, and only the second attempt would succeed.
 /// `ensure_token` makes the first GET idempotent.
 #[must_use]
-pub fn ensure_token(
-    headers: &axum::http::HeaderMap,
-    cookie_name: &str,
-) -> (String, Option<String>) {
+pub fn ensure_token(headers: &HeaderMap, cookie_name: &str) -> (String, Option<String>) {
     // No layer config here, so `Secure` follows the session cookie policy:
     // the boot override, else the prod tier.
     ensure_token_for(headers, &CsrfCookieSpec::session_policy(cookie_name))
@@ -1121,16 +1104,13 @@ pub fn ensure_token(
 /// on this request.
 #[cfg(feature = "admin")]
 pub(crate) fn ensure_token_under_layer(
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     extensions: &axum::http::Extensions,
 ) -> (String, Option<String>) {
     ensure_token_for(headers, &CsrfCookieSpec::active(extensions))
 }
 
-fn ensure_token_for(
-    headers: &axum::http::HeaderMap,
-    spec: &CsrfCookieSpec,
-) -> (String, Option<String>) {
+fn ensure_token_for(headers: &HeaderMap, spec: &CsrfCookieSpec) -> (String, Option<String>) {
     // Reuse only a token this module could have minted. A sibling
     // subdomain can plant any cookie value, and the token is rendered
     // into pages.
@@ -1156,45 +1136,35 @@ fn ensure_token_for(
 /// on the [`CsrfLayer`] middleware. Using the layer *and* seeding the
 /// token in the handler would set two conflicting cookies.
 #[must_use]
-pub fn verify_form_token(headers: &axum::http::HeaderMap, submitted: Option<&str>) -> bool {
-    verify_form_token_named((None, headers), CSRF_COOKIE, submitted)
+pub fn verify_form_token(headers: &HeaderMap, submitted: Option<&str>) -> bool {
+    verify_form_token_named((None, headers), (CSRF_COOKIE, &[]), submitted)
 }
 
-/// [`verify_form_token`] with the request target: an Origin-less POST is
-/// refused over TLS only, as the layer does.
-#[cfg(all(feature = "admin-sso", feature = "totp"))]
-pub(crate) fn verify_form_token_at(
-    uri: &axum::http::Uri,
-    headers: &axum::http::HeaderMap,
-    submitted: Option<&str>,
-) -> bool {
-    verify_form_token_named((Some(uri), headers), CSRF_COOKIE, submitted)
-}
-
-/// [`verify_form_token_at`] against the cookie of the CSRF layer on this
-/// request, so it checks the cookie [`ensure_token_under_layer`] set.
+/// [`verify_form_token`] as the CSRF layer on this request checks it: its
+/// cookie, which [`ensure_token_under_layer`] set, and its trusted origins.
+/// An Origin-less POST is refused over TLS only.
 #[cfg(feature = "admin")]
 pub(crate) fn verify_form_token_under_layer(
-    (uri, headers): (&axum::http::Uri, &axum::http::HeaderMap),
+    (uri, headers): (&Uri, &HeaderMap),
     extensions: &axum::http::Extensions,
     submitted: Option<&str>,
 ) -> bool {
     let name = CsrfCookieSpec::active(extensions).name;
-    verify_form_token_named((Some(uri), headers), &name, submitted)
+    let trusted = extensions
+        .get::<ActiveCsrf>()
+        .map_or(&[][..], |a| &a.cfg.trusted_origins);
+    verify_form_token_named((Some(uri), headers), (&name, trusted), submitted)
 }
 
 /// `uri` is `None` when the scheme is unknown: then an Origin is required.
 fn verify_form_token_named(
-    (uri, headers): (Option<&axum::http::Uri>, &axum::http::HeaderMap),
-    cookie_name: &str,
+    (uri, headers): (Option<&Uri>, &HeaderMap),
+    (cookie_name, trusted): (&str, &[String]),
     submitted: Option<&str>,
 ) -> bool {
     let origin_ok = match uri {
-        Some(uri) => origin_allowed_in(headers, uri_is_https(uri), &[]),
-        None => {
-            headers.contains_key(axum::http::header::ORIGIN)
-                && origin_allowed_in(headers, false, &[])
-        }
+        Some(uri) => origin_allowed_in(headers, uri_is_https(uri), trusted),
+        None => headers.contains_key(header::ORIGIN) && origin_allowed_in(headers, false, trusted),
     };
     if !origin_ok {
         return false;
@@ -1216,8 +1186,8 @@ fn tokens_match(cookie: Option<&str>, submitted: Option<&str>) -> bool {
     }
 }
 
-fn csrf_failed(detail: &'static str) -> crate::http::api_errors::ApiError {
-    use crate::http::api_errors::{ApiError, ErrorCode};
+fn csrf_failed(detail: &'static str) -> ApiError {
+    use crate::http::api_errors::ErrorCode;
     ApiError::from_code(ErrorCode::CsrfFailed, detail)
 }
 
@@ -1290,10 +1260,7 @@ use crate::text::html_escape as html_escape_attr;
 /// ```
 #[cfg(feature = "template_views")]
 #[must_use]
-pub fn stamp_into_context(
-    headers: &axum::http::HeaderMap,
-    ctx: &mut tera::Context,
-) -> Option<String> {
+pub fn stamp_into_context(headers: &HeaderMap, ctx: &mut tera::Context) -> Option<String> {
     stamp_named_into_context(headers, CSRF_COOKIE, ctx)
 }
 
@@ -1302,7 +1269,7 @@ pub fn stamp_into_context(
 #[cfg(feature = "template_views")]
 #[must_use]
 pub fn stamp_named_into_context(
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     cookie_name: &str,
     ctx: &mut tera::Context,
 ) -> Option<String> {
@@ -1313,13 +1280,13 @@ pub fn stamp_named_into_context(
 /// already sets for `spec` is reused, so no second, conflicting cookie.
 #[cfg(feature = "template_views")]
 pub(crate) fn stamp_onto_response(
-    request: &axum::http::HeaderMap,
-    response: &axum::http::HeaderMap,
+    request: &HeaderMap,
+    response: &HeaderMap,
     spec: &CsrfCookieSpec,
     ctx: &mut tera::Context,
 ) -> Option<String> {
     let set = response
-        .get_all(axum::http::header::SET_COOKIE)
+        .get_all(header::SET_COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .filter_map(|v| v.split(';').next()?.split_once('='))
@@ -1340,7 +1307,7 @@ pub(crate) fn stamp_onto_response(
 /// [`stamp_named_into_context`] for a known cookie spec, e.g. the active layer's.
 #[cfg(feature = "template_views")]
 pub(crate) fn stamp_cookie_into_context(
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     spec: &CsrfCookieSpec,
     ctx: &mut tera::Context,
 ) -> Option<String> {
@@ -1368,19 +1335,16 @@ pub(crate) fn stamp_cookie_into_context(
 /// doesn't blow up on accidental wiring.
 #[cfg(feature = "template_views")]
 pub fn register_csrf_filter(tera: &mut tera::Tera) {
-    tera.register_filter(
-        "csrf_input",
-        crate::templates::extensions::adapt_filter(csrf_input_filter),
-    );
+    tera.register_filter("csrf_input", extensions::adapt_filter(csrf_input_filter));
 }
 
 #[cfg(feature = "template_views")]
 fn csrf_input_filter(
-    value: &serde_json::Value,
-    _: &std::collections::HashMap<String, serde_json::Value>,
-) -> crate::templates::extensions::Result<serde_json::Value> {
+    value: &Value,
+    _: &std::collections::HashMap<String, Value>,
+) -> extensions::Result<Value> {
     if let Some(s) = value.as_str() {
-        Ok(serde_json::Value::String(csrf_input_html(s)))
+        Ok(Value::String(csrf_input_html(s)))
     } else {
         Ok(value.clone())
     }
@@ -1389,19 +1353,29 @@ fn csrf_input_filter(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::signed_cookie;
+    use crate::crypto::internal;
+    #[cfg(feature = "_http_layers")]
+    use crate::middleware::body_limit::BodyLimitLayer;
+    use axum::extract::DefaultBodyLimit;
+    #[cfg(feature = "_http_layers")]
+    use axum::Form;
+    use axum::{body, routing, Router};
+    #[cfg(feature = "_http_layers")]
+    use std::sync::atomic;
+    #[cfg(feature = "_http_layers")]
+    use std::sync::atomic::AtomicUsize;
 
     /// Build a POST with the given Origin/Host, optionally over TLS.
     fn post(origin: Option<&str>, host: &str, https: bool) -> Request<Body> {
         let mut b = Request::builder().method(Method::POST).uri("/forms/submit");
         if let Some(o) = origin {
-            b = b.header(axum::http::header::ORIGIN, o);
+            b = b.header(header::ORIGIN, o);
         }
         if https {
             b = b.header("x-forwarded-proto", "https");
         }
-        b.header(axum::http::header::HOST, host)
-            .body(Body::empty())
-            .unwrap()
+        b.header(header::HOST, host).body(Body::empty()).unwrap()
     }
 
     /// The default config must reject a cross-origin POST.
@@ -1445,6 +1419,21 @@ mod tests {
             origin_allowed(&post(None, "app.example.com", false), &empty),
             "no Origin over plain http stays allowed"
         );
+    }
+
+    /// RFC 7239 parameter names have no case.
+    #[test]
+    fn forwarded_proto_says_https_in_any_case() {
+        for (value, https) in [
+            ("proto=https;for=192.0.2.1", true),
+            ("For=192.0.2.1;Proto=\"HTTPS\"", true),
+            ("for=192.0.2.1;proto=http", false),
+            ("for=https", false),
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert("forwarded", value.parse().unwrap());
+            assert_eq!(request_is_https(&h, false), https, "{value}");
+        }
     }
 
     /// A wildcard entry covers a non-default port. Matching the raw
@@ -1542,16 +1531,10 @@ mod tests {
 
     #[test]
     fn ct_eq_matches_eq() {
-        assert!(crate::crypto::internal::constant_time_compare(
-            b"abc", b"abc"
-        ));
-        assert!(!crate::crypto::internal::constant_time_compare(
-            b"abc", b"abd"
-        ));
-        assert!(!crate::crypto::internal::constant_time_compare(
-            b"abc", b"abcd"
-        ));
-        assert!(crate::crypto::internal::constant_time_compare(b"", b""));
+        assert!(internal::constant_time_compare(b"abc", b"abc"));
+        assert!(!internal::constant_time_compare(b"abc", b"abd"));
+        assert!(!internal::constant_time_compare(b"abc", b"abcd"));
+        assert!(internal::constant_time_compare(b"", b""));
     }
 
     #[test]
@@ -1593,11 +1576,11 @@ mod tests {
         // each test in its own process, so this is ours to set. If
         // something did get there first, only assert when the policy it
         // chose is the one this test is about.
-        let ours = crate::auth::signed_cookie::set_secure_cookies(true);
-        if !ours && !crate::auth::signed_cookie::secure_cookies() {
+        let ours = signed_cookie::set_secure_cookies(true);
+        if !ours && !signed_cookie::secure_cookies() {
             return;
         }
-        let headers = axum::http::HeaderMap::new();
+        let headers = HeaderMap::new();
         let (_token, set_cookie) = ensure_token(&headers, CSRF_COOKIE);
         let cookie = set_cookie.expect("no cookie in the request, so one is minted");
         assert!(
@@ -1610,9 +1593,9 @@ mod tests {
     /// reused — it is rendered into pages, `<script>` included.
     #[test]
     fn ensure_token_replaces_a_planted_cookie() {
-        let mut headers = axum::http::HeaderMap::new();
+        let mut headers = HeaderMap::new();
         headers.insert(
-            axum::http::header::COOKIE,
+            header::COOKIE,
             "rustango_csrf=</script><svg/onload=alert(1)>"
                 .parse()
                 .unwrap(),
@@ -1622,9 +1605,9 @@ mod tests {
         assert!(set_cookie.is_some(), "the planted cookie is overwritten");
 
         let good = mint_token();
-        let mut headers = axum::http::HeaderMap::new();
+        let mut headers = HeaderMap::new();
         headers.insert(
-            axum::http::header::COOKIE,
+            header::COOKIE,
             format!("rustango_csrf={good}").parse().unwrap(),
         );
         assert_eq!(ensure_token(&headers, CSRF_COOKIE), (good, None));
@@ -1728,9 +1711,9 @@ mod tests {
 
     #[test]
     fn verify_form_token_matches_cookie_constant_time() {
-        let mut headers = axum::http::HeaderMap::new();
+        let mut headers = HeaderMap::new();
         headers.insert(
-            axum::http::header::COOKIE,
+            header::COOKIE,
             format!("{CSRF_COOKIE}=tok-abc123; other=x")
                 .parse()
                 .unwrap(),
@@ -1743,17 +1726,14 @@ mod tests {
         // Missing form token → reject.
         assert!(!verify_form_token(&headers, None));
         // Missing cookie entirely → reject.
-        let mut empty = axum::http::HeaderMap::new();
+        let mut empty = HeaderMap::new();
         same_origin(&mut empty);
         assert!(!verify_form_token(&empty, Some("tok-abc123")));
     }
 
-    fn same_origin(h: &mut axum::http::HeaderMap) {
-        h.insert(axum::http::header::HOST, "app.example.com".parse().unwrap());
-        h.insert(
-            axum::http::header::ORIGIN,
-            "http://app.example.com".parse().unwrap(),
-        );
+    fn same_origin(h: &mut HeaderMap) {
+        h.insert(header::HOST, "app.example.com".parse().unwrap());
+        h.insert(header::ORIGIN, "http://app.example.com".parse().unwrap());
     }
 
     /// An empty cookie with an empty token is refused on
@@ -1761,19 +1741,16 @@ mod tests {
     #[tokio::test]
     async fn an_empty_cookie_and_empty_token_are_refused() {
         use tower::ServiceExt as _;
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(
-            axum::http::header::COOKIE,
-            format!("{CSRF_COOKIE}=").parse().unwrap(),
-        );
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, format!("{CSRF_COOKIE}=").parse().unwrap());
         same_origin(&mut headers);
         let mut passed = Vec::new();
         if verify_form_token(&headers, Some("")) {
             passed.push("verify_form_token");
         }
 
-        let app = axum::Router::new()
-            .route("/save", axum::routing::post(|| async { "saved" }))
+        let app = Router::new()
+            .route("/save", routing::post(|| async { "saved" }))
             .layer(layer());
         let send = |req: Request<Body>| app.clone().oneshot(req);
         let base = || {
@@ -1799,16 +1776,14 @@ mod tests {
     async fn refusals_follow_the_layer_rejection() {
         use tower::ServiceExt as _;
         let send = |layer: CsrfLayer| async move {
-            let app = axum::Router::new()
-                .route("/save", axum::routing::post(|| async { "saved" }))
+            let app = Router::new()
+                .route("/save", routing::post(|| async { "saved" }))
                 .layer(layer);
             let req = Request::builder().method("POST").uri("/save");
             let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
             let status = res.status();
             let ct = res.headers()["content-type"].to_str().unwrap().to_owned();
-            let body = axum::body::to_bytes(res.into_body(), 1 << 16)
-                .await
-                .unwrap();
+            let body = body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
             (status, ct, String::from_utf8(body.to_vec()).unwrap())
         };
         let (status, ct, body) = send(layer()).await;
@@ -1835,14 +1810,14 @@ mod tests {
     #[test]
     fn verify_form_token_checks_origin() {
         let with = |origin: Option<&str>, proto: Option<&str>| {
-            let mut h = axum::http::HeaderMap::new();
+            let mut h = HeaderMap::new();
             h.insert(
-                axum::http::header::COOKIE,
+                header::COOKIE,
                 format!("{CSRF_COOKIE}=tok").parse().unwrap(),
             );
-            h.insert(axum::http::header::HOST, "t01.example.com".parse().unwrap());
+            h.insert(header::HOST, "t01.example.com".parse().unwrap());
             if let Some(o) = origin {
-                h.insert(axum::http::header::ORIGIN, o.parse().unwrap());
+                h.insert(header::ORIGIN, o.parse().unwrap());
             }
             if let Some(p) = proto {
                 h.insert("x-forwarded-proto", p.parse().unwrap());
@@ -1875,7 +1850,7 @@ mod tests {
     #[cfg(feature = "template_views")]
     #[test]
     fn stamp_into_context_stamps_both_keys_and_returns_set_cookie_on_fresh() {
-        let headers = axum::http::HeaderMap::new(); // no cookie → fresh mint
+        let headers = HeaderMap::new(); // no cookie → fresh mint
         let mut ctx = tera::Context::new();
         let set_cookie = stamp_into_context(&headers, &mut ctx);
 
@@ -1898,12 +1873,10 @@ mod tests {
     #[cfg(feature = "template_views")]
     #[test]
     fn stamp_into_context_reuses_existing_cookie_no_set_cookie() {
-        let mut headers = axum::http::HeaderMap::new();
+        let mut headers = HeaderMap::new();
         headers.insert(
-            axum::http::header::COOKIE,
-            axum::http::HeaderValue::from_static(
-                "rustango_csrf=fixed_value-fixed_value-fixed_value-fixed_v",
-            ),
+            header::COOKIE,
+            HeaderValue::from_static("rustango_csrf=fixed_value-fixed_value-fixed_value-fixed_v"),
         );
         let mut ctx = tera::Context::new();
         let set_cookie = stamp_into_context(&headers, &mut ctx);
@@ -1943,8 +1916,8 @@ mod tests {
 
     #[test]
     fn sets_cookie_spots_the_handlers_own_token() {
-        let resp = axum::http::Response::builder()
-            .header(axum::http::header::SET_COOKIE, "rustango_csrf=abc; Path=/")
+        let resp = Response::builder()
+            .header(header::SET_COOKIE, "rustango_csrf=abc; Path=/")
             .body(())
             .unwrap();
         assert!(sets_cookie(&resp, "rustango_csrf"));
@@ -1955,12 +1928,12 @@ mod tests {
     #[tokio::test]
     async fn no_cookie_is_seeded_on_a_public_cacheable_response() {
         use tower::ServiceExt as _;
-        let app = axum::Router::new()
+        let app = Router::new()
             .route(
                 "/asset",
-                axum::routing::get(|| async { ([("cache-control", "public, max-age=300")], "x") }),
+                routing::get(|| async { ([("cache-control", "public, max-age=300")], "x") }),
             )
-            .route("/page", axum::routing::get(|| async { "x" }))
+            .route("/page", routing::get(|| async { "x" }))
             .layer(with_config(CsrfConfig::default().allow_insecure_for_dev()));
         let get = |uri: &'static str| {
             app.clone()
@@ -1985,8 +1958,8 @@ mod tests {
     #[tokio::test]
     async fn a_large_form_with_a_valid_token_passes() {
         use tower::ServiceExt as _;
-        let app = axum::Router::new()
-            .route("/save", axum::routing::post(|| async { "saved" }))
+        let app = Router::new()
+            .route("/save", routing::post(|| async { "saved" }))
             .layer(with_config(CsrfConfig::default().allow_insecure_for_dev()));
         let body = format!("_csrf=tok&text={}", "a".repeat(200 * 1024));
         let resp = app
@@ -2008,10 +1981,10 @@ mod tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn a_form_over_2_mib_passes_under_a_raised_body_limit() {
-        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::body_limit::BodyLimitRouterExt as _;
         use tower::ServiceExt as _;
-        let app = axum::Router::new()
-            .route("/save", axum::routing::post(form_handler))
+        let app = Router::new()
+            .route("/save", routing::post(form_handler))
             .layer(with_config(CsrfConfig::default().allow_insecure_for_dev()))
             .body_limit(BodyLimitLayer::new(8 * 1024 * 1024));
         let body = format!("_csrf=tok&text={}", "a".repeat(3 * 1024 * 1024));
@@ -2031,48 +2004,43 @@ mod tests {
     }
 
     #[cfg(feature = "_http_layers")]
-    async fn form_handler(
-        axum::Form(f): axum::Form<std::collections::HashMap<String, String>>,
-    ) -> String {
+    async fn form_handler(Form(f): Form<std::collections::HashMap<String, String>>) -> String {
         f.get("text").map_or(0, String::len).to_string()
     }
 
     /// A streamed form body (no `Content-Length`) that counts the bytes read from it.
     #[cfg(feature = "_http_layers")]
     struct Counted {
-        data: axum::body::Bytes,
+        data: Bytes,
         frame: usize,
-        read: Arc<std::sync::atomic::AtomicUsize>,
+        read: Arc<AtomicUsize>,
     }
 
     #[cfg(feature = "_http_layers")]
     impl http_body::Body for Counted {
-        type Data = axum::body::Bytes;
-        type Error = std::convert::Infallible;
+        type Data = Bytes;
+        type Error = Infallible;
 
         fn poll_frame(
-            mut self: std::pin::Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
             if self.data.is_empty() {
-                return std::task::Poll::Ready(None);
+                return Poll::Ready(None);
             }
             let n = self.frame.min(self.data.len());
             let chunk = self.data.split_to(n);
-            self.read.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
-            std::task::Poll::Ready(Some(Ok(http_body::Frame::data(chunk))))
+            self.read.fetch_add(n, atomic::Ordering::SeqCst);
+            Poll::Ready(Some(Ok(http_body::Frame::data(chunk))))
         }
     }
 
     /// A tokened form POST of `len` bytes sent in `frame`-byte chunks.
     #[cfg(feature = "_http_layers")]
-    fn counted_form(
-        len: usize,
-        frame: usize,
-    ) -> (Request<Body>, Arc<std::sync::atomic::AtomicUsize>) {
+    fn counted_form(len: usize, frame: usize) -> (Request<Body>, Arc<AtomicUsize>) {
         let head = "_csrf=tok&text=";
         let body = format!("{head}{}", "a".repeat(len - head.len()));
-        let read = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let read = Arc::new(AtomicUsize::new(0));
         let body = Body::new(Counted {
             data: body.into(),
             frame,
@@ -2093,17 +2061,17 @@ mod tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn a_stricter_outer_default_limit_caps_the_csrf_read() {
-        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::body_limit::BodyLimitRouterExt as _;
         use tower::ServiceExt as _;
-        let app = axum::Router::new()
-            .route("/save", axum::routing::post(form_handler))
+        let app = Router::new()
+            .route("/save", routing::post(form_handler))
             .layer(with_config(CsrfConfig::default().allow_insecure_for_dev()))
             .body_limit(BodyLimitLayer::new(8 << 20))
-            .layer(axum::extract::DefaultBodyLimit::max(1 << 20));
+            .layer(DefaultBodyLimit::max(1 << 20));
         let (req, read) = counted_form(3 << 20, 64 << 10);
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        let read = read.load(std::sync::atomic::Ordering::SeqCst);
+        let read = read.load(atomic::Ordering::SeqCst);
         assert!(read <= (1 << 20) + (64 << 10), "CSRF read {read} bytes");
     }
 
@@ -2112,14 +2080,14 @@ mod tests {
     #[tokio::test]
     async fn a_disabled_outer_limit_keeps_the_2_mib_csrf_cap() {
         use tower::ServiceExt as _;
-        let app = axum::Router::new()
-            .route("/save", axum::routing::post(form_handler))
+        let app = Router::new()
+            .route("/save", routing::post(form_handler))
             .layer(with_config(CsrfConfig::default().allow_insecure_for_dev()))
-            .layer(axum::extract::DefaultBodyLimit::disable());
+            .layer(DefaultBodyLimit::disable());
         let (req, read) = counted_form(3 << 20, 64 << 10);
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        let read = read.load(std::sync::atomic::Ordering::SeqCst);
+        let read = read.load(atomic::Ordering::SeqCst);
         assert!(read <= (2 << 20) + (64 << 10), "CSRF read {read} bytes");
     }
 
@@ -2127,22 +2095,22 @@ mod tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn nested_body_limits_keep_the_smaller_cap() {
-        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::body_limit::BodyLimitRouterExt as _;
         use tower::ServiceExt as _;
-        let app = axum::Router::new()
-            .route("/save", axum::routing::post(form_handler))
+        let app = Router::new()
+            .route("/save", routing::post(form_handler))
             .layer(with_config(CsrfConfig::default().allow_insecure_for_dev()))
             .body_limit(BodyLimitLayer::new(8 << 10))
             .body_limit(BodyLimitLayer::new(1 << 10));
         let (req, read) = counted_form(4 << 10, 256);
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        let read = read.load(std::sync::atomic::Ordering::SeqCst);
+        let read = read.load(atomic::Ordering::SeqCst);
         assert!(read <= (1 << 10) + 256, "CSRF read {read} bytes");
         // Under both caps the form reaches the handler.
         let (req, _) = counted_form(1 << 10, 256);
-        let app = axum::Router::new()
-            .route("/save", axum::routing::post(form_handler))
+        let app = Router::new()
+            .route("/save", routing::post(form_handler))
             .layer(with_config(CsrfConfig::default().allow_insecure_for_dev()))
             .body_limit(BodyLimitLayer::new(8 << 10))
             .body_limit(BodyLimitLayer::new(1 << 10));
@@ -2163,14 +2131,11 @@ mod tests {
     }
 
     /// Post `body` as multipart; the handler echoes the body it got.
-    async fn post_upload(body: impl Into<Body>) -> (StatusCode, axum::body::Bytes) {
+    async fn post_upload(body: impl Into<Body>) -> (StatusCode, Bytes) {
         use tower::ServiceExt as _;
-        let app = axum::Router::new()
-            .route(
-                "/save",
-                axum::routing::post(|b: axum::body::Bytes| async move { b }),
-            )
-            .layer(axum::extract::DefaultBodyLimit::max(8 << 20))
+        let app = Router::new()
+            .route("/save", routing::post(|b: Bytes| async move { b }))
+            .layer(DefaultBodyLimit::max(8 << 20))
             .layer(with_config(CsrfConfig::default().allow_insecure_for_dev()));
         let req = Request::builder()
             .method("POST")
@@ -2181,9 +2146,7 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
         let status = resp.status();
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let body = body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         (status, body)
     }
 
@@ -2232,16 +2195,16 @@ mod tests {
     async fn an_upload_is_not_buffered_by_the_token_check() {
         use tower::ServiceExt as _;
         for (token, want) in [("tok", StatusCode::OK), ("bad", StatusCode::FORBIDDEN)] {
-            let read = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let read = Arc::new(AtomicUsize::new(0));
             let body = Body::new(Counted {
                 data: upload(&[("_csrf", token)], 3 << 20).into(),
                 frame: 8 << 10,
                 read: Arc::clone(&read),
             });
-            let app = axum::Router::new()
-                .route("/save", axum::routing::post(|| async { "unread" }))
+            let app = Router::new()
+                .route("/save", routing::post(|| async { "unread" }))
                 .layer(with_config(CsrfConfig::default().allow_insecure_for_dev()))
-                .layer(axum::extract::DefaultBodyLimit::disable());
+                .layer(DefaultBodyLimit::disable());
             let req = Request::builder()
                 .method("POST")
                 .uri("/save")
@@ -2250,7 +2213,7 @@ mod tests {
                 .body(body)
                 .unwrap();
             assert_eq!(app.oneshot(req).await.unwrap().status(), want);
-            let read = read.load(std::sync::atomic::Ordering::SeqCst);
+            let read = read.load(atomic::Ordering::SeqCst);
             assert!(read <= 72 << 10, "CSRF read {read} bytes");
         }
     }
@@ -2260,14 +2223,11 @@ mod tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn an_upload_over_the_body_limit_is_a_413() {
-        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::body_limit::BodyLimitRouterExt as _;
         use tower::ServiceExt as _;
         for cap in [1 << 10, 100 << 10] {
-            let app = axum::Router::new()
-                .route(
-                    "/save",
-                    axum::routing::post(|_: axum::body::Bytes| async { "saved" }),
-                )
+            let app = Router::new()
+                .route("/save", routing::post(|_: Bytes| async { "saved" }))
                 .layer(with_config(CsrfConfig::default().allow_insecure_for_dev()))
                 .body_limit(BodyLimitLayer::new(cap));
             let body = Body::new(Counted {
@@ -2289,16 +2249,16 @@ mod tests {
 
     #[test]
     fn sets_cookie_is_false_when_the_response_sets_none() {
-        let resp = axum::http::Response::builder().body(()).unwrap();
+        let resp = Response::builder().body(()).unwrap();
         assert!(!sets_cookie(&resp, "rustango_csrf"));
     }
 
     #[test]
     fn sets_cookie_ignores_a_different_cookie_with_a_similar_prefix() {
         // `rustango_csrf_other=` must not count as `rustango_csrf`.
-        let resp = axum::http::Response::builder()
-            .header(axum::http::header::SET_COOKIE, "rustango_csrf_other=abc")
-            .header(axum::http::header::SET_COOKIE, "session=xyz; HttpOnly")
+        let resp = Response::builder()
+            .header(header::SET_COOKIE, "rustango_csrf_other=abc")
+            .header(header::SET_COOKIE, "session=xyz; HttpOnly")
             .body(())
             .unwrap();
         assert!(!sets_cookie(&resp, "rustango_csrf"));
@@ -2309,5 +2269,30 @@ mod tests {
     fn wildcard_compares_ipv6_addresses() {
         assert!(!wildcard_matches("[::1]:8443", "[::2]"));
         assert!(wildcard_matches("[::1]:8443", "[::1]"));
+    }
+
+    /// A page behind the CSRF layer accepts the origins the layer trusts.
+    #[cfg(feature = "admin")]
+    #[test]
+    fn a_form_token_under_the_layer_honours_trusted_origins() {
+        use axum::http::header::COOKIE;
+        let mut req = post(Some("https://front.example"), "app.example.com", true);
+        req.headers_mut()
+            .insert(COOKIE, "rustango_csrf=t".parse().unwrap());
+        let (parts, ()) = req.map(|_| ()).into_parts();
+        let ok = |trusted: &[&str]| {
+            let mut ext = axum::http::Extensions::new();
+            ext.insert(ActiveCsrf {
+                cfg: Arc::new(CsrfConfig {
+                    trusted_origins: trusted.iter().map(|o| (*o).to_owned()).collect(),
+                    ..CsrfConfig::default()
+                }),
+                secure_from: SecureFrom::Config,
+                checked: true,
+            });
+            verify_form_token_under_layer((&parts.uri, &parts.headers), &ext, Some("t"))
+        };
+        assert!(ok(&["https://front.example"]));
+        assert!(!ok(&["https://other.example"]));
     }
 }

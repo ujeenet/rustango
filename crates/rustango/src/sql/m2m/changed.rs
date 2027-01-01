@@ -2,6 +2,7 @@
 //! through. `orm::signals::m2m` re-exports the types and installs the hook
 //! when the first receiver connects, so the ORM never names the signals layer.
 
+use crate::core::SqlValue;
 use std::sync::OnceLock;
 
 use futures_util::future::BoxFuture;
@@ -33,18 +34,18 @@ pub struct M2mChangedContext {
     /// The column pointing at the target model.
     pub dst_col: &'static str,
     /// Primary key of the source row that changed, as bound.
-    pub src_pk: crate::core::SqlValue,
+    pub src_pk: SqlValue,
     /// The destination keys involved, as bound. One id for `Add`
     /// and `Remove`, the new set for `Set`, and empty for `Clear`.
-    pub dst_pks: Vec<crate::core::SqlValue>,
+    pub dst_pks: Vec<SqlValue>,
     /// The owner's content type id for a generic M2M; `None` otherwise.
     pub content_type_id: Option<i64>,
     /// Keys newly linked: the id for `Add`, the new ones for `Set`.
     /// Empty for a `Set` whose old keys could not be read.
-    pub added: Vec<crate::core::SqlValue>,
+    pub added: Vec<SqlValue>,
     /// Keys unlinked: the id for `Remove`, the dropped ones for `Set`.
     /// Empty for `Clear`, and for a `Set` whose old keys could not be read.
-    pub removed: Vec<crate::core::SqlValue>,
+    pub removed: Vec<SqlValue>,
 }
 
 impl M2mChangedContext {
@@ -55,8 +56,8 @@ impl M2mChangedContext {
         through: &'static str,
         src_col: &'static str,
         dst_col: &'static str,
-        src_pk: crate::core::SqlValue,
-        dst_pks: Vec<crate::core::SqlValue>,
+        src_pk: SqlValue,
+        dst_pks: Vec<SqlValue>,
     ) -> Self {
         Self {
             action,
@@ -80,11 +81,7 @@ impl M2mChangedContext {
 
     /// Set the keys linked and unlinked by this change.
     #[must_use]
-    pub fn with_diff(
-        mut self,
-        added: Vec<crate::core::SqlValue>,
-        removed: Vec<crate::core::SqlValue>,
-    ) -> Self {
+    pub fn with_diff(mut self, added: Vec<SqlValue>, removed: Vec<SqlValue>) -> Self {
         self.added = added;
         self.removed = removed;
         self

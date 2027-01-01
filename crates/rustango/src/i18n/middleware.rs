@@ -52,6 +52,7 @@
 //! That is how you get locale-prefixed routes: compose
 //! `Router::nest` once per locale.
 
+use crate::http::vary;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -249,9 +250,9 @@ where
             if resp.extensions().get::<ActiveLocale>().is_none() {
                 resp.extensions_mut().insert(active);
             }
-            crate::http::vary::add_vary(resp.headers_mut(), "Accept-Language");
+            vary::add_vary(resp.headers_mut(), "Accept-Language");
             if by_cookie {
-                crate::http::vary::add_vary(resp.headers_mut(), "Cookie");
+                vary::add_vary(resp.headers_mut(), "Cookie");
             }
             Ok(resp)
         })
@@ -261,14 +262,15 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::header;
 
     fn req(uri: &str, accept_language: Option<&str>, cookie: Option<&str>) -> Request<Body> {
         let mut b = Request::builder().uri(uri);
         if let Some(al) = accept_language {
-            b = b.header(axum::http::header::ACCEPT_LANGUAGE, al);
+            b = b.header(header::ACCEPT_LANGUAGE, al);
         }
         if let Some(c) = cookie {
-            b = b.header(axum::http::header::COOKIE, c);
+            b = b.header(header::COOKIE, c);
         }
         b.body(Body::empty()).unwrap()
     }

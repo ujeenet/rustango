@@ -8,7 +8,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::Model as _;
 use rustango::sql::Pool;
-use rustango::Model;
+use rustango::{Auto, Model};
 use tower::ServiceExt;
 
 // Default model: actions_on_top=true, actions_on_bottom=false.
@@ -19,7 +19,7 @@ use tower::ServiceExt;
 )]
 pub struct ApTopPost {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
 }
@@ -37,7 +37,7 @@ pub struct ApTopPost {
 )]
 pub struct ApBothPost {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
 }
@@ -55,7 +55,7 @@ pub struct ApBothPost {
 )]
 pub struct ApBottomPost {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
 }

@@ -6,16 +6,21 @@
 
 use rustango::core::tenant::Org;
 use rustango::core::Column as _;
-use rustango::sql::sqlx;
+use rustango::sql::sqlx::Postgres;
+use rustango::sql::{sqlx, PgPool, Pool};
 use rustango::sql::{CounterPool as _, FetcherPool as _};
-use rustango::tenancy::{manage, TenantPools};
+use rustango::tenancy::{manage, TenantPools, TenantPoolsConfig};
+use rustango::testkit::sql;
+use rustango::{migrate, testkit};
+use serde_json::{json, Value};
+use std::env;
 
 #[path = "support/scratch_db.rs"]
 mod scratch_db;
 use scratch_db::ScratchDb;
 
 /// FKs declared on `schema`'s tables whose target lives in another schema.
-async fn cross_schema_fks(pool: &rustango::sql::PgPool, schema: &str) -> Vec<String> {
+async fn cross_schema_fks(pool: &PgPool, schema: &str) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT c.conname || ' -> ' || tn.nspname || '.' || t.relname \
          FROM pg_constraint c \
@@ -32,19 +37,15 @@ async fn cross_schema_fks(pool: &rustango::sql::PgPool, schema: &str) -> Vec<Str
 }
 
 /// Pools on the registry login, for DDL a tenant role may not run.
-fn shared_login(registry: &rustango::sql::PgPool) -> TenantPools<rustango::sql::sqlx::Postgres> {
+fn shared_login(registry: &PgPool) -> TenantPools<Postgres> {
     TenantPools::new(registry.clone())
-        .config(rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(false))
+        .config(TenantPoolsConfig::default().with_schema_tenant_roles(false))
 }
 
-async fn run(
-    pools: &TenantPools<rustango::sql::sqlx::Postgres>,
-    url: &str,
-    parts: &[&str],
-) -> Result<(), String> {
+async fn run(pools: &TenantPools<Postgres>, url: &str, parts: &[&str]) -> Result<(), String> {
     let mut buf = Vec::new();
-    let dir = std::env::temp_dir();
-    let args = rustango::testkit::routed_args(parts);
+    let dir = env::temp_dir();
+    let args = testkit::routed_args(parts);
     manage::run_with_writer(pools, url, &dir, args, &mut buf)
         .await
         .map_err(|e| format!("{e}: {}", String::from_utf8_lossy(&buf)))
@@ -52,15 +53,15 @@ async fn run(
 
 #[tokio::test]
 async fn seed_permissions_never_binds_a_tenant_fk_to_public() {
-    let Ok(admin_url) = std::env::var("DATABASE_URL") else {
+    let Ok(admin_url) = env::var("DATABASE_URL") else {
         return;
     };
     let db = ScratchDb::create(&admin_url, "rustango_t1645").await;
     let url = db.url().to_owned();
 
     // The registry's `public` holds every framework table, `rustango_users` included.
-    let registry = rustango::sql::PgPool::connect(&url).await.unwrap();
-    rustango::testkit::migrate_framework(&rustango::sql::Pool::from(registry.clone()))
+    let registry = PgPool::connect(&url).await.unwrap();
+    testkit::migrate_framework(&Pool::from(registry.clone()))
         .await
         .unwrap();
     let pools = TenantPools::new(registry.clone());
@@ -76,7 +77,7 @@ async fn seed_permissions_never_binds_a_tenant_fk_to_public() {
     .unwrap();
     let org = Org::objects()
         .where_(Org::slug.eq(slug.to_owned()))
-        .fetch(&rustango::sql::Pool::from(registry.clone()))
+        .fetch(&Pool::from(registry.clone()))
         .await
         .unwrap()
         .remove(0);
@@ -97,7 +98,7 @@ async fn seed_permissions_never_binds_a_tenant_fk_to_public() {
     // Once the tenant has its own users table, the same path succeeds
     // and every FK stays inside the tenant.
     let scoped = shared_login(&registry).scoped_pool(&org).await.unwrap();
-    rustango::testkit::migrate_framework(&scoped).await.unwrap();
+    testkit::migrate_framework(&scoped).await.unwrap();
     run(&pools, &url, &["seed-permissions"]).await.unwrap();
     assert_eq!(
         cross_schema_fks(&registry, &schema).await,
@@ -113,7 +114,7 @@ async fn seed_permissions_never_binds_a_tenant_fk_to_public() {
         ("rustango_user_permissions", "user_id"),
     ];
     for (table, column) in fks {
-        rustango::testkit::sql::query(&format!(
+        sql::query(&format!(
             r#"ALTER TABLE "{schema}"."{table}" DROP CONSTRAINT "{table}_{column}_fkey""#
         ))
         .execute(&registry)
@@ -148,13 +149,13 @@ async fn seed_permissions_never_binds_a_tenant_fk_to_public() {
 /// A tenant whose seeding fails must not stop the next one.
 #[tokio::test]
 async fn seed_permissions_continues_past_a_failing_tenant() {
-    let Ok(admin_url) = std::env::var("DATABASE_URL") else {
+    let Ok(admin_url) = env::var("DATABASE_URL") else {
         return;
     };
     let db = ScratchDb::create(&admin_url, "rustango_t2156").await;
     let url = db.url().to_owned();
-    let registry = rustango::sql::PgPool::connect(&url).await.unwrap();
-    rustango::testkit::migrate_framework(&rustango::sql::Pool::from(registry.clone()))
+    let registry = PgPool::connect(&url).await.unwrap();
+    testkit::migrate_framework(&Pool::from(registry.clone()))
         .await
         .unwrap();
     let pools = TenantPools::new(registry.clone());
@@ -172,12 +173,12 @@ async fn seed_permissions_continues_past_a_failing_tenant() {
     }
     let ok = Org::objects()
         .where_(Org::slug.eq("t2156-b-ok".to_owned()))
-        .fetch(&rustango::sql::Pool::from(registry.clone()))
+        .fetch(&Pool::from(registry.clone()))
         .await
         .unwrap()
         .remove(0);
     let scoped = shared_login(&registry).scoped_pool(&ok).await.unwrap();
-    rustango::testkit::migrate_framework(&scoped).await.unwrap();
+    testkit::migrate_framework(&scoped).await.unwrap();
 
     let perms = || async {
         rustango::auth::permissions::Permission::objects()
@@ -224,12 +225,12 @@ async fn migrate_logs_with_public_passkeys_opts(
 ) -> Option<String> {
     use rustango::sql::Auto;
     use tracing::instrument::WithSubscriber as _;
-    let admin_url = std::env::var("DATABASE_URL").ok()?;
+    let admin_url = env::var("DATABASE_URL").ok()?;
     let db = ScratchDb::create(&admin_url, db_name).await;
     let url = db.url().to_owned();
-    let registry = rustango::sql::PgPool::connect(&url).await.unwrap();
-    let reg = rustango::sql::Pool::from(registry.clone());
-    rustango::testkit::migrate_framework(&reg).await.unwrap();
+    let registry = PgPool::connect(&url).await.unwrap();
+    let reg = Pool::from(registry.clone());
+    testkit::migrate_framework(&reg).await.unwrap();
     // A pre-0.60.5 app kept passkeys in `public`.
     rustango::auth::passkey::ensure_table(&reg).await.unwrap();
     let mut cred = rustango::auth::passkey::WebauthnCredential {
@@ -260,7 +261,7 @@ async fn migrate_logs_with_public_passkeys_opts(
             .unwrap()
             .remove(0);
         let schema = org.schema_name.clone().unwrap_or_else(|| slug.to_owned());
-        rustango::testkit::sql::query(&format!(
+        sql::query(&format!(
             r#"DROP TABLE "{schema}".rustango_webauthn_credentials"#
         ))
         .execute(&registry)
@@ -368,25 +369,20 @@ async fn unmigrated_schema_tenant(
     prefix: &str,
     slug: &str,
     extensions: &[&str],
-) -> Option<(
-    ScratchDb,
-    rustango::sql::PgPool,
-    TenantPools<rustango::sql::sqlx::Postgres>,
-    Org,
-)> {
-    let admin_url = std::env::var("DATABASE_URL").ok()?;
+) -> Option<(ScratchDb, PgPool, TenantPools<Postgres>, Org)> {
+    let admin_url = env::var("DATABASE_URL").ok()?;
     let db = ScratchDb::create(&admin_url, prefix).await;
     let url = db.url().to_owned();
-    let registry = rustango::sql::PgPool::connect(&url).await.unwrap();
+    let registry = PgPool::connect(&url).await.unwrap();
     for ext in extensions {
-        rustango::testkit::sql::query(&format!(
+        sql::query(&format!(
             "CREATE EXTENSION IF NOT EXISTS {ext} SCHEMA public"
         ))
         .execute(&registry)
         .await
         .unwrap();
     }
-    rustango::testkit::migrate_framework(&rustango::sql::Pool::from(registry.clone()))
+    testkit::migrate_framework(&Pool::from(registry.clone()))
         .await
         .unwrap();
     let pools = TenantPools::new(registry.clone());
@@ -399,7 +395,7 @@ async fn unmigrated_schema_tenant(
     .unwrap();
     let org = Org::objects()
         .where_(Org::slug.eq(slug.to_owned()))
-        .fetch(&rustango::sql::Pool::from(registry.clone()))
+        .fetch(&Pool::from(registry.clone()))
         .await
         .unwrap()
         .remove(0);
@@ -407,7 +403,7 @@ async fn unmigrated_schema_tenant(
 }
 
 #[cfg(all(feature = "runtime", feature = "testkit"))]
-async fn show_search_path(pool: &rustango::sql::Pool) -> String {
+async fn show_search_path(pool: &Pool) -> String {
     sqlx::query_scalar("SHOW search_path")
         .fetch_one(pool.as_postgres().unwrap())
         .await
@@ -426,14 +422,12 @@ async fn an_odd_schema_name_reaches_the_search_path_as_written() {
     };
     let odd = r"todd a\b";
     let current = org.schema_name.clone().unwrap_or_else(|| org.slug.clone());
-    rustango::testkit::sql::query(format!(r#"ALTER SCHEMA "{current}" RENAME TO "{odd}""#))
+    sql::query(format!(r#"ALTER SCHEMA "{current}" RENAME TO "{odd}""#))
         .execute(&registry)
         .await
         .unwrap();
     org.schema_name = Some(odd.to_owned());
-    org.save(&rustango::sql::Pool::from(registry.clone()))
-        .await
-        .unwrap();
+    org.save(&Pool::from(registry.clone())).await.unwrap();
     let scoped = TenantPools::new(registry.clone())
         .scoped_pool(&org)
         .await
@@ -528,10 +522,7 @@ async fn citext_in_public_compares_case_insensitively_for_a_tenant() {
         r#"CREATE TABLE "{}".ci_probe (email citext)"#,
         org.schema_name.as_deref().unwrap_or(&org.slug)
     );
-    rustango::testkit::sql::query(&create)
-        .execute(&registry)
-        .await
-        .unwrap();
+    sql::query(&create).execute(&registry).await.unwrap();
     let scoped = pools.scoped_pool(&org).await.unwrap();
     rustango::sql::raw_execute_pool(
         "INSERT INTO ci_probe VALUES ('A@x.io')",
@@ -587,14 +578,11 @@ async fn an_extension_in_another_tenants_schema_stays_off_the_path() {
         format!("CREATE EXTENSION pg_trgm SCHEMA {a_schema}"),
         format!("CREATE TABLE {a_schema}.a_secret (id int)"),
     ] {
-        rustango::testkit::sql::query(&sql)
-            .execute(&registry)
-            .await
-            .unwrap();
+        sql::query(&sql).execute(&registry).await.unwrap();
     }
     let b = Org::objects()
         .where_(Org::slug.eq("textleak-b".to_owned()))
-        .fetch(&rustango::sql::Pool::from(registry.clone()))
+        .fetch(&Pool::from(registry.clone()))
         .await
         .unwrap()
         .remove(0);
@@ -632,14 +620,11 @@ async fn b_path_after(prefix: &str, ext_sql: &[&str]) -> Option<String> {
     .unwrap();
     run(&pools, &url, &["migrate-tenants"]).await.unwrap();
     for sql in ext_sql {
-        rustango::testkit::sql::query(sql)
-            .execute(&registry)
-            .await
-            .unwrap();
+        sql::query(sql).execute(&registry).await.unwrap();
     }
     let b = Org::objects()
         .where_(Org::slug.eq("tedge-b".to_owned()))
-        .fetch(&rustango::sql::Pool::from(registry.clone()))
+        .fetch(&Pool::from(registry.clone()))
         .await
         .unwrap()
         .remove(0);
@@ -716,7 +701,7 @@ async fn uncached_acquire_refuses_a_role_named_schema() {
         .unwrap();
     org.schema_name = Some(role);
     let pools = TenantPools::new(registry.clone())
-        .config(rustango::tenancy::TenantPoolsConfig::default().with_max_cached_scoped_pools(0));
+        .config(TenantPoolsConfig::default().with_max_cached_scoped_pools(0));
     let err = pools.acquire(&org).await.err().expect("refused");
     assert!(err.to_string().contains("database role"), "{err}");
     drop(pools);
@@ -766,20 +751,14 @@ async fn an_extension_only_schema_joins_the_path() {
 }
 
 /// Writes `name` (after `prev`) holding one schema op on `widgets`.
-fn widgets_step(
-    dir: &std::path::Path,
-    name: &str,
-    prev: Option<&str>,
-    fields: &serde_json::Value,
-    op: serde_json::Value,
-) {
+fn widgets_step(dir: &std::path::Path, name: &str, prev: Option<&str>, fields: &Value, op: Value) {
     let tables = if fields.is_null() {
-        serde_json::json!([])
+        json!([])
     } else {
-        serde_json::json!([{ "name": "widgets", "model": "Widget", "fields": fields }])
+        json!([{ "name": "widgets", "model": "Widget", "fields": fields }])
     };
     // Not atomic, so a leaked drop before a failing statement stays.
-    let mig: rustango::migrate::file::Migration = serde_json::from_value(serde_json::json!({
+    let mig: rustango::migrate::file::Migration = serde_json::from_value(json!({
         "name": name, "created_at": "2026-01-01T00:00:00Z", "prev": prev, "atomic": false,
         "snapshot": { "tables": tables }, "forward": [{ "schema": op }],
     }))
@@ -791,13 +770,12 @@ fn widgets_step(
 /// table in `public`, later on the migrate `search_path`, is never touched.
 #[tokio::test]
 async fn tenant_ddl_never_reaches_a_same_named_public_table() {
-    use serde_json::json;
-    let Ok(admin_url) = std::env::var("DATABASE_URL") else {
+    let Ok(admin_url) = env::var("DATABASE_URL") else {
         return;
     };
     let db = ScratchDb::create(&admin_url, "rustango_tddl").await;
     let url = db.url().to_owned();
-    let admin = rustango::sql::PgPool::connect(&url).await.unwrap();
+    let admin = PgPool::connect(&url).await.unwrap();
     for sql in [
         "CREATE TABLE public.widgets (id BIGINT PRIMARY KEY, note TEXT NOT NULL DEFAULT 'keep', \
          code TEXT CONSTRAINT widgets_code_key UNIQUE, \
@@ -820,7 +798,7 @@ async fn tenant_ddl_never_reaches_a_same_named_public_table() {
         { "name": "parent", "column": "parent_id", "ty": "i64", "nullable": true,
           "primary_key": false, "fk": { "kind": "fk", "to": "widgets", "on": "id" } },
     ]);
-    let with = |i: usize, key: &str, value: serde_json::Value| {
+    let with = |i: usize, key: &str, value: Value| {
         let mut f = fields.clone();
         f[i][key] = value;
         f
@@ -839,7 +817,7 @@ async fn tenant_ddl_never_reaches_a_same_named_public_table() {
         ),
         (
             "default",
-            with(1, "default", serde_json::Value::Null),
+            with(1, "default", Value::Null),
             json!({ "AlterColumnDefault":
             { "table": "widgets", "column": "note", "from": "'keep'", "to": null } }),
         ),
@@ -892,21 +870,17 @@ async fn tenant_ddl_never_reaches_a_same_named_public_table() {
             fields.clone(),
             json!({ "DropCompositeFk": { "table": "widgets", "name": "pair" } }),
         ),
-        (
-            "table",
-            serde_json::Value::Null,
-            json!({ "DropTable": "widgets" }),
-        ),
+        ("table", Value::Null, json!({ "DropTable": "widgets" })),
         (
             "rename",
-            serde_json::Value::Null,
+            Value::Null,
             json!({ "RenameTable": { "old_name": "widgets", "new_name": "gadgets" } }),
         ),
     ];
     for (tag, snap, op) in ops {
         // Its own tenant schema, which lost `widgets` after creating it.
         let schema = format!("t_{tag}");
-        rustango::testkit::sql::query(&format!("CREATE SCHEMA {schema}"))
+        sql::query(&format!("CREATE SCHEMA {schema}"))
             .execute(&admin)
             .await
             .unwrap();
@@ -915,17 +889,12 @@ async fn tenant_ddl_never_reaches_a_same_named_public_table() {
             .max_connections(2)
             .after_connect(move |conn| {
                 let path = path.clone();
-                Box::pin(async move {
-                    rustango::testkit::sql::query(&path)
-                        .execute(conn)
-                        .await
-                        .map(drop)
-                })
+                Box::pin(async move { sql::query(&path).execute(conn).await.map(drop) })
             })
             .connect(&url)
             .await
             .unwrap();
-        let pool = rustango::sql::Pool::from(tenant.clone());
+        let pool = Pool::from(tenant.clone());
         let tmp = tempfile::tempdir().unwrap();
         widgets_step(
             tmp.path(),
@@ -934,14 +903,14 @@ async fn tenant_ddl_never_reaches_a_same_named_public_table() {
             &fields,
             json!({ "CreateTable": "widgets" }),
         );
-        rustango::migrate::migrate(&pool, tmp.path()).await.unwrap();
-        rustango::testkit::sql::query(&format!("DROP TABLE {schema}.widgets"))
+        migrate::migrate(&pool, tmp.path()).await.unwrap();
+        sql::query(&format!("DROP TABLE {schema}.widgets"))
             .execute(&admin)
             .await
             .unwrap();
         widgets_step(tmp.path(), "0002_op", Some("0001_initial"), &snap, op);
         // Fails, or is a no-op for `DROP INDEX IF EXISTS`: the tenant has no widgets.
-        let _ = rustango::migrate::migrate(&pool, tmp.path()).await;
+        let _ = migrate::migrate(&pool, tmp.path()).await;
         tenant.close().await;
     }
     let (note_null, note_default): (String, Option<String>) = sqlx::query_as(

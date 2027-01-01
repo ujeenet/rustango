@@ -8,9 +8,13 @@
 
 #![cfg(all(feature = "testkit", feature = "tenancy", feature = "sqlite"))]
 
+use rustango::auth::permissions::Role;
 use rustango::core::Model as _;
+use rustango::orm::{audit, contenttypes};
 use rustango::sql::{Auto, Pool};
-use rustango::Model;
+use rustango::{sql, testkit, Model};
+use std::future::Future;
+use std::time::Duration;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 #[path = "support/scratch_db.rs"]
@@ -50,7 +54,7 @@ async fn private(backend: &Pool) -> (Pool, Box<dyn std::any::Any>) {
 }
 
 async fn exec(pool: &Pool, sql: &str) {
-    rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
+    sql::raw_execute_pool(sql, Vec::new(), pool)
         .await
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
@@ -60,7 +64,7 @@ async fn exec(pool: &Pool, sql: &str) {
 async fn race<F, Fut, T>(what: &str, pool: &Pool, reset: &[String], call: F) -> Vec<Vec<T>>
 where
     F: Fn(Pool, usize) -> Fut,
-    Fut: std::future::Future<Output = Result<T, String>>,
+    Fut: Future<Output = Result<T, String>>,
 {
     race_n(what, pool, reset, (ROUNDS, RACERS), |p, round, _| {
         call(p, round)
@@ -78,7 +82,7 @@ async fn race_n<F, Fut, T>(
 ) -> Vec<Vec<T>>
 where
     F: Fn(Pool, usize, usize) -> Fut,
-    Fut: std::future::Future<Output = Result<T, String>>,
+    Fut: Future<Output = Result<T, String>>,
 {
     let mut failed_rounds = 0;
     let mut first = None;
@@ -165,8 +169,8 @@ async fn create_tables_survives_staggered_racers(backend: &Pool) {
         &reset,
         (60, 8),
         |p, _, i| async move {
-            tokio::time::sleep(std::time::Duration::from_millis(i as u64 % 4)).await;
-            rustango::testkit::create_tables(&p, &[BootRow::SCHEMA])
+            tokio::time::sleep(Duration::from_millis(i as u64 % 4)).await;
+            testkit::create_tables(&p, &[BootRow::SCHEMA])
                 .await
                 .map_err(|e| e.to_string())
         },
@@ -176,9 +180,7 @@ async fn create_tables_survives_staggered_racers(backend: &Pool) {
 
 async fn content_types_seed_survives_a_concurrent_run(backend: &Pool) {
     let (pool, _guard) = private(backend).await;
-    rustango::orm::contenttypes::ensure_table(&pool)
-        .await
-        .expect("table");
+    contenttypes::ensure_table(&pool).await.expect("table");
     let reset = [format!(
         "DELETE FROM {}",
         pool.dialect().quote_ident("rustango_content_types")
@@ -188,7 +190,7 @@ async fn content_types_seed_survives_a_concurrent_run(backend: &Pool) {
         &pool,
         &reset,
         |p, _| async move {
-            rustango::orm::contenttypes::ensure_seeded(&p)
+            contenttypes::ensure_seeded(&p)
                 .await
                 .map_err(|e| e.to_string())
         },
@@ -208,9 +210,7 @@ async fn content_types_seed_survives_a_concurrent_run(backend: &Pool) {
 /// `CREATE INDEX IF NOT EXISTS` takes a SHARE lock before it looks.
 async fn content_types_ensure_does_not_wait_behind_a_writer(backend: &Pool) {
     let (pool, _guard) = private(backend).await;
-    rustango::orm::contenttypes::ensure_table(&pool)
-        .await
-        .expect("table");
+    contenttypes::ensure_table(&pool).await.expect("table");
     let d = pool.dialect();
     let insert = format!(
         "INSERT INTO {} ({}, {}, {}) VALUES ('w', 'w', 'w')",
@@ -219,15 +219,12 @@ async fn content_types_ensure_does_not_wait_behind_a_writer(backend: &Pool) {
         d.quote_ident("model_name"),
         d.quote_ident("table")
     );
-    let mut writer = rustango::sql::transaction_pool(&pool).await.expect("tx");
-    rustango::sql::raw_execute_tx(&insert, Vec::new(), &mut writer)
+    let mut writer = sql::transaction_pool(&pool).await.expect("tx");
+    sql::raw_execute_tx(&insert, Vec::new(), &mut writer)
         .await
         .expect("write");
-    let ensured = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        rustango::orm::contenttypes::ensure_table(&pool),
-    )
-    .await;
+    let ensured =
+        tokio::time::timeout(Duration::from_secs(3), contenttypes::ensure_table(&pool)).await;
     writer.rollback().await.expect("rollback");
     ensured
         .expect("ensure_table waited for the writer")
@@ -238,9 +235,7 @@ async fn content_types_ensure_does_not_wait_behind_a_writer(backend: &Pool) {
 async fn audit_ensure_statements(pool: &Pool) -> usize {
     use rustango::testkit::assertions::QueryCounter;
     QueryCounter::scope(async {
-        rustango::orm::audit::ensure_table(pool)
-            .await
-            .expect("ensure");
+        audit::ensure_table(pool).await.expect("ensure");
         QueryCounter::current()
     })
     .await
@@ -252,11 +247,9 @@ async fn an_ensure_skips_the_indexes_it_finds(backend: &Pool) {
     let (pool, _guard) = private(backend).await;
     let d = pool.dialect();
     let table = "rustango_audit_log";
-    rustango::orm::audit::ensure_table(&pool)
-        .await
-        .expect("table");
+    audit::ensure_table(&pool).await.expect("table");
     let all = audit_ensure_statements(&pool).await;
-    let names: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let names: Vec<(String,)> = sql::raw_query_pool(
         d.index_names_sql(),
         vec![rustango::core::SqlValue::String(table.to_owned())],
         &pool,
@@ -288,15 +281,13 @@ async fn an_ensure_skips_the_indexes_it_finds(backend: &Pool) {
 }
 
 async fn get_or_create_role_survives_concurrent_callers(backend: &Pool) {
-    use rustango::auth::permissions::{get_or_create_role, Role};
+    use rustango::auth::permissions::get_or_create_role;
     let (pool, _guard) = private(backend).await;
-    rustango::testkit::create_tables(&pool, &[Role::SCHEMA])
+    testkit::create_tables(&pool, &[Role::SCHEMA])
         .await
         .expect("roles table");
     // A created role leaves an audit row.
-    rustango::orm::audit::ensure_table(&pool)
-        .await
-        .expect("audit table");
+    audit::ensure_table(&pool).await.expect("audit table");
     let ids = race("get_or_create_role", &pool, &[], |p, round| async move {
         get_or_create_role(&format!("pool{round}"), "", &p)
             .await
@@ -316,12 +307,10 @@ async fn pg_get_or_create_role_survives_concurrent_callers(backend: &Pool) {
     #[cfg(feature = "postgres")]
     if let Pool::Postgres(_) = backend {
         let (pool, _guard) = private(backend).await;
-        rustango::testkit::create_tables(&pool, &[rustango::auth::permissions::Role::SCHEMA])
+        testkit::create_tables(&pool, &[Role::SCHEMA])
             .await
             .expect("roles table");
-        rustango::orm::audit::ensure_table(&pool)
-            .await
-            .expect("audit table");
+        audit::ensure_table(&pool).await.expect("audit table");
         let Pool::Postgres(pg) = &pool else {
             unreachable!()
         };

@@ -47,6 +47,7 @@ impl MigrateExit {
     #[must_use]
     pub fn of(e: &MigrateError) -> Self {
         match e {
+            MigrateError::Context { source, .. } => Self::of(source),
             MigrateError::Stopped(_) => Self::Resumable,
             MigrateError::LockTimeout(_)
             | MigrateError::LockLost(_)
@@ -98,6 +99,14 @@ mod tests {
                 69,
             ),
             (MigrateError::Validation("x".into()), 65),
+            (
+                MigrateError::during("prune", MigrateError::Validation("x".into())),
+                65,
+            ),
+            (
+                MigrateError::during("prune", crate::sql::sqlx::Error::PoolTimedOut),
+                1,
+            ),
             (crate::cli_args::ArgError::new("x").into(), 65),
             (
                 MigrateError::MigrationsDirMissing {

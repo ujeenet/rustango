@@ -3,16 +3,25 @@
 
 #![cfg(all(feature = "template_views", feature = "admin"))]
 
+use axum::http::request::Parts;
+use axum::{body, Router};
+use chrono::Utc;
+use rustango::orm::audit::AuditLog;
 use rustango::prelude::*;
+use rustango::testkit::matrix;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Barrier;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use rustango::core::{Filter, Op, SqlValue};
-use rustango::sql::{Auto, ForeignKey, Pool};
-use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
+use rustango::core::{Assignment, Filter, Op, SqlValue, UpdateQuery, WhereExpr};
+use rustango::sql::{Auto, DialectKind, ForeignKey, Pool, PoolTx};
+use rustango::templates::views::{
+    BulkActionFuture, CreateView, DeleteView, DetailView, ListView, UpdateView,
+};
 use rustango::testkit::assertions::QueryCounter;
-use rustango::{tri_dialect_test, Model};
+use rustango::{sql, tri_dialect_test, Model};
 use serde_json::Value;
 use tera::Tera;
 use tower::ServiceExt as _;
@@ -52,7 +61,7 @@ pub struct Trash {
     #[rustango(max_length = 32)]
     pub title: String,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<chrono::DateTime<Utc>>,
 }
 rustango::register_queryset_scope!("tvop_trash", owner_one);
 
@@ -69,24 +78,24 @@ pub struct Tag {
 fn title(row: Option<&Value>) -> &str {
     row.and_then(|r| r["title"].as_str()).unwrap_or("")
 }
-fn view(_: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+fn view(_: &Parts, row: Option<&Value>) -> bool {
     !title(row).starts_with("hidden")
 }
-fn change(_: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+fn change(_: &Parts, row: Option<&Value>) -> bool {
     !title(row).starts_with("locked")
 }
-fn delete(_: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+fn delete(_: &Parts, row: Option<&Value>) -> bool {
     !title(row).starts_with("keep")
 }
 rustango::register_object_permission!("tvop_note", "view", view);
 rustango::register_object_permission!("tvop_note", "change", change);
 rustango::register_object_permission!("tvop_note", "delete", delete);
-fn add(_: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+fn add(_: &Parts, row: Option<&Value>) -> bool {
     !title(row).starts_with("noadd")
 }
 rustango::register_object_permission!("tvop_note", "add", add);
 rustango::register_object_permission!("tvop_tag", "view", view);
-fn touch(_: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+fn touch(_: &Parts, row: Option<&Value>) -> bool {
     !title(row).starts_with("nope")
 }
 rustango::register_object_permission!("tvop_note", "touch", touch);
@@ -201,7 +210,7 @@ pub struct Alias {
 }
 rustango::register_object_permission!("tvop_reply", "delete", delete);
 
-fn owner_one(_: &axum::http::request::Parts) -> Vec<Filter> {
+fn owner_one(_: &Parts) -> Vec<Filter> {
     vec![Filter::new("owner_id", Op::Eq, SqlValue::I64(1))]
 }
 rustango::register_queryset_scope!("tvop_owned", owner_one);
@@ -209,35 +218,35 @@ rustango::register_queryset_scope!("tvop_owned", owner_one);
 const CSRF: &str = "tvop-csrf-token-tvop-csrf-token-tvop-csrf-x";
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Pin::SCHEMA.table).await;
-    rustango::testkit::matrix::drop_table(pool, Reply::SCHEMA.table).await;
-    rustango::testkit::matrix::drop_table(pool, Mark::SCHEMA.table).await;
-    rustango::testkit::matrix::drop_table(pool, Visit::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Token>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Door>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Visit>(pool).await;
-    rustango::testkit::matrix::drop_table(pool, Deposit::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Vault>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Deposit>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Post>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Reply>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Mark>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Member>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Alias>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Note>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Pin>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Owned>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Tag>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Trash>(pool).await;
+    matrix::drop_table(pool, Pin::SCHEMA.table).await;
+    matrix::drop_table(pool, Reply::SCHEMA.table).await;
+    matrix::drop_table(pool, Mark::SCHEMA.table).await;
+    matrix::drop_table(pool, Visit::SCHEMA.table).await;
+    matrix::fresh_table::<Token>(pool).await;
+    matrix::fresh_table::<Door>(pool).await;
+    matrix::fresh_table::<Visit>(pool).await;
+    matrix::drop_table(pool, Deposit::SCHEMA.table).await;
+    matrix::fresh_table::<Vault>(pool).await;
+    matrix::fresh_table::<Deposit>(pool).await;
+    matrix::fresh_table::<Post>(pool).await;
+    matrix::fresh_table::<Reply>(pool).await;
+    matrix::fresh_table::<Mark>(pool).await;
+    matrix::fresh_table::<Member>(pool).await;
+    matrix::fresh_table::<Alias>(pool).await;
+    matrix::fresh_table::<Note>(pool).await;
+    matrix::fresh_table::<Pin>(pool).await;
+    matrix::fresh_table::<Owned>(pool).await;
+    matrix::fresh_table::<Tag>(pool).await;
+    matrix::fresh_table::<Trash>(pool).await;
     rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
-    rustango::orm::audit::AuditLog::delete_where("entity_table", "tvop_trash", pool)
+    AuditLog::delete_where("entity_table", "tvop_trash", pool)
         .await
         .expect("clear audit rows");
 }
 
-fn app(pool: &Pool) -> axum::Router {
+fn app(pool: &Pool) -> Router {
     let mut t = Tera::default();
     t.add_raw_templates(vec![
         ("page.html", "ok"),
@@ -260,7 +269,7 @@ fn app(pool: &Pool) -> axum::Router {
     ])
     .unwrap();
     let t = Arc::new(t);
-    let mut app = axum::Router::new().merge(
+    let mut app = Router::new().merge(
         ListView::for_model(Trash::SCHEMA)
             .allow_anonymous()
             .template("list.html")
@@ -434,7 +443,7 @@ async fn a_browser_gets_a_page_for_every_refusal(pool: &Pool) {
     let missing = keep + 1000;
     let bare = app(pool);
     let app = app(pool).error_pages(ErrorPagesLayer::new().navigation_only());
-    let ask = |app: &axum::Router, method: Method, uri: &str, body: &str, accept: &str| {
+    let ask = |app: &Router, method: Method, uri: &str, body: &str, accept: &str| {
         let req = Request::builder()
             .method(method)
             .uri(uri)
@@ -447,9 +456,7 @@ async fn a_browser_gets_a_page_for_every_refusal(pool: &Pool) {
         async move {
             let resp = app.oneshot(req).await.unwrap();
             let status = resp.status();
-            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-                .await
-                .unwrap();
+            let bytes = body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
             (status, String::from_utf8_lossy(&bytes).into_owned())
         }
     };
@@ -494,18 +501,14 @@ async fn a_browser_gets_a_page_for_every_refusal(pool: &Pool) {
 }
 
 /// The `touch` action: retitles the rows it is handed.
-fn touch_rows<'a>(
-    pool: &'a Pool,
-    pks: &'a [SqlValue],
-) -> rustango::templates::views::BulkActionFuture<'a> {
+fn touch_rows<'a>(pool: &'a Pool, pks: &'a [SqlValue]) -> BulkActionFuture<'a> {
     Box::pin(async move {
-        use rustango::core::{Assignment, UpdateQuery, WhereExpr};
         let q = UpdateQuery::new(
             Note::SCHEMA,
             vec![Assignment::new("title", SqlValue::from("touched"))],
             WhereExpr::Predicate(Filter::new("id", Op::In, SqlValue::List(pks.to_vec()))),
         );
-        rustango::sql::update_pool(&q, pool)
+        sql::update_pool(&q, pool)
             .await
             .map(drop)
             .map_err(|e| e.to_string())
@@ -513,42 +516,31 @@ fn touch_rows<'a>(
 }
 
 /// `touch` in the action's transaction.
-fn touch_rows_tx<'a>(
-    tx: &'a mut rustango::sql::PoolTx<'static>,
-    pks: &'a [SqlValue],
-) -> rustango::templates::views::BulkActionFuture<'a> {
+fn touch_rows_tx<'a>(tx: &'a mut PoolTx<'static>, pks: &'a [SqlValue]) -> BulkActionFuture<'a> {
     Box::pin(retitle(tx, pks, "touched"))
 }
 
 /// Retitles its rows, then fails: the write must roll back.
-fn spoil_rows<'a>(
-    tx: &'a mut rustango::sql::PoolTx<'static>,
-    pks: &'a [SqlValue],
-) -> rustango::templates::views::BulkActionFuture<'a> {
+fn spoil_rows<'a>(tx: &'a mut PoolTx<'static>, pks: &'a [SqlValue]) -> BulkActionFuture<'a> {
     Box::pin(async move {
         retitle(tx, pks, "spoiled").await?;
         Err("spoiled".to_owned())
     })
 }
 
-async fn retitle(
-    tx: &mut rustango::sql::PoolTx<'static>,
-    pks: &[SqlValue],
-    title: &str,
-) -> Result<(), String> {
-    use rustango::core::{Assignment, UpdateQuery, WhereExpr};
+async fn retitle(tx: &mut PoolTx<'static>, pks: &[SqlValue], title: &str) -> Result<(), String> {
     let q = UpdateQuery::new(
         Note::SCHEMA,
         vec![Assignment::new("title", SqlValue::from(title))],
         WhereExpr::Predicate(Filter::new("id", Op::In, SqlValue::List(pks.to_vec()))),
     );
-    rustango::sql::update_tx(&q, tx)
+    sql::update_tx(&q, tx)
         .await
         .map(drop)
         .map_err(|e| e.to_string())
 }
 
-async fn send(app: &axum::Router, method: Method, uri: &str, body: &str) -> (StatusCode, String) {
+async fn send(app: &Router, method: Method, uri: &str, body: &str) -> (StatusCode, String) {
     let req = Request::builder()
         .method(method)
         .uri(uri)
@@ -558,9 +550,7 @@ async fn send(app: &axum::Router, method: Method, uri: &str, body: &str) -> (Sta
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -814,7 +804,7 @@ async fn a_hooked_bulk_action_matches_uuid_keys(pool: &Pool) {
     const HIDDEN: &str = "7C9E6679-7425-40DE-944B-E07FC1F90AE7";
     for (id, title) in [(OPEN, "open-u"), (HIDDEN, "hidden-u")] {
         let sql = format!("INSERT INTO tvop_tag (id, title) VALUES ('{id}', '{title}')");
-        rustango::sql::raw_execute_pool(&sql, Vec::new(), pool)
+        sql::raw_execute_pool(&sql, Vec::new(), pool)
             .await
             .expect("seed tag");
     }
@@ -878,8 +868,7 @@ async fn an_edit_cannot_hide_its_row(pool: &Pool) {
 /// delete or a bulk delete that waits on a concurrent change sees it.
 /// SQLite serializes writers.
 async fn a_concurrent_change_is_judged_after_it_lands(pool: &Pool) {
-    use rustango::core::{Assignment, UpdateQuery, WhereExpr};
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return;
     }
     let ids = notes(pool, &["open-1", "open-2", "open-3", "open-4"]).await;
@@ -899,16 +888,14 @@ async fn a_concurrent_change_is_judged_after_it_lands(pool: &Pool) {
         (ids[1], "keep-2", format!("/notes/{}/delete", ids[1]), ""),
         (ids[2], "keep-3", "/notes".to_owned(), bulk.as_str()),
     ] {
-        let mut tx = rustango::sql::write_transaction(pool).await.expect("tx");
+        let mut tx = sql::write_transaction(pool).await.expect("tx");
         let edit = UpdateQuery::new(
             Note::SCHEMA,
             vec![Assignment::new("title", SqlValue::from(title))],
             WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
         );
-        rustango::sql::update_tx(&edit, &mut tx)
-            .await
-            .expect("edit");
-        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        sql::update_tx(&edit, &mut tx).await.expect("edit");
+        let barrier = Arc::new(Barrier::new(2));
         let call = tokio::spawn({
             let (app, barrier, uri) = (app.clone(), barrier.clone(), uri.clone());
             let form = form.to_owned();
@@ -919,7 +906,7 @@ async fn a_concurrent_change_is_judged_after_it_lands(pool: &Pool) {
         });
         barrier.wait().await;
         // Long enough for the request to block on the row lock.
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
         tx.commit().await.expect("commit");
         assert_eq!(call.await.unwrap(), StatusCode::FORBIDDEN, "{uri}");
     }
@@ -938,12 +925,12 @@ async fn a_bulk_soft_delete_audits_only_the_rows_it_stamps(pool: &Pool) {
             id: Auto::default(),
             owner_id: owner,
             title: title.to_owned(),
-            deleted_at: trashed.then(chrono::Utc::now),
+            deleted_at: trashed.then(Utc::now),
         };
         t.insert(pool).await.expect("seed");
         ids.push(*t.id.get().expect("pk"));
     }
-    rustango::orm::audit::AuditLog::delete_where("entity_table", "tvop_trash", pool)
+    AuditLog::delete_where("entity_table", "tvop_trash", pool)
         .await
         .expect("clear audit rows");
     let picks: Vec<String> = ids
@@ -953,7 +940,7 @@ async fn a_bulk_soft_delete_audits_only_the_rows_it_stamps(pool: &Pool) {
     let form = format!("action=delete_selected&{}", picks.join("&"));
     let (status, body) = send(&app(pool), Method::POST, "/trash", &form).await;
     assert!(status.is_redirection(), "{status}: {body}");
-    let audited: Vec<(String, String)> = rustango::orm::audit::AuditLog::objects()
+    let audited: Vec<(String, String)> = AuditLog::objects()
         .filter("entity_table", "tvop_trash")
         .fetch(pool)
         .await
@@ -1067,22 +1054,19 @@ async fn a_tx_action_runs_the_hooks_and_rolls_back_on_error(pool: &Pool) {
 /// A transaction action judges its rows locked in its transaction: one that
 /// waits on a concurrent change sees it. SQLite serializes writers.
 async fn a_tx_action_judges_rows_after_a_concurrent_change(pool: &Pool) {
-    use rustango::core::{Assignment, UpdateQuery, WhereExpr};
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return;
     }
     let ids = notes(pool, &["open-1"]).await;
     let app = app(pool);
-    let mut tx = rustango::sql::write_transaction(pool).await.expect("tx");
+    let mut tx = sql::write_transaction(pool).await.expect("tx");
     let edit = UpdateQuery::new(
         Note::SCHEMA,
         vec![Assignment::new("title", SqlValue::from("locked-1"))],
         WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(ids[0]))),
     );
-    rustango::sql::update_tx(&edit, &mut tx)
-        .await
-        .expect("edit");
-    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    sql::update_tx(&edit, &mut tx).await.expect("edit");
+    let barrier = Arc::new(Barrier::new(2));
     let call = tokio::spawn({
         let (app, barrier) = (app.clone(), barrier.clone());
         let form = format!("action=touch&_selected_action={}", ids[0]);
@@ -1093,7 +1077,7 @@ async fn a_tx_action_judges_rows_after_a_concurrent_change(pool: &Pool) {
     });
     barrier.wait().await;
     // Long enough for the request to block on the row lock.
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     tx.commit().await.expect("commit");
     assert_eq!(call.await.unwrap(), StatusCode::FORBIDDEN);
     assert_eq!(titles(pool).await, ["locked-1"]);

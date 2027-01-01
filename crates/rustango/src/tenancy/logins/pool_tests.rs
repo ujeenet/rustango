@@ -5,6 +5,9 @@ use crate::auth::signed_cookie::SessionSecret;
 use crate::sql::server::{DbIdent, ServerHost};
 use crate::sql::DialectKind;
 use crate::tenancy::logins::{LoginScope, SecretError};
+#[cfg(feature = "postgres")]
+use std::sync::Mutex;
+use std::{error, fmt};
 
 fn deriver(previous: bool) -> LoginDeriver {
     LoginDeriver::new(
@@ -253,7 +256,7 @@ async fn connect_falls_back_to_the_previous_secret_on_a_wrong_password() {
     let me = own(&d);
     let login = resolve("postgres://h/acme", true, &d).unwrap();
     let old = me.previous().unwrap().expose().to_owned();
-    let tried = std::sync::Mutex::new(Vec::new());
+    let tried = Mutex::new(Vec::new());
     let got = login
         .connect("acme", |url| {
             tried.lock().unwrap().push(url.clone());
@@ -271,7 +274,7 @@ async fn connect_falls_back_to_the_previous_secret_on_a_wrong_password() {
     assert!(got.contains(&old));
     assert_eq!(tried.lock().unwrap().len(), 2);
 
-    let tried = std::sync::Mutex::new(0);
+    let tried = Mutex::new(0);
     let refused = login
         .connect("acme", |_| {
             *tried.lock().unwrap() += 1;
@@ -291,12 +294,12 @@ async fn connect_falls_back_to_the_previous_secret_on_a_wrong_password() {
 
 #[derive(Debug)]
 struct Refused(&'static str);
-impl std::fmt::Display for Refused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("refused")
     }
 }
-impl std::error::Error for Refused {}
+impl error::Error for Refused {}
 impl sqlx::error::DatabaseError for Refused {
     fn message(&self) -> &str {
         "refused"
@@ -304,13 +307,13 @@ impl sqlx::error::DatabaseError for Refused {
     fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
         Some(self.0.into())
     }
-    fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+    fn as_error(&self) -> &(dyn error::Error + Send + Sync + 'static) {
         self
     }
-    fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+    fn as_error_mut(&mut self) -> &mut (dyn error::Error + Send + Sync + 'static) {
         self
     }
-    fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+    fn into_error(self: Box<Self>) -> Box<dyn error::Error + Send + Sync + 'static> {
         self
     }
     fn kind(&self) -> sqlx::error::ErrorKind {

@@ -9,6 +9,7 @@
 //! server database are not checked.
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::path::Path;
 
 /// `(file, table, why)` for tests allowed to build a framework table themselves.
@@ -75,7 +76,7 @@ fn framework_tables() -> BTreeSet<String> {
     rust_files(&crate_dir().join("src"), &mut files);
     let mut tables = BTreeSet::new();
     for file in files {
-        let src = std::fs::read_to_string(&file).expect("read src");
+        let src = fs::read_to_string(&file).expect("read src");
         for name in declared_tables(&src) {
             tables.insert(name);
         }
@@ -149,7 +150,7 @@ fn no_test_builds_a_framework_table_by_hand() {
     rust_files(&crate_dir().join("tests"), &mut files);
     let mut offenders = Vec::new();
     for file in files {
-        let src = std::fs::read_to_string(&file).expect("read test");
+        let src = fs::read_to_string(&file).expect("read test");
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
         // This file names the keys and spellings it scans for.
         if !reaches_a_server(&src) || name == "framework_tables_are_never_hand_built.rs" {
@@ -215,7 +216,7 @@ fn the_job_queue_writes_no_sql_by_hand() {
     assert!(files.len() > 5, "the job queue moved: {files:?}");
     let mut found = Vec::new();
     for file in &files {
-        let src = std::fs::read_to_string(file).expect("read src");
+        let src = fs::read_to_string(file).expect("read src");
         for line in before_tests(&src).lines() {
             if BY_HAND.iter().any(|raw| line.contains(raw)) {
                 found.push(format!("{}: {}", file.display(), line.trim()));

@@ -7,14 +7,18 @@
 //! generated `CREATE TABLE` migration without running it — no collision,
 //! existing data intact.
 
+use rustango::tenancy;
+use rustango::testkit::sql;
+use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::{env, fs, process};
 
 use rustango::migrate::{
     self, file, Migration, Operation, SchemaChange, SchemaSnapshot, TableSnapshot,
 };
 use rustango::sql::sqlx::{self, Row};
-use rustango::sql::Pool;
+use rustango::sql::{MySqlPool, Pool};
 
 #[path = "support/scratch_db.rs"]
 mod scratch_db;
@@ -24,7 +28,7 @@ static COUNTER: AtomicU32 = AtomicU32::new(0);
 const LEDGER: &str = "__rustango_system_migrations__";
 
 fn table_snap(table: &str) -> TableSnapshot {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "name": table,
         "model": "T",
         "fields": [
@@ -35,7 +39,7 @@ fn table_snap(table: &str) -> TableSnapshot {
 }
 
 fn snapshot_with_table(table: &str) -> SchemaSnapshot {
-    let t: TableSnapshot = serde_json::from_value(serde_json::json!({
+    let t: TableSnapshot = serde_json::from_value(json!({
         "name": table,
         "model": "T",
         "fields": [
@@ -48,36 +52,34 @@ fn snapshot_with_table(table: &str) -> SchemaSnapshot {
 
 fn write_dir(m: &Migration) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let mut dir = std::env::temp_dir();
-    dir.push(format!("rustango_fakeinit_my_{}_{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let mut dir = env::temp_dir();
+    dir.push(format!("rustango_fakeinit_my_{}_{n}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
     file::write(&dir.join(format!("{}.json", m.name)), m).unwrap();
     dir
 }
 
 #[tokio::test]
 async fn fake_initial_reconciles_existing_table_on_mysql() {
-    let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
+    let Ok(url) = env::var("MYSQL_TEST_URL") else {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = rustango::sql::MySqlPool::connect(&url)
-        .await
-        .expect("connect mysql");
+    let my = MySqlPool::connect(&url).await.expect("connect mysql");
     let pool = Pool::Mysql(my.clone());
 
     // Unique names so parallel/rerun don't collide on the shared DB + ledger.
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let table = format!("recon_media_{}_{n}", std::process::id());
+    let table = format!("recon_media_{}_{n}", process::id());
     let name = format!("9{n:03}_create_{table}");
 
     // Clean slate.
-    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await
         .unwrap();
-    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
+    let _ = sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
         .bind(&name)
         .execute(&my)
         .await;
@@ -96,13 +98,13 @@ async fn fake_initial_reconciles_existing_table_on_mysql() {
     let dir = write_dir(&m);
 
     // Simulate the old ensure_table era: table already present, with data.
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         "CREATE TABLE `{table}` (id BIGINT PRIMARY KEY, note VARCHAR(64))"
     ))
     .execute(&my)
     .await
     .unwrap();
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         "INSERT INTO `{table}` (id, note) VALUES (1, 'pre-existing')"
     ))
     .execute(&my)
@@ -116,7 +118,7 @@ async fn fake_initial_reconciles_existing_table_on_mysql() {
     assert_eq!(applied.len(), 1);
 
     // Recorded in the ledger.
-    let recorded: i64 = rustango::testkit::sql::query(&format!(
+    let recorded: i64 = sql::query(&format!(
         "SELECT COUNT(*) AS c FROM {LEDGER} WHERE name = ?"
     ))
     .bind(&name)
@@ -128,24 +130,23 @@ async fn fake_initial_reconciles_existing_table_on_mysql() {
     assert_eq!(recorded, 1, "faked migration must be in the ledger");
 
     // Data intact — the CREATE never ran.
-    let note: String =
-        rustango::testkit::sql::query(&format!("SELECT note FROM `{table}` WHERE id = 1"))
-            .fetch_one(&my)
-            .await
-            .unwrap()
-            .try_get("note")
-            .unwrap();
+    let note: String = sql::query(&format!("SELECT note FROM `{table}` WHERE id = 1"))
+        .fetch_one(&my)
+        .await
+        .unwrap()
+        .try_get("note")
+        .unwrap();
     assert_eq!(note, "pre-existing");
 
     // Cleanup.
-    let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    let _ = sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await;
-    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
+    let _ = sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
         .bind(&name)
         .execute(&my)
         .await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     println!("MySQL fake-initial reconcile OK");
 }
 
@@ -155,40 +156,38 @@ async fn fake_initial_reconciles_existing_table_on_mysql() {
 /// pre-existing table's data alone.
 #[tokio::test]
 async fn partial_state_creates_only_missing_tables_on_mysql() {
-    let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
+    let Ok(url) = env::var("MYSQL_TEST_URL") else {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = rustango::sql::MySqlPool::connect(&url)
-        .await
-        .expect("connect mysql");
+    let my = MySqlPool::connect(&url).await.expect("connect mysql");
     let pool = Pool::Mysql(my.clone());
 
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     let t_have = format!("part_have_{pid}_{n}");
     let t_missing = format!("part_missing_{pid}_{n}");
     let name = format!("8{n:03}_partial_{pid}");
 
     for t in [&t_have, &t_missing] {
-        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{t}`"))
+        sql::query(&format!("DROP TABLE IF EXISTS `{t}`"))
             .execute(&my)
             .await
             .unwrap();
     }
-    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
+    let _ = sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
         .bind(&name)
         .execute(&my)
         .await;
 
     // Only one of the two tables pre-exists, holding data.
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         "CREATE TABLE `{t_have}` (id BIGINT PRIMARY KEY, note VARCHAR(32))"
     ))
     .execute(&my)
     .await
     .unwrap();
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         "INSERT INTO `{t_have}` (id, note) VALUES (1, 'kept')"
     ))
     .execute(&my)
@@ -217,30 +216,29 @@ async fn partial_state_creates_only_missing_tables_on_mysql() {
     assert_eq!(applied.len(), 1);
 
     // The missing table really got created.
-    rustango::testkit::sql::query(&format!("INSERT INTO `{t_missing}` (id) VALUES (1)"))
+    sql::query(&format!("INSERT INTO `{t_missing}` (id) VALUES (1)"))
         .execute(&my)
         .await
         .expect("missing table should have been created");
     // The pre-existing one kept its data.
-    let note: String =
-        rustango::testkit::sql::query(&format!("SELECT note FROM `{t_have}` WHERE id = 1"))
-            .fetch_one(&my)
-            .await
-            .unwrap()
-            .try_get("note")
-            .unwrap();
+    let note: String = sql::query(&format!("SELECT note FROM `{t_have}` WHERE id = 1"))
+        .fetch_one(&my)
+        .await
+        .unwrap()
+        .try_get("note")
+        .unwrap();
     assert_eq!(note, "kept");
 
     for t in [&t_have, &t_missing] {
-        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{t}`"))
+        let _ = sql::query(&format!("DROP TABLE IF EXISTS `{t}`"))
             .execute(&my)
             .await;
     }
-    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
+    let _ = sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
         .bind(&name)
         .execute(&my)
         .await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     println!("MySQL partial-state reconcile OK");
 }
 
@@ -248,18 +246,18 @@ async fn partial_state_creates_only_missing_tables_on_mysql() {
 /// already names; `migrate` must restore a dropped table and column.
 #[tokio::test]
 async fn migrate_from_a_dir_without_system_restores_the_schema_on_mysql() {
-    let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
+    let Ok(url) = env::var("MYSQL_TEST_URL") else {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
     let db = ScratchDb::create(&url, "rustango_1988").await;
-    let my = rustango::sql::MySqlPool::connect(db.url()).await.unwrap();
+    let my = MySqlPool::connect(db.url()).await.unwrap();
     let pool = Pool::Mysql(my.clone());
-    let root = std::env::temp_dir().join(format!("rustango_1988_my_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = env::temp_dir().join(format!("rustango_1988_my_{}", process::id()));
+    let _ = fs::remove_dir_all(&root);
     let migrate = |label: &str| {
         let dir = root.join(label).join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let pool = pool.clone();
         async move {
             let mut out = Vec::new();
@@ -295,7 +293,7 @@ async fn migrate_from_a_dir_without_system_restores_the_schema_on_mysql() {
     .unwrap();
     let present: (i64, i64) = (row.get("t"), row.get("c"));
     my.close().await;
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&root);
     result.expect("a second dir migrates the same database");
     assert_eq!(present, (1, 1), "the dropped table or column was skipped");
 }
@@ -305,28 +303,26 @@ async fn migrate_from_a_dir_without_system_restores_the_schema_on_mysql() {
 /// come back.
 #[tokio::test]
 async fn tenants_after_the_registry_restore_the_schema_on_mysql() {
-    let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
+    let Ok(url) = env::var("MYSQL_TEST_URL") else {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let pid = std::process::id();
+    let pid = process::id();
     let mut dbs = Vec::new();
     for n in ["reg", "t1", "t2", "t3"] {
         dbs.push(ScratchDb::create(&url, &format!("rustango_1988t_{n}")).await);
     }
-    let reg = rustango::sql::MySqlPool::connect(dbs[0].url())
-        .await
-        .unwrap();
+    let reg = MySqlPool::connect(dbs[0].url()).await.unwrap();
     let pools = rustango::tenancy::TenantPools::new(reg.clone());
     let registry = Pool::Mysql(reg);
-    let root = std::env::temp_dir().join(format!("rustango_1988t_my_{pid}"));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = env::temp_dir().join(format!("rustango_1988t_my_{pid}"));
+    let _ = fs::remove_dir_all(&root);
     let dir = |label: &str| {
         let d = root.join(label).join("migrations");
-        std::fs::create_dir_all(&d).unwrap();
+        fs::create_dir_all(&d).unwrap();
         d
     };
-    rustango::tenancy::migrate_registry_pool(&registry, &dir("boot"))
+    tenancy::migrate_registry_pool(&registry, &dir("boot"))
         .await
         .unwrap();
     for (slug, db) in ["t1", "t2", "t3"].iter().zip(&dbs[1..]) {
@@ -339,18 +335,12 @@ async fn tenants_after_the_registry_restore_the_schema_on_mysql() {
         });
         org.insert(&registry).await.unwrap();
     }
-    let t2 = rustango::sql::MySqlPool::connect(dbs[2].url())
-        .await
-        .unwrap();
+    let t2 = MySqlPool::connect(dbs[2].url()).await.unwrap();
     let mut outcome = Ok(());
     for label in ["deploy1", "deploy2"] {
         let d = dir(label);
-        rustango::tenancy::migrate_registry_pool(&registry, &d)
-            .await
-            .unwrap();
-        let report = rustango::tenancy::migrate_tenants_db(&pools, &d, "")
-            .await
-            .unwrap();
+        tenancy::migrate_registry_pool(&registry, &d).await.unwrap();
+        let report = tenancy::migrate_tenants_db(&pools, &d, "").await.unwrap();
         if !report.all_ok() {
             outcome = Err(format!("{report:?}"));
             break;
@@ -379,7 +369,7 @@ async fn tenants_after_the_registry_restore_the_schema_on_mysql() {
     let present: (i64, i64) = (row.get("t"), row.get("c"));
     t2.close().await;
     registry.close().await;
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&root);
     outcome.expect("every tenant migrates");
     assert_eq!(
         present,

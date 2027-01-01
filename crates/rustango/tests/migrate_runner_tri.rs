@@ -6,13 +6,22 @@
 use rustango::core::Model as _;
 use rustango::migrate::callbacks::MigrationCallbackFut;
 use rustango::migrate::{
-    file, make_migrations_from, migrate_with_ledger, unapply_with_ledger, CallbackOp, DataOp,
-    Migration, Operation, SchemaChange,
+    file, make_migrations_from, migrate_with_ledger, unapply_with_ledger, with_table_lock_timeout,
+    Builder, CallbackOp, DataOp, MigrateError, Migration, MigrationScope, Operation, SchemaChange,
+    SchemaSnapshot, TableLockTimeout,
 };
-use rustango::sql::{raw_execute_pool, Pool};
+#[cfg(feature = "mysql")]
+use rustango::sql::MySqlPoolOptions;
+#[cfg(feature = "postgres")]
+use rustango::sql::PgPoolOptions;
+use rustango::sql::{raw_execute_pool, DialectKind, Pool};
 use rustango::testkit::matrix::{drop_table, fresh_table, Backend};
-use rustango::{tri_dialect_test, Model};
+use rustango::{migrate, sql, tri_dialect_test, Model};
 use serde_json::{json, Value};
+#[cfg(all(feature = "sqlite", unix))]
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
 
 async fn no_setup(_pool: &Pool) {}
 
@@ -72,9 +81,9 @@ fn derived_index_names_fit_and_differ() {
 #[test]
 fn check_name_on_two_tables_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let e = rustango::migrate::make_migrations(dir.path(), None).expect_err("refused");
+    let e = migrate::make_migrations(dir.path(), None).expect_err("refused");
     match &e {
-        rustango::migrate::MigrateError::NameClash { kind, name, .. } => {
+        MigrateError::NameClash { kind, name, .. } => {
             assert_eq!((*kind, name.as_str()), ("CHECK", "mr_ck_positive"));
         }
         other => panic!("expected NameClash, got {other:?}"),
@@ -180,7 +189,7 @@ async fn composite_referenced_key_widens(pool: &Pool) {
         ]});
         s["indexes"] = json!([{"name": "mr_wc_author_key", "table": a,
             "columns": ["id", "region"], "unique": true}]);
-        serde_json::from_value::<rustango::migrate::SchemaSnapshot>(s).expect("snapshot")
+        serde_json::from_value::<SchemaSnapshot>(s).expect("snapshot")
     };
     let step = |ty: &str| {
         make_migrations_from(dir.path(), &with(ty), None)
@@ -194,7 +203,7 @@ async fn composite_referenced_key_widens(pool: &Pool) {
     let d = pool.dialect();
     let (qa, qb) = (d.quote_ident(a), d.quote_ident(b));
     // A live FK the snapshot does not know comes back as it was.
-    let mysql = d.kind() == rustango::sql::DialectKind::Mysql;
+    let mysql = d.kind() == DialectKind::Mysql;
     if mysql {
         exec(
             pool,
@@ -445,8 +454,7 @@ async fn keys_over_the_mysql_byte_cap_are_refused_up_front(pool: &Pool) {
     ];
     for (t, snapshot) in cases {
         let dir = fresh(pool, &[t], ledger).await;
-        let snapshot: rustango::migrate::SchemaSnapshot =
-            serde_json::from_value(snapshot).expect("snapshot");
+        let snapshot: SchemaSnapshot = serde_json::from_value(snapshot).expect("snapshot");
         make_migrations_from(dir.path(), &snapshot, None)
             .expect("makemigrations")
             .expect("a migration");
@@ -455,7 +463,7 @@ async fn keys_over_the_mysql_byte_cap_are_refused_up_front(pool: &Pool) {
         let created = exec(pool, &format!("SELECT 1 FROM {}", d.quote_ident(t)))
             .await
             .is_ok();
-        if d.kind() == rustango::sql::DialectKind::Mysql {
+        if d.kind() == DialectKind::Mysql {
             let err = ran.expect_err("over 3072 bytes").to_string();
             assert!(err.contains("3072") && err.contains(t), "{err}");
             assert!(!created, "nothing ran on MySQL");
@@ -470,7 +478,7 @@ async fn keys_over_the_mysql_byte_cap_are_refused_up_front(pool: &Pool) {
 
 /// A parent keyed on `(a, b)` and `children`, each with the composite FK
 /// `parent` on `(a, b)` when `with_fk` holds.
-fn composite_snap(p: &str, children: &[(&str, bool)]) -> rustango::migrate::SchemaSnapshot {
+fn composite_snap(p: &str, children: &[(&str, bool)]) -> SchemaSnapshot {
     let mut tables = vec![table(p, vec![id(), col("a", false), col("b", false)])];
     for (c, with_fk) in children {
         let mut t = table(c, vec![id(), col("a", false), col("b", false)]);
@@ -547,8 +555,8 @@ async fn composite_fk_drop_finds_the_live_name(pool: &Pool) {
         .await
         .unwrap_or_else(|e| panic!("initial on {}: {e}", d.name()));
     // What an older migration left: the FK under the bare relation name.
-    if d.kind() != rustango::sql::DialectKind::Sqlite {
-        let (name, schema) = if d.kind() == rustango::sql::DialectKind::Mysql {
+    if d.kind() != DialectKind::Sqlite {
+        let (name, schema) = if d.kind() == DialectKind::Mysql {
             ("CAST(constraint_name AS CHAR)", "DATABASE()")
         } else {
             ("constraint_name::text", "current_schema()")
@@ -557,7 +565,7 @@ async fn composite_fk_drop_finds_the_live_name(pool: &Pool) {
             "SELECT {name} FROM information_schema.table_constraints WHERE table_schema = \
              {schema} AND table_name = '{old}' AND constraint_type = 'FOREIGN KEY'"
         );
-        let names: Vec<(String,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
+        let names: Vec<(String,)> = sql::raw_query_pool(&sql, Vec::new(), pool)
             .await
             .expect("FK names");
         for (n,) in names {
@@ -746,7 +754,7 @@ async fn dropped_column_takes_its_check_and_index(pool: &Pool) {
         let mut v = json!({"tables": [table(t, fields)]});
         v["indexes"] = extra["indexes"].clone();
         v["checks"] = extra["checks"].clone();
-        let snap: rustango::migrate::SchemaSnapshot = serde_json::from_value(v).expect("snapshot");
+        let snap: SchemaSnapshot = serde_json::from_value(v).expect("snapshot");
         make_migrations_from(dir.path(), &snap, None)
             .expect("makemigrations")
             .expect("a migration")
@@ -795,11 +803,11 @@ async fn dropped_column_takes_its_check_and_index(pool: &Pool) {
 /// `t`'s index names, primary key aside, from the catalog.
 async fn index_names(pool: &Pool, t: &str) -> Vec<String> {
     let sql = match pool.dialect().kind() {
-        rustango::sql::DialectKind::Sqlite => format!(
+        DialectKind::Sqlite => format!(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '{t}' \
              AND name NOT LIKE 'sqlite_autoindex%' ORDER BY name"
         ),
-        rustango::sql::DialectKind::Mysql => format!(
+        DialectKind::Mysql => format!(
             "SELECT DISTINCT CAST(index_name AS CHAR) FROM information_schema.statistics \
              WHERE table_schema = DATABASE() AND table_name = '{t}' \
              AND index_name <> 'PRIMARY' ORDER BY 1"
@@ -809,7 +817,7 @@ async fn index_names(pool: &Pool, t: &str) -> Vec<String> {
              AND tablename = '{t}' AND indexname <> '{t}_pkey' ORDER BY 1"
         ),
     };
-    rustango::sql::raw_query_pool::<(String,)>(&sql, Vec::new(), pool)
+    sql::raw_query_pool::<(String,)>(&sql, Vec::new(), pool)
         .await
         .expect("index names")
         .into_iter()
@@ -821,21 +829,21 @@ async fn index_names(pool: &Pool, t: &str) -> Vec<String> {
 async fn fk_count(pool: &Pool, t: &str) -> i64 {
     let sql = match pool.dialect().kind() {
         // One row per key column; `id` is the FK.
-        rustango::sql::DialectKind::Sqlite => {
+        DialectKind::Sqlite => {
             format!("SELECT COUNT(DISTINCT id) FROM pragma_foreign_key_list('{t}')")
         }
         name => format!(
             "SELECT COUNT(*) FROM information_schema.table_constraints \
              WHERE table_schema = {} AND table_name = '{t}' \
              AND constraint_type = 'FOREIGN KEY'",
-            if name == rustango::sql::DialectKind::Mysql {
+            if name == DialectKind::Mysql {
                 "DATABASE()"
             } else {
                 "current_schema()"
             }
         ),
     };
-    let n: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
+    let n: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool)
         .await
         .expect("count FKs");
     n[0].0
@@ -931,7 +939,7 @@ async fn referenced_key_widens_its_junction(pool: &Pool) {
     let (post, tag, through) = ("mr_wj_post", "mr_wj_tag", "mr_wj_post_tags");
     let ledger = "mr_wj_ledger";
     let dir = fresh(pool, &[through, post, tag], ledger).await;
-    let with = |ty: &str| -> rustango::migrate::SchemaSnapshot {
+    let with = |ty: &str| -> SchemaSnapshot {
         let key = json!({"name": "id", "column": "id", "ty": ty, "nullable": false,
             "primary_key": true});
         serde_json::from_value(json!({
@@ -1018,7 +1026,7 @@ async fn rollback_after_rename_restores_check_and_partial_index(pool: &Pool) {
     if check {
         before["checks"] = json!([{"name": "mr_rn_ck", "table": t, "expr": "n >= 0"}]);
     }
-    let exclude = name == rustango::sql::DialectKind::Postgres;
+    let exclude = name == DialectKind::Postgres;
     if exclude {
         before["excludes"] = json!([{"name": "mr_rn_ex", "table": t, "using": "btree",
             "elements": [["n", "="]], "where_clause": "n > 100"}]);
@@ -1099,7 +1107,7 @@ async fn rollback_of_a_renamed_dropped_table_restores_its_check_once(pool: &Pool
     let (t, u) = ("mr_rt_item", "mr_rt_moved");
     let ledger = "mr_rt_ledger";
     let name = pool.dialect().kind();
-    if name == rustango::sql::DialectKind::Sqlite {
+    if name == DialectKind::Sqlite {
         return; // Its CHECK drop rebuilds the table, refused before a later DropTable.
     }
     let rename = || {
@@ -1207,7 +1215,7 @@ async fn unapplying_one_branch_keeps_the_others_column(pool: &Pool) {
     migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("both branches on {name}: {e}"));
-    rustango::migrate::migrate_to_with_ledger(pool, dir.path(), "0002_a", ledger)
+    migrate::migrate_to_with_ledger(pool, dir.path(), "0002_a", ledger)
         .await
         .unwrap_or_else(|e| panic!("back to one branch on {name}: {e}"));
     let q = pool.dialect().quote_ident(t);
@@ -1293,7 +1301,7 @@ async fn applying_a_branch_keeps_the_others_column(pool: &Pool) {
 
 fn slow(_pool: Pool) -> MigrationCallbackFut {
     Box::pin(async {
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
         Ok(())
     })
 }
@@ -1313,8 +1321,7 @@ fn col(name: &str, nullable: bool) -> Value {
 /// gives up after the table lock timeout, naming the table, and applies once
 /// the lock is free. SQLite waits its busy timeout instead.
 async fn a_blocked_alter_gives_up_after_the_lock_timeout(pool: &Pool) {
-    use rustango::migrate::{with_table_lock_timeout, MigrateError, TableLockTimeout};
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return;
     }
     let t = "mr_lt_item";
@@ -1334,11 +1341,11 @@ async fn a_blocked_alter_gives_up_after_the_lock_timeout(pool: &Pool) {
     let mut htx = holder.begin().await.expect("begin");
     let qt = pool.dialect().quote_ident(t);
     let _: Vec<(i64,)> =
-        rustango::sql::raw_query_tx(&format!("SELECT COUNT(*) FROM {qt}"), Vec::new(), &mut htx)
+        sql::raw_query_tx(&format!("SELECT COUNT(*) FROM {qt}"), Vec::new(), &mut htx)
             .await
             .expect("read under the holder");
     let blocked = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
+        Duration::from_secs(20),
         with_table_lock_timeout(
             TableLockTimeout::from_secs(1).unwrap(),
             migrate_with_ledger(pool, dir.path(), ledger),
@@ -1369,8 +1376,7 @@ async fn a_blocked_alter_gives_up_after_the_lock_timeout(pool: &Pool) {
 /// A non-atomic `CREATE INDEX CONCURRENTLY` waits out an older open
 /// transaction instead of timing out into an INVALID index (PG only).
 async fn a_concurrent_index_waits_out_an_old_transaction(pool: &Pool) {
-    use rustango::migrate::{with_table_lock_timeout, TableLockTimeout};
-    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() != DialectKind::Postgres {
         return;
     }
     let t = "mr_cic_item";
@@ -1394,7 +1400,7 @@ async fn a_concurrent_index_waits_out_an_old_transaction(pool: &Pool) {
     let holder = tokio::spawn(async move {
         let mut conn = holder_pool.acquire().await.expect("holder");
         let mut tx = conn.begin().await.expect("begin");
-        rustango::sql::raw_execute_tx(
+        sql::raw_execute_tx(
             "INSERT INTO mr_cic_item (id, n) VALUES (1, 1)",
             Vec::new(),
             &mut tx,
@@ -1402,7 +1408,7 @@ async fn a_concurrent_index_waits_out_an_old_transaction(pool: &Pool) {
         .await
         .expect("write");
         held_tx.send(()).unwrap();
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
         tx.rollback().await.expect("release");
     });
     held.await.unwrap();
@@ -1413,7 +1419,7 @@ async fn a_concurrent_index_waits_out_an_old_transaction(pool: &Pool) {
     .await;
     holder.await.unwrap();
     r.expect("waits for the old transaction, then builds the index");
-    let valid: Vec<(bool,)> = rustango::sql::raw_query_pool(
+    let valid: Vec<(bool,)> = sql::raw_query_pool(
         "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid \
          WHERE c.relname = 'mr_cic_n'",
         Vec::new(),
@@ -1430,8 +1436,7 @@ async fn a_concurrent_index_waits_out_an_old_transaction(pool: &Pool) {
 /// A data op that times out after a schema op names no table: the schema
 /// op's table is not the one it waited for (PG: one transaction).
 async fn a_timed_out_data_op_names_no_table(pool: &Pool) {
-    use rustango::migrate::{with_table_lock_timeout, MigrateError, TableLockTimeout};
-    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() != DialectKind::Postgres {
         return;
     }
     let (t, other) = ("mr_tn_item", "mr_tn_other");
@@ -1466,7 +1471,7 @@ async fn a_timed_out_data_op_names_no_table(pool: &Pool) {
     write(dir.path(), &next);
     let mut holder = pool.acquire().await.expect("holder");
     let mut htx = holder.begin().await.expect("begin");
-    rustango::sql::raw_execute_tx(
+    sql::raw_execute_tx(
         &format!("UPDATE {other} SET n = 2 WHERE id = 1"),
         Vec::new(),
         &mut htx,
@@ -1536,7 +1541,7 @@ async fn multi_attribute_alter_keeps_rows(pool: &Pool) {
     migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("alter on {}: {e}", d.name()));
-    let rows: Vec<(i64, i64, i64)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(i64, i64, i64)> = sql::raw_query_pool(
         &format!("SELECT id, x, y FROM {qt} ORDER BY id"),
         Vec::new(),
         pool,
@@ -1611,7 +1616,7 @@ async fn string_key_and_its_fk_retype_to_bigint(pool: &Pool) {
         .unwrap_or_else(|e| panic!("retype on {}: {e}", d.name()));
     assert_eq!(fk_count(pool, c).await, 1, "one FK on {}", d.name());
     let rows: Vec<(i64, i64)> =
-        rustango::sql::raw_query_pool(&format!("SELECT id, p FROM {qc}"), Vec::new(), pool)
+        sql::raw_query_pool(&format!("SELECT id, p FROM {qc}"), Vec::new(), pool)
             .await
             .expect("read back");
     assert_eq!(rows, [(1, 7)], "on {}", d.name());
@@ -1664,7 +1669,7 @@ async fn string_key_and_its_fk_retype_to_bigint(pool: &Pool) {
 /// The FK definitions PG holds on `table`, by name.
 /// `server_version_num`, e.g. 160004.
 async fn pg_version(pool: &Pool) -> i32 {
-    let v: Vec<(i32,)> = rustango::sql::raw_query_pool(
+    let v: Vec<(i32,)> = sql::raw_query_pool(
         "SELECT current_setting('server_version_num')::int",
         Vec::new(),
         pool,
@@ -1675,7 +1680,7 @@ async fn pg_version(pool: &Pool) -> i32 {
 }
 
 async fn pg_fk_defs(pool: &Pool, table: &str) -> Vec<(String, String)> {
-    rustango::sql::raw_query_pool(
+    sql::raw_query_pool(
         &format!(
             "SELECT conname::text, pg_get_constraintdef(oid) FROM pg_constraint \
              WHERE contype = 'f' AND conrelid = '{table}'::regclass ORDER BY conname"
@@ -1690,7 +1695,7 @@ async fn pg_fk_defs(pool: &Pool, table: &str) -> Vec<(String, String)> {
 /// PG keeps FKs a retype cannot rebuild from the snapshot: one from a table no
 /// model owns, and options the snapshot does not hold (DEFERRABLE, ON UPDATE).
 async fn pg_retype_keeps_fks_as_they_were(pool: &Pool) {
-    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() != DialectKind::Postgres {
         return;
     }
     let (p, c, raw) = ("mr_pf_parent", "mr_pf_child", "mr_pf_raw");
@@ -1756,7 +1761,7 @@ async fn pg_retype_keeps_fks_as_they_were(pool: &Pool) {
 /// An FK from another schema to a retyped PG key is dropped and added back
 /// there, not in the migrating schema; it cannot follow, so the retype fails whole.
 async fn pg_retype_moves_fks_in_their_schema(pool: &Pool) {
-    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() != DialectKind::Postgres {
         return;
     }
     let (p, other) = ("mr_ps_parent", "mr_ps_other");
@@ -1789,7 +1794,7 @@ async fn pg_retype_moves_fks_in_their_schema(pool: &Pool) {
         .await
         .expect_err("the other schema's FK cannot follow");
     assert!(err.to_string().contains("mr_ps_x_fk"), "{err}");
-    let kept: Vec<(i64,)> = rustango::sql::raw_query_pool(
+    let kept: Vec<(i64,)> = sql::raw_query_pool(
         &format!("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'mr_ps_x_fk'"),
         Vec::new(),
         pool,
@@ -1818,10 +1823,10 @@ async fn retype_moves_composite_fks(pool: &Pool) {
 
 async fn retyped_key_keeps_fks(pool: &Pool, prefix: &str, composite: bool) {
     let kind = pool.dialect().kind();
-    if kind == rustango::sql::DialectKind::Sqlite {
+    if kind == DialectKind::Sqlite {
         return;
     }
-    let pg = kind == rustango::sql::DialectKind::Postgres;
+    let pg = kind == DialectKind::Postgres;
     let (p, c, raw) = (
         format!("{prefix}_parent"),
         format!("{prefix}_child"),
@@ -1854,7 +1859,7 @@ async fn retyped_key_keeps_fks(pool: &Pool, prefix: &str, composite: bool) {
             s["indexes"] = json!([{"name": format!("{prefix}_key"), "table": p,
                 "columns": ["k", "b"], "unique": true}]);
         }
-        serde_json::from_value::<rustango::migrate::SchemaSnapshot>(s).expect("snapshot")
+        serde_json::from_value::<SchemaSnapshot>(s).expect("snapshot")
     };
     let step = |k: &str| {
         make_migrations_from(dir.path(), &with(k), None)
@@ -1954,7 +1959,7 @@ async fn retyped_key_keeps_fks(pool: &Pool, prefix: &str, composite: bool) {
         "the managed FK is back on {kind:?}"
     );
     let pk = || async {
-        let r: Vec<(Option<i64>,)> = rustango::sql::raw_query_pool(
+        let r: Vec<(Option<i64>,)> = sql::raw_query_pool(
             &format!("SELECT pk FROM {raw} WHERE id = 1"),
             Vec::new(),
             pool,
@@ -1978,7 +1983,7 @@ async fn retyped_key_keeps_fks(pool: &Pool, prefix: &str, composite: bool) {
 
 /// A resized FK column keeps an FK no model declares beside its own.
 async fn resized_fk_column_keeps_unmanaged_fks(pool: &Pool) {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return;
     }
     let (p, c, raw) = ("mr_rk_parent", "mr_rk_child", "mr_rk_raw");
@@ -2061,7 +2066,7 @@ async fn resized_fk_column_keeps_unmanaged_fks(pool: &Pool) {
 
 /// A renamed FK column keeps an FK no model declares beside its own.
 async fn renamed_fk_column_keeps_unmanaged_fks(pool: &Pool) {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return;
     }
     let (p, c, raw) = ("mr_rn_parent", "mr_rn_child", "mr_rn_raw");
@@ -2148,7 +2153,7 @@ async fn renamed_fk_column_keeps_unmanaged_fks(pool: &Pool) {
 /// A composite FK a retype moves and a later op of the migration drops
 /// stays dropped.
 async fn moved_composite_fk_dropped_later_stays_dropped(pool: &Pool) {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return;
     }
     let (p, c) = ("mr_cd_parent", "mr_cd_child");
@@ -2168,7 +2173,7 @@ async fn moved_composite_fk_dropped_later_stays_dropped(pool: &Pool) {
             json!({"tables": [table(p, vec![f("id", "i64"), f("k", k), f("b", "i64")]), child]});
         s["indexes"] =
             json!([{"name": "mr_cd_key", "table": p, "columns": ["k", "b"], "unique": true}]);
-        serde_json::from_value::<rustango::migrate::SchemaSnapshot>(s).expect("snapshot")
+        serde_json::from_value::<SchemaSnapshot>(s).expect("snapshot")
     };
     make_migrations_from(dir.path(), &with("string", true), None)
         .expect("makemigrations")
@@ -2224,7 +2229,7 @@ async fn renamed_fk_column_drops_its_composite_fk(pool: &Pool) {
         let mut s = json!({"tables": [table(p, vec![f("id"), f("b")]), child]});
         s["indexes"] =
             json!([{"name": "mr_fd_key", "table": p, "columns": ["id", "b"], "unique": true}]);
-        serde_json::from_value::<rustango::migrate::SchemaSnapshot>(s).expect("snapshot")
+        serde_json::from_value::<SchemaSnapshot>(s).expect("snapshot")
     };
     let initial = make_migrations_from(dir.path(), &with("org", true), None)
         .expect("makemigrations")
@@ -2282,7 +2287,7 @@ async fn renamed_fk_column_drops_its_composite_fk(pool: &Pool) {
 /// PG's `TYPE TEXT` before a string column's retype rewrites nothing:
 /// VARCHAR(n) to TEXT keeps the table's file.
 async fn pg_varchar_to_text_keeps_its_file(pool: &Pool) {
-    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() != DialectKind::Postgres {
         return;
     }
     let t = "mr_vt_item";
@@ -2296,8 +2301,8 @@ async fn pg_varchar_to_text_keeps_its_file(pool: &Pool) {
     let before = snap(vec![table(t, vec![id.clone(), field("string", Some(20))])]);
     let after = snap(vec![table(t, vec![id, field("i64", None)])]);
     let changes = rustango::migrate::diff::detect_changes(&before, &after);
-    let sql = rustango::migrate::render_changes_between(&changes, &before, &after, pool.dialect())
-        .expect("render");
+    let sql =
+        migrate::render_changes_between(&changes, &before, &after, pool.dialect()).expect("render");
     assert!(sql[0].ends_with("TYPE TEXT"), "{sql:?}");
     exec(
         pool,
@@ -2309,7 +2314,7 @@ async fn pg_varchar_to_text_keeps_its_file(pool: &Pool) {
         .await
         .unwrap();
     let file = || async {
-        let r: Vec<(i64,)> = rustango::sql::raw_query_pool(
+        let r: Vec<(i64,)> = sql::raw_query_pool(
             &format!("SELECT pg_relation_filenode('{t}')::BIGINT"),
             Vec::new(),
             pool,
@@ -2328,7 +2333,7 @@ async fn pg_varchar_to_text_keeps_its_file(pool: &Pool) {
     drop_table(pool, t).await;
 }
 
-fn snap(tables: Vec<Value>) -> rustango::migrate::SchemaSnapshot {
+fn snap(tables: Vec<Value>) -> SchemaSnapshot {
     serde_json::from_value(json!({"tables": tables})).expect("snapshot")
 }
 
@@ -2344,7 +2349,7 @@ async fn fresh(pool: &Pool, tables: &[&str], ledger: &str) -> tempfile::TempDir 
     tempfile::tempdir().expect("tempdir")
 }
 
-fn write(dir: &std::path::Path, mig: &Migration) {
+fn write(dir: &Path, mig: &Migration) {
     file::write(&dir.join(format!("{}.json", mig.name)), mig).expect("write migration");
 }
 
@@ -2369,7 +2374,7 @@ fn creates(
         created_at: "2026-11-05T00:00:00Z".into(),
         prev: prev.map(Into::into),
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: replaces.iter().map(|s| (*s).to_owned()).collect(),
         merges: Vec::new(),
         snapshot: snap(
@@ -2395,7 +2400,7 @@ fn squash_chain(a: &str, b: &str) -> [Migration; 3] {
 
 async fn rows(pool: &Pool, t: &str) -> Result<i64, String> {
     let sql = format!("SELECT COUNT(*) FROM {}", pool.dialect().quote_ident(t));
-    rustango::sql::raw_query_pool::<(i64,)>(&sql, Vec::new(), pool)
+    sql::raw_query_pool::<(i64,)>(&sql, Vec::new(), pool)
         .await
         .map(|r| r[0].0)
         .map_err(|e| e.to_string())
@@ -2406,7 +2411,7 @@ async fn ledger_rows(pool: &Pool, ledger: &str) -> Vec<String> {
         "SELECT name FROM {} ORDER BY name",
         pool.dialect().quote_ident(ledger)
     );
-    rustango::sql::raw_query_pool::<(String,)>(&sql, Vec::new(), pool)
+    sql::raw_query_pool::<(String,)>(&sql, Vec::new(), pool)
         .await
         .expect("ledger")
         .into_iter()
@@ -2432,7 +2437,7 @@ async fn stopped_rollback_is_refused(pool: &Pool) {
         created_at: "2026-12-12T00:00:00Z".into(),
         prev: prev.map(Into::into),
         atomic,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: Default::default(),
@@ -2474,13 +2479,9 @@ async fn stopped_rollback_is_refused(pool: &Pool) {
     runner.migrate(pool, dir.path()).await.expect("migrate");
     let d = pool.dialect().name();
     let rows = || async {
-        rustango::sql::raw_query_pool::<(i64,)>(
-            &format!("SELECT COUNT(*) FROM {t}"),
-            Vec::new(),
-            pool,
-        )
-        .await
-        .unwrap()[0]
+        sql::raw_query_pool::<(i64,)>(&format!("SELECT COUNT(*) FROM {t}"), Vec::new(), pool)
+            .await
+            .unwrap()[0]
             .0
     };
     let err = runner
@@ -2488,10 +2489,7 @@ async fn stopped_rollback_is_refused(pool: &Pool) {
         .await
         .expect_err("the second reverse fails");
     assert!(
-        matches!(
-            err,
-            rustango::migrate::MigrateError::PartiallyApplied { applied: 1, .. }
-        ),
+        matches!(err, MigrateError::PartiallyApplied { applied: 1, .. }),
         "{d}: {err:?}"
     );
     assert_eq!(rows().await, 1, "{d}");
@@ -2502,7 +2500,7 @@ async fn stopped_rollback_is_refused(pool: &Pool) {
     assert!(
         matches!(
             err,
-            rustango::migrate::MigrateError::RollbackUnfinished {
+            MigrateError::RollbackUnfinished {
                 applied: 1,
                 total: 2,
                 ..
@@ -2526,7 +2524,7 @@ async fn replaced_targets_are_refused(pool: &Pool) {
     for m in squash_chain(a, b) {
         write(dir.path(), &m);
     }
-    let runner = rustango::migrate::Builder::default().ledger(ledger);
+    let runner = Builder::default().ledger(ledger);
     runner.migrate(pool, dir.path()).await.expect("migrate");
     assert_eq!(ledger_rows(pool, ledger).await, ["0003_sq"]);
     for t in [a, b] {
@@ -2579,7 +2577,7 @@ async fn embedded_squash_reconciles(pool: &Pool) {
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect()
     };
-    let runner = rustango::migrate::Builder::default().ledger(ledger);
+    let runner = Builder::default().ledger(ledger);
     runner
         .migrate_embedded(pool, &slice(2))
         .await
@@ -2659,7 +2657,7 @@ async fn refused_downgrade(pool: &Pool, t: &str, atomic: bool) {
         "SELECT COUNT(*) FROM {} WHERE name = '0002_swap'",
         pool.dialect().quote_ident(&ledger)
     );
-    let n: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
+    let n: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool)
         .await
         .expect("ledger");
     assert_eq!(n[0].0, 1, "still applied");
@@ -2669,8 +2667,8 @@ async fn refused_downgrade(pool: &Pool, t: &str, atomic: bool) {
 }
 
 /// A builder for a test's own ledger.
-fn runner_on(ledger: &str) -> rustango::migrate::Builder {
-    rustango::migrate::Builder::default().ledger(Box::leak(ledger.to_owned().into_boxed_str()))
+fn runner_on(ledger: &str) -> Builder {
+    Builder::default().ledger(Box::leak(ledger.to_owned().into_boxed_str()))
 }
 
 /// Rolling back a dropped column would bring it back empty: refused, with
@@ -2705,7 +2703,7 @@ async fn downgrade_over_a_drop_needs_accept_data_loss(pool: &Pool) {
             .map(|_| ()),
     ] {
         match err {
-            Err(rustango::migrate::MigrateError::DataLoss { ref lost, .. }) => {
+            Err(MigrateError::DataLoss { ref lost, .. }) => {
                 assert_eq!(lost, &[format!("{t}.gone")], "{}", d.name());
             }
             other => panic!("expected DataLoss on {}: {other:?}", d.name()),
@@ -2774,7 +2772,7 @@ async fn fake_initial_checks_the_columns(pool: &Pool) {
         .await
         .expect_err("a missing column is refused");
     match &err {
-        rustango::migrate::MigrateError::DefinitionMismatch { differences, .. } => {
+        MigrateError::DefinitionMismatch { differences, .. } => {
             assert_eq!(
                 differences,
                 &[format!("`{t}.m` is missing")],
@@ -2846,7 +2844,7 @@ async fn unique_key_over_duplicates_is_refused(pool: &Pool) {
         .map(str::trim)
         .find(|l| l.starts_with("SELECT"))
         .expect("a query");
-    let dups: Vec<(i64, i64, i64)> = rustango::sql::raw_query_pool(find, Vec::new(), pool)
+    let dups: Vec<(i64, i64, i64)> = sql::raw_query_pool(find, Vec::new(), pool)
         .await
         .unwrap_or_else(|e| panic!("{find} on {}: {e}", pool.dialect().name()));
     assert_eq!(dups, vec![(1, 1, 2)], "{find}");
@@ -2870,23 +2868,23 @@ async fn unique_key_over_duplicates_is_refused(pool: &Pool) {
 }
 
 /// The URL of `pool`'s server, or a fresh SQLite file.
-fn url_of(pool: &Pool, file: &std::path::Path) -> String {
+fn url_of(pool: &Pool, file: &Path) -> String {
     match pool.dialect().kind() {
-        rustango::sql::DialectKind::Postgres => Backend::Postgres.url().expect("DATABASE_URL"),
-        rustango::sql::DialectKind::Mysql => Backend::MySql.url().expect("MYSQL_TEST_URL"),
-        rustango::sql::DialectKind::Sqlite => format!("sqlite://{}?mode=rwc", file.display()),
+        DialectKind::Postgres => Backend::Postgres.url().expect("DATABASE_URL"),
+        DialectKind::Mysql => Backend::MySql.url().expect("MYSQL_TEST_URL"),
+        DialectKind::Sqlite => format!("sqlite://{}?mode=rwc", file.display()),
         _ => unreachable!("unhandled variant"),
     }
 }
 
 async fn pool_of(url: &str, max: u32) -> Pool {
-    let timeout = std::time::Duration::from_secs(5);
+    let timeout = Duration::from_secs(5);
     match url.split(':').next() {
         #[cfg(feature = "postgres")]
         Some("postgres" | "postgresql") => sqlx_pg(url, max, timeout).await,
         #[cfg(feature = "mysql")]
         Some("mysql") => Pool::from(
-            rustango::sql::MySqlPoolOptions::new()
+            MySqlPoolOptions::new()
                 .max_connections(max)
                 .acquire_timeout(timeout)
                 .connect(url)
@@ -2907,9 +2905,9 @@ async fn pool_of(url: &str, max: u32) -> Pool {
 }
 
 #[cfg(feature = "postgres")]
-async fn sqlx_pg(url: &str, max: u32, timeout: std::time::Duration) -> Pool {
+async fn sqlx_pg(url: &str, max: u32, timeout: Duration) -> Pool {
     Pool::from(
-        rustango::sql::PgPoolOptions::new()
+        PgPoolOptions::new()
             .max_connections(max)
             .acquire_timeout(timeout)
             .connect(url)
@@ -2929,7 +2927,7 @@ async fn one_connection_pool_migrates(pool: &Pool) {
         .expect("makemigrations")
         .expect("a migration");
     let ran = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
+        Duration::from_secs(30),
         migrate_with_ledger(&one, dir.path(), ledger),
     )
     .await
@@ -2983,10 +2981,9 @@ async fn concurrent_runs_apply_once(pool: &Pool) {
         migrate_with_ledger(&p2, dir.path(), ledger),
     );
     let name = pool.dialect().kind();
-    let n: Vec<(i64,)> =
-        rustango::sql::raw_query_pool(&format!("SELECT COUNT(*) FROM {q}"), Vec::new(), &p1)
-            .await
-            .expect("count");
+    let n: Vec<(i64,)> = sql::raw_query_pool(&format!("SELECT COUNT(*) FROM {q}"), Vec::new(), &p1)
+        .await
+        .expect("count");
     assert_eq!(n[0].0, 1, "the RunSQL ran once on {name}");
     let applied = [r1, r2].map(|r| r.unwrap_or_else(|e| panic!("a run on {name}: {e}")));
     assert_eq!(
@@ -3019,8 +3016,8 @@ async fn sqlite_without_a_writable_dir_migrates_unlocked() {
         .expect("initial");
     drop(rw);
     let lock = format!("{}-migrate.lock", path.display());
-    let _ = std::fs::remove_file(&lock);
-    let mode = |m| std::fs::set_permissions(db.path(), std::fs::Permissions::from_mode(m));
+    let _ = fs::remove_file(&lock);
+    let mode = |m| fs::set_permissions(db.path(), std::fs::Permissions::from_mode(m));
     mode(0o555).expect("read-only dir");
     let ro = pool_of(&format!("sqlite://{}?mode=ro", path.display()), 1).await;
     let ran = migrate_with_ledger(&ro, dir.path(), "mr_ro_ledger").await;
@@ -3092,7 +3089,7 @@ async fn mysql_lock_name_is_the_one_older_builds_take() {
     });
     let mut seen = false;
     for _ in 0..40 {
-        let held: Vec<(i64,)> = rustango::sql::raw_query_pool(
+        let held: Vec<(i64,)> = sql::raw_query_pool(
             "SELECT IS_USED_LOCK(CONCAT('rustango_migrate_', SHA1(DATABASE()))) IS NOT NULL",
             Vec::new(),
             &pool,
@@ -3103,7 +3100,7 @@ async fn mysql_lock_name_is_the_one_older_builds_take() {
             seen = true;
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     run.await.expect("join").expect("slow run");
     assert!(seen, "the run never held the name `DATABASE()` gives");
@@ -3124,16 +3121,16 @@ async fn silent_server_fails_the_lock_in_time() {
     #[cfg(feature = "mysql")]
     urls.push(format!("mysql://u:p@127.0.0.1:{port}/db"));
     for url in urls {
-        let timeout = std::time::Duration::from_secs(1);
+        let timeout = Duration::from_secs(1);
         let pool: Pool = match url.split(':').next() {
             #[cfg(feature = "postgres")]
-            Some("postgres") => rustango::sql::PgPoolOptions::new()
+            Some("postgres") => PgPoolOptions::new()
                 .acquire_timeout(timeout)
                 .connect_lazy(&url)
                 .expect("lazy pool")
                 .into(),
             #[cfg(feature = "mysql")]
-            Some("mysql") => rustango::sql::MySqlPoolOptions::new()
+            Some("mysql") => MySqlPoolOptions::new()
                 .acquire_timeout(timeout)
                 .connect_lazy(&url)
                 .expect("lazy pool")
@@ -3141,7 +3138,7 @@ async fn silent_server_fails_the_lock_in_time() {
             _ => unreachable!(),
         };
         let ran = tokio::time::timeout(
-            std::time::Duration::from_secs(20),
+            Duration::from_secs(20),
             migrate_with_ledger(&pool, dir.path(), "mr_bh_ledger"),
         )
         .await

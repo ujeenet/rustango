@@ -52,6 +52,8 @@
 //!
 //! [`apply_to_tera`]: crate::templates::extensions::apply_to_tera
 
+#[cfg(feature = "template_views")]
+use crate::http::urls;
 use tera::Tera;
 
 pub use crate::text::tera_adapter::{
@@ -147,8 +149,8 @@ fn register_framework(tera: &mut Tera) {
         );
         crate::text::lorem::register_functions(tera);
         crate::forms::csrf::register_csrf_filter(tera);
-        crate::http::urls::register_url_tag(tera);
-        crate::http::urls::register_querystring_filter(tera);
+        urls::register_url_tag(tera);
+        urls::register_querystring_filter(tera);
     }
 }
 
@@ -330,8 +332,14 @@ macro_rules! register_template_function {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "template_views")]
+    use crate::templates::default_filters::FILTERS;
+    use crate::templates::extensions;
     use std::collections::HashMap;
+    use std::fs;
 
+    #[cfg(feature = "template_views")]
+    use serde_json::json;
     use serde_json::Value;
 
     use super::*;
@@ -342,7 +350,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut bytes = vec![0xEF, 0xBB, 0xBF];
         bytes.extend(b"<p>{{ x }}</p>");
-        std::fs::write(dir.path().join("page.html"), bytes).unwrap();
+        fs::write(dir.path().join("page.html"), bytes).unwrap();
         let tera = html_tera_from_glob(&format!("{}/*.html", dir.path().display())).unwrap();
         let mut ctx = tera::Context::new();
         ctx.insert("x", "hi");
@@ -436,26 +444,44 @@ mod tests {
         );
     }
 
-    /// Every built-in JSON filter, fed markup, renders it escaped.
+    /// Every built-in JSON filter, fed markup as text, as a list, as rows and
+    /// a number, renders without an error and with its output escaped.
     #[cfg(feature = "template_views")]
     #[test]
     fn no_default_filter_output_is_marked_safe() {
-        let mut ctx = tera::Context::new();
-        ctx.insert("x", "<script>alert(1)</script> https://e.com/<i>");
+        let markup = "<script>alert(1)</script> https://e.com/<i>";
+        let inputs = [
+            json!(markup),
+            json!([markup, "<i>b</i>", ["<b>child</b>"]]),
+            json!([{"n": markup}, {"n": "<i>b</i>"}]),
+            json!(1234.5),
+            json!(7),
+        ];
         let mut tera = html_tera();
-        for &(name, _) in crate::templates::default_filters::FILTERS {
-            tera.add_raw_template(name, &format!("{{{{ x | {name} }}}}"))
-                .unwrap();
+        // Many filters pass their input through until they get an argument.
+        for args in ["", "(arg=2)", "(arg=\"n\")"] {
+            for &(name, _) in FILTERS {
+                tera.add_raw_template(name, &format!("{{{{ x | {name}{args} }}}}"))
+                    .unwrap();
+                for x in &inputs {
+                    let mut ctx = tera::Context::new();
+                    ctx.insert("x", x);
+                    let out = tera
+                        .render(name, &ctx)
+                        .unwrap_or_else(|e| panic!("{x} | {name}{args}: {e}"));
+                    assert!(!out.contains(['<', '>']), "{x} | {name}{args}: {out}");
+                }
+            }
         }
-        for &(name, _) in crate::templates::default_filters::FILTERS {
-            let Ok(out) = tera.render(name, &ctx) else {
-                continue;
-            };
-            assert!(
-                !out.contains("<script") && !out.contains("<i>"),
-                "{name}: {out}"
-            );
-        }
+        // The loop saw a list filter's own text, not its input passed through.
+        let mut ctx = tera::Context::new();
+        ctx.insert("x", &["<b>a</b>", "<i>b</i>"]);
+        tera.add_raw_template("list", "{{ x | oxford_join }}")
+            .unwrap();
+        assert_eq!(
+            tera.render("list", &ctx).unwrap(),
+            "&lt;b&gt;a&lt;/b&gt; and &lt;i&gt;b&lt;/i&gt;"
+        );
     }
 
     #[test]
@@ -500,7 +526,7 @@ mod tests {
     #[test]
     fn html_tera_from_glob_escapes_tera_files() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::fs::write(dir.path().join("p.tera"), "{{ x }}").unwrap();
+        fs::write(dir.path().join("p.tera"), "{{ x }}").unwrap();
         let tera = html_tera_from_glob(&format!("{}/**/*", dir.path().display())).unwrap();
         let mut ctx = tera::Context::new();
         ctx.insert("x", "<script>");
@@ -519,18 +545,12 @@ mod tests {
     /// in a function body, so the real wiring is tested elsewhere.
     #[test]
     fn fn_pointer_coercion_smoke_test() {
-        fn upper(
-            v: &Value,
-            _args: &HashMap<String, Value>,
-        ) -> crate::templates::extensions::Result<Value> {
+        fn upper(v: &Value, _args: &HashMap<String, Value>) -> extensions::Result<Value> {
             Ok(Value::String(v.as_str().unwrap_or("").to_uppercase()))
         }
         let f: TeraFilterFn = upper;
         let mut tera = Tera::default();
-        tera.register_filter(
-            "upper_custom",
-            crate::templates::extensions::adapt_filter(f),
-        );
+        tera.register_filter("upper_custom", extensions::adapt_filter(f));
         tera.add_raw_template("t.html", r#"{{ "hi" | upper_custom }}"#)
             .unwrap();
         let r = tera.render("t.html", &tera::Context::new()).unwrap();

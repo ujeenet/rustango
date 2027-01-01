@@ -10,6 +10,7 @@
 //! `IndexSchema::include` and `IndexSnapshot::include` carry the
 //! columns across the inventory → diff → render pipeline.
 
+use chrono::{DateTime, Utc};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -42,8 +43,8 @@ pub struct Post {
     pub title: String,
     #[rustango(max_length = 200)]
     pub slug: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Model, Debug, Clone)]

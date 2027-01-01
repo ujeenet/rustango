@@ -24,8 +24,39 @@ pub(crate) struct ColumnEntry {
     pub(crate) field_type_tokens: TokenStream2,
     /// A bare or optional `Uuid` field; MySQL decodes it from text.
     pub(crate) uuid_column: bool,
+    /// A decimal field, which sqlx-sqlite reads only through `FlatScalar`.
+    pub(crate) decimal: Option<DecimalRead>,
     /// Primary key or `unique`: a `ForeignKey` may point at it.
     pub(crate) fk_target: bool,
+}
+
+/// How a decimal column is read back.
+#[derive(Clone, Copy)]
+pub(crate) enum DecimalRead {
+    Plain,
+    /// Declared `(max_digits, decimal_places)`: read at that scale.
+    Sized(u32, u32),
+}
+
+impl ColumnEntry {
+    /// `Result<field type, sqlx::Error>` of this column in a SQLite `row`.
+    pub(crate) fn sqlite_read(&self, root: &TokenStream2, row: &TokenStream2) -> TokenStream2 {
+        let (column, ty) = (&self.column, &self.value_ty);
+        match self.decimal {
+            None => quote!(#root::__rt::sql::try_get_returning_sqlite::<#ty>(#row, #column)),
+            Some(DecimalRead::Plain) => {
+                quote!(#root::__rt::sql::try_get_flat_sqlite::<#ty>(#row, #column))
+            }
+            Some(DecimalRead::Sized(p, s)) => quote! {
+                #root::__rt::sql::try_get_flat_sqlite::<#ty>(#row, #column).map(|_v| {
+                    #root::__rt::sql::FlatScalar::rescaled(
+                        _v,
+                        #root::__rt::core::DecimalSpec::new(#p, #s),
+                    )
+                })
+            },
+        }
+    }
 }
 
 pub(crate) struct CollectedFields {
@@ -87,10 +118,10 @@ pub(crate) struct CollectedFields {
     /// Column-name literals for every field including Auto (paired
     /// with `bulk_pushes_all`).
     pub(crate) bulk_columns_all: Vec<TokenStream2>,
-    /// Fills each `default_uuid_v7` field of `_row` in place, so a
-    /// mutable bulk insert hands the PKs back.
+    /// Fills each unset [`Self::rust_filled_idents`] field of `_row` in place,
+    /// so a mutable bulk insert hands the values back.
     pub(crate) bulk_fill_in_place: Vec<TokenStream2>,
-    /// Rust-filled `Auto` fields (`default_uuid_v7`, `auto_now(_add)`), reset when `insert_or_ignore` skips.
+    /// Rust-filled `Auto` fields (`default_uuid_v7`, `auto_now(_add)`).
     pub(crate) rust_filled_idents: Vec<syn::Ident>,
     /// `auto_now` fields: `upsert` stamps them before binding.
     pub(crate) auto_now_idents: Vec<syn::Ident>,
@@ -137,6 +168,23 @@ pub(crate) struct CollectedFields {
     /// companion to `soft_delete_column` for emitting predicates
     /// that need to read the field off `&self` (e.g. `trashed()`).
     pub(crate) soft_delete_field_ident: Option<syn::Ident>,
+}
+
+impl CollectedFields {
+    /// Every `Auto` field, filled by the database or in Rust: what a write
+    /// that failed must put back.
+    pub(crate) fn auto_idents(&self) -> Vec<syn::Ident> {
+        let from_db = self.auto_field_idents.iter().map(|(ident, _, _)| ident);
+        from_db.chain(&self.rust_filled_idents).cloned().collect()
+    }
+
+    /// The entry of `column`, a column of this model.
+    pub(crate) fn entry(&self, column: &str) -> &ColumnEntry {
+        self.column_entries
+            .iter()
+            .find(|entry| entry.column == column)
+            .expect("every column has its entry")
+    }
 }
 
 #[derive(Clone)]
@@ -269,6 +317,7 @@ pub(crate) fn collect_fields(
                 column: info.column.clone(),
                 field_type_tokens: info.field_type_tokens,
                 uuid_column: info.uuid_column,
+                decimal: info.decimal,
                 fk_target: info.fk_target,
             });
             // Refresh the DB-computed value after insert on
@@ -437,10 +486,10 @@ pub(crate) fn collect_fields(
                     ));
                 });
             }
-            if info.default_uuid_v7 {
+            if let Some(fill) = &rust_fill {
                 out.bulk_fill_in_place.push(quote! {
                     if matches!(&_row.#ident, #root::__rt::sql::Auto::Unset) {
-                        _row.#ident = #root::__rt::sql::Auto::Set(#root::__rt::uuid::Uuid::now_v7());
+                        _row.#ident = #root::__rt::sql::Auto::Set(#fill);
                     }
                 });
             }
@@ -525,6 +574,7 @@ pub(crate) fn collect_fields(
             column: info.column.clone(),
             field_type_tokens: info.field_type_tokens,
             uuid_column: info.uuid_column,
+            decimal: info.decimal,
             fk_target: info.fk_target,
         });
     }
@@ -566,6 +616,7 @@ pub(crate) struct FieldInfo<'a> {
     type_check_at_my: Option<TokenStream2>,
     /// A bare or optional `Uuid` field.
     uuid_column: bool,
+    decimal: Option<DecimalRead>,
     /// Primary key or `unique`.
     fk_target: bool,
     /// Inner type from a `ForeignKey<T, K>` field, if any. The reverse-
@@ -1013,6 +1064,10 @@ pub(crate) fn process_field<'a>(
         type_check_at,
         type_check_at_my,
         uuid_column,
+        decimal: match decimal_spec {
+            Some((p, s)) => Some(DecimalRead::Sized(p, s)),
+            None => decimal_column.then_some(DecimalRead::Plain),
+        },
         fk_target: primary_key || attrs.unique,
         fk_inner: fk_inner.cloned(),
         fk_pk_kind: kind,

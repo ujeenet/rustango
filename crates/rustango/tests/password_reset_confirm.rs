@@ -9,6 +9,7 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use rustango::sql;
 use std::time::Duration;
 
 use rustango::auth::flows::{
@@ -21,7 +22,7 @@ const SECRET: &[u8] = b"a-strong-32-byte-secret-key-here";
 
 async fn build_pool_with_user(initial_hash: &str) -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE IF NOT EXISTS "prc_users" (
             "id"            INTEGER PRIMARY KEY AUTOINCREMENT,
             "username"      TEXT NOT NULL,
@@ -32,7 +33,7 @@ async fn build_pool_with_user(initial_hash: &str) -> Pool {
     )
     .await
     .expect("create");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"INSERT INTO "prc_users" ("username", "password_hash") VALUES (?, ?)"#,
         vec![
             SqlValue::String("alice".into()),

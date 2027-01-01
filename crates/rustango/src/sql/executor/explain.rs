@@ -8,6 +8,8 @@
 use super::{run_on, ExecError, RowRef, SqlExecutor};
 use crate::core::SelectQuery;
 use crate::sql::{DialectKind, Pool};
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use serde_json::Value;
 
 /// Knobs for [`QuerySet::explain_on`](crate::query::QuerySet). Defaults render plain
 /// `EXPLAIN <stmt>` — safe to call (no execution, no side effects).
@@ -197,10 +199,10 @@ where
     R: sqlx::Row,
     usize: sqlx::ColumnIndex<R>,
     String: for<'r> sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
-    serde_json::Value: for<'r> sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    Value: for<'r> sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
 {
     if json {
-        Ok(row.try_get::<serde_json::Value, _>(0)?.to_string())
+        Ok(row.try_get::<Value, _>(0)?.to_string())
     } else {
         row.try_get(0)
     }

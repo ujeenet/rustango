@@ -79,7 +79,7 @@ fn closed(path: &str) -> Response {
 mod tests {
     use super::*;
     use crate::server::shutdown::BuiltRouter;
-    use axum::Router;
+    use axum::{routing, Router};
 
     async fn get(app: &impl App, path: &str) -> (StatusCode, Option<String>, String) {
         let res = app
@@ -112,7 +112,7 @@ mod tests {
         assert_eq!(other.0, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(other.1.as_deref(), Some("5"));
         gate.open(BuiltRouter::new(
-            Router::new().route("/api/x", axum::routing::get(|| async { "app" })),
+            Router::new().route("/api/x", routing::get(|| async { "app" })),
         ));
         assert!(gate.is_open());
         let other = get(&served, "/api/x").await;
@@ -128,7 +128,7 @@ mod tests {
         let served = gate.clone();
         gate.open(BuiltRouter::new(
             Router::new()
-                .route("/api/x", axum::routing::get(|| async { "app" }))
+                .route("/api/x", routing::get(|| async { "app" }))
                 .layer(built.clone()),
         ));
         assert_eq!(get(&served, "/api/x").await.0, StatusCode::OK);

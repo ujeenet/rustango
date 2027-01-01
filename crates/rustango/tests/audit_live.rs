@@ -10,10 +10,12 @@
 //! Skipped silently when `DATABASE_URL` is unset.
 
 use rustango::prelude::*;
+use std::env;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use rustango::orm::audit::{self, AuditOp, AuditSource, PendingEntry};
-use rustango::sql::sqlx;
+use rustango::sql::{sqlx, Auto, PgPool, Pool};
 use rustango::Model;
 use serde_json::json;
 use tokio::sync::Mutex;
@@ -30,14 +32,14 @@ use scratch_db::ScratchDb;
 #[allow(dead_code)]
 pub struct AuditedPost {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 64)]
     pub title: String,
     #[rustango(max_length = 200)]
     pub body: String,
 }
 
-async fn setup_post(pool: &rustango::sql::PgPool) {
+async fn setup_post(pool: &PgPool) {
     let _ = sqlx::query(r#"DROP TABLE IF EXISTS "rustango_audit_post""#)
         .execute(pool)
         .await;
@@ -59,16 +61,16 @@ fn lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+async fn pool() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn reset(pool: &rustango::sql::PgPool) {
+async fn reset(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "rustango_audit_log" CASCADE"#)
         .execute(pool)
         .await
@@ -180,7 +182,7 @@ async fn fetch_for_entity_orders_newest_first() {
         let entry = PendingEntry::new("post", "9".into(), op, AuditSource::System, json!({}));
         audit::emit_one(&pool.clone().into(), &entry).await.unwrap();
         // Tiny gap so occurred_at advances measurably across rows.
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let rows = audit::fetch_for_entity(&pool.clone().into(), "post", "9")
         .await
@@ -237,9 +239,9 @@ async fn macro_emits_audit_create_entry_on_insert_on() {
     };
     setup_post(&pool).await;
 
-    let conn: rustango::sql::Pool = pool.clone().into();
+    let conn: Pool = pool.clone().into();
     let mut row = AuditedPost {
-        id: rustango::sql::Auto::default(),
+        id: Auto::default(),
         title: "first".into(),
         body: "hello world".into(),
     };
@@ -270,9 +272,9 @@ async fn macro_emits_audit_delete_entry_on_delete_on() {
     };
     setup_post(&pool).await;
 
-    let conn: rustango::sql::Pool = pool.clone().into();
+    let conn: Pool = pool.clone().into();
     let mut row = AuditedPost {
-        id: rustango::sql::Auto::default(),
+        id: Auto::default(),
         title: "doomed".into(),
         body: "soon gone".into(),
     };
@@ -302,14 +304,14 @@ async fn macro_emits_audit_delete_entry_on_delete_on() {
 #[allow(dead_code)]
 pub struct AuditedPaper {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 64)]
     pub title: String,
     #[rustango(soft_delete)]
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-async fn setup_paper(pool: &rustango::sql::PgPool) {
+async fn setup_paper(pool: &PgPool) {
     let _ = sqlx::query(r#"DROP TABLE IF EXISTS "rustango_audit_paper""#)
         .execute(pool)
         .await;
@@ -334,9 +336,9 @@ async fn macro_emits_audit_softdelete_and_restore_entries() {
     };
     setup_paper(&pool).await;
 
-    let conn: rustango::sql::Pool = pool.clone().into();
+    let conn: Pool = pool.clone().into();
     let mut row = AuditedPaper {
-        id: rustango::sql::Auto::default(),
+        id: Auto::default(),
         title: "draft".into(),
         deleted_at: None,
     };
@@ -369,10 +371,10 @@ async fn macro_emits_audit_with_user_source_inside_with_source_scope() {
     };
     setup_post(&pool).await;
 
-    let conn: rustango::sql::Pool = pool.clone().into();
+    let conn: Pool = pool.clone().into();
     audit::with_source(AuditSource::User { id: "alice".into() }, async {
         let mut row = AuditedPost {
-            id: rustango::sql::Auto::default(),
+            id: Auto::default(),
             title: "scoped".into(),
             body: "x".into(),
         };
@@ -399,9 +401,9 @@ async fn macro_emits_audit_update_entry_with_before_after_diff() {
     };
     setup_post(&pool).await;
 
-    let conn: rustango::sql::Pool = pool.clone().into();
+    let conn: Pool = pool.clone().into();
     let mut row = AuditedPost {
-        id: rustango::sql::Auto::default(),
+        id: Auto::default(),
         title: "v1".into(),
         body: "unchanged".into(),
     };
@@ -436,11 +438,11 @@ async fn with_source_overrides_audit_source_for_one_call() {
     setup_post(&pool).await;
 
     let mut row = AuditedPost {
-        id: rustango::sql::Auto::default(),
+        id: Auto::default(),
         title: "system-default".into(),
         body: "x".into(),
     };
-    let any_pool: rustango::sql::Pool = pool.clone().into();
+    let any_pool: Pool = pool.clone().into();
     audit::with_source(
         AuditSource::Custom("seed-script".into()),
         row.save(&any_pool),
@@ -469,20 +471,20 @@ async fn bulk_insert_on_emits_one_batched_audit_for_all_rows() {
     };
     setup_post(&pool).await;
 
-    let conn: rustango::sql::Pool = pool.clone().into();
+    let conn: Pool = pool.clone().into();
     let mut rows = vec![
         AuditedPost {
-            id: rustango::sql::Auto::default(),
+            id: Auto::default(),
             title: "a".into(),
             body: "ax".into(),
         },
         AuditedPost {
-            id: rustango::sql::Auto::default(),
+            id: Auto::default(),
             title: "b".into(),
             body: "bx".into(),
         },
         AuditedPost {
-            id: rustango::sql::Auto::default(),
+            id: Auto::default(),
             title: "c".into(),
             body: "cx".into(),
         },
@@ -714,7 +716,7 @@ fn audit_source_token_is_stable() {
 
 /// Rolled-back transactions in `db` once none of its backends remain:
 /// a backend flushes its stats on exit, before it leaves `pg_stat_activity`.
-async fn settled_rollbacks(admin: &rustango::sql::PgPool, db: &str) -> i64 {
+async fn settled_rollbacks(admin: &PgPool, db: &str) -> i64 {
     let mut live: i64 = -1;
     for _ in 0..100 {
         live = sqlx::query_scalar("SELECT COUNT(*) FROM pg_stat_activity WHERE datname = $1")
@@ -725,7 +727,7 @@ async fn settled_rollbacks(admin: &rustango::sql::PgPool, db: &str) -> i64 {
         if live == 0 {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // Unflushed stats would read low and pass the test for nothing.
     assert_eq!(live, 0, "{db} still has backends after 5 s");
@@ -742,7 +744,7 @@ async fn settled_rollbacks(admin: &rustango::sql::PgPool, db: &str) -> i64 {
 
 /// One round of every ensure path, on a pool closed afterwards.
 async fn ensure_round(url: &str, round: u32) {
-    let pool = rustango::sql::Pool::connect(url).await.expect("connect");
+    let pool = Pool::connect(url).await.expect("connect");
     audit::ensure_table(&pool).await.expect("audit ensure");
     #[cfg(all(feature = "admin", feature = "totp"))]
     rustango::admin::totp_store::ensure_table(&pool)
@@ -756,7 +758,7 @@ async fn ensure_round(url: &str, round: u32) {
             "--password",
             "pw-1642-x-strong",
         ];
-        let dir = std::env::temp_dir().join(format!("rustango_1642_{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("rustango_1642_{}", std::process::id()));
         let mut out = Vec::new();
         rustango::manage::migrate::run_with_writer(
             &pool,
@@ -779,7 +781,7 @@ async fn repeat_ensures_send_nothing_the_server_rejects() {
         return;
     };
     let _g = lock().lock().await;
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     let db = ScratchDb::create(&url, "rustango_1642").await;
 
     ensure_round(db.url(), 1).await;
@@ -810,7 +812,7 @@ async fn cleanup_older_than_huge_days_keeps_rows() {
         json!({}),
     );
     audit::emit_one(&pool.clone().into(), &entry).await.unwrap();
-    let any = rustango::sql::Pool::Postgres(pool.clone());
+    let any = Pool::Postgres(pool.clone());
     for days in [1_000_000, 200_000_000, i64::MAX] {
         assert_eq!(
             audit::cleanup_older_than(&pool.clone().into(), days)

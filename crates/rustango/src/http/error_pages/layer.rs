@@ -1,12 +1,24 @@
 //! The error-pages layer itself; see [`super`] for the rules.
 
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::DispatchedOrg;
+use crate::forms::csrf::CsrfCookieSpec;
+use crate::http::vary;
+use crate::i18n::middleware::ActiveLocale;
+use crate::styles;
+use crate::templates::extensions;
+#[cfg(feature = "tenancy")]
+use crate::tenancy::extractors::SessionUser;
+#[cfg(feature = "tenancy")]
+use axum::http::Extensions;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{ready, Context as TaskContext, Poll};
 
 use axum::body::{Body, HttpBody as _};
-use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
 use axum::response::Response;
 use axum::Router;
 use tera::{Context, Tera};
@@ -39,7 +51,7 @@ pub struct ErrorPagesLayer {
     /// Tenant context for resolving the signed-in user, when the layer
     /// sits outside the router that mounts it.
     #[cfg(feature = "tenancy")]
-    pub(crate) user_context: axum::http::Extensions,
+    pub(crate) user_context: Extensions,
 }
 
 impl Default for ErrorPagesLayer {
@@ -54,13 +66,13 @@ impl Default for ErrorPagesLayer {
             brand_css: None,
             theme_mode: "auto",
             #[cfg(feature = "tenancy")]
-            user_context: axum::http::Extensions::new(),
+            user_context: Extensions::new(),
         }
     }
 }
 
-impl std::fmt::Debug for ErrorPagesLayer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ErrorPagesLayer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ErrorPagesLayer")
             .field("scope", &self.scope)
             .field("templates", &self.templates.is_some())
@@ -107,7 +119,7 @@ impl ErrorPagesLayer {
         let dir = errors.templates.as_deref().unwrap_or("templates");
         let glob = format!("{}/**/*.html", dir.trim_end_matches('/'));
         if std::path::Path::new(dir).join("errors").is_dir() {
-            match crate::templates::extensions::html_tera_from_glob(&glob) {
+            match extensions::html_tera_from_glob(&glob) {
                 Ok(tera) => layer = layer.templates(Arc::new(tera)),
                 Err(e) => tracing::warn!(
                     target: "rustango::errors",
@@ -149,7 +161,7 @@ impl ErrorPagesLayer {
     pub fn brand(mut self, brand: &crate::config::BrandSettings) -> Self {
         self.brand_name = brand.name.clone().filter(|n| !n.is_empty());
         self.brand_logo_url = brand.logo_url.clone().filter(|u| !u.is_empty());
-        self.brand_css = crate::styles::brand_css(brand.primary_color.as_deref());
+        self.brand_css = styles::brand_css(brand.primary_color.as_deref());
         #[cfg(feature = "tenancy")]
         {
             if let Some(mode) = brand
@@ -323,11 +335,11 @@ where
 struct Seen {
     cfg: Arc<ErrorPagesLayer>,
     asker: Asker,
-    uri: axum::http::Uri,
+    uri: Uri,
     #[cfg(feature = "admin")]
     nonce: Option<crate::middleware::csp_nonce::Nonce>,
     /// From a `LocaleMiddleware` outside this layer.
-    locale: Option<crate::i18n::middleware::ActiveLocale>,
+    locale: Option<ActiveLocale>,
     /// Only when the app has pages of its own.
     kept: Option<Kept>,
 }
@@ -357,19 +369,18 @@ struct Kept {
     /// The `Cookie` headers; every header and `uri` only when the page
     /// must resolve the tenant again, since a resolver may read any.
     headers: HeaderMap,
-    csrf: crate::forms::csrf::CsrfCookieSpec,
+    csrf: CsrfCookieSpec,
     #[cfg(feature = "tenancy")]
-    uri: Option<axum::http::Uri>,
+    uri: Option<Uri>,
     #[cfg(feature = "tenancy")]
-    tenant: axum::http::Extensions,
+    tenant: Extensions,
 }
 
 impl Kept {
     fn of(req: &Request<Body>, asker: Asker) -> Self {
         #[cfg(feature = "tenancy")]
         let tenant = {
-            use crate::core::tenant::DispatchedOrg;
-            let mut tenant = axum::http::Extensions::new();
+            let mut tenant = Extensions::new();
             if asker == Asker::Browser {
                 crate::tenancy::extractors::MountedTenantContext::copy_all(
                     req.extensions(),
@@ -385,8 +396,7 @@ impl Kept {
             tenant
         };
         #[cfg(feature = "tenancy")]
-        let resolves =
-            asker == Asker::Browser && tenant.get::<crate::core::tenant::DispatchedOrg>().is_none();
+        let resolves = asker == Asker::Browser && tenant.get::<DispatchedOrg>().is_none();
         #[cfg(not(feature = "tenancy"))]
         let resolves = {
             let _ = asker;
@@ -398,7 +408,7 @@ impl Kept {
             } else {
                 cookies_of(req.headers())
             },
-            csrf: crate::forms::csrf::CsrfCookieSpec::active(req.extensions()),
+            csrf: CsrfCookieSpec::active(req.extensions()),
             #[cfg(feature = "tenancy")]
             uri: resolves.then(|| req.uri().clone()),
             #[cfg(feature = "tenancy")]
@@ -425,7 +435,8 @@ async fn dress(seen: Seen, mut res: Response) -> Response {
     // Who asked picks the body, so caches must key on it, passthroughs too.
     // A navigation's page is never cached and its passthroughs are untouched.
     if !navigation {
-        add_vary(res.headers_mut());
+        vary::add_vary(res.headers_mut(), "Accept");
+        vary::add_vary(res.headers_mut(), "HX-Request");
     }
     if res.extensions().get::<KeepBody>().is_some() {
         return res;
@@ -506,7 +517,7 @@ async fn dress(seen: Seen, mut res: Response) -> Response {
     ctx.insert("theme_mode", cfg.theme_mode);
     // A `LocaleMiddleware` inside this layer tells it on the response.
     if let Some(locale) = parts.extensions.get().or(seen.locale.as_ref()) {
-        let crate::i18n::middleware::ActiveLocale(code) = locale;
+        let ActiveLocale(code) = locale;
         crate::i18n::tera_tags::insert_language(&mut ctx, code);
     }
     if seen.asker == Asker::Htmx {
@@ -545,8 +556,8 @@ async fn dress(seen: Seen, mut res: Response) -> Response {
     };
     set_body_headers(&mut parts.headers, content_type);
     // The page may name the user and carry a CSRF token.
-    crate::http::vary::mark_no_store(&mut parts.headers);
-    crate::http::vary::add_vary(&mut parts.headers, "Cookie");
+    vary::mark_no_store(&mut parts.headers);
+    vary::add_vary(&mut parts.headers, "Cookie");
     Response::from_parts(parts, Body::from(body))
 }
 
@@ -572,25 +583,6 @@ fn set_body_headers(headers: &mut HeaderMap, content_type: &'static str) {
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
 }
 
-/// Add `Accept` and `HX-Request` to `Vary`, keeping the tokens already there.
-fn add_vary(headers: &mut HeaderMap) {
-    let present: Vec<String> = headers
-        .get_all(header::VARY)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .map(|t| t.trim().to_ascii_lowercase())
-        .collect();
-    if present.iter().any(|t| t == "*") {
-        return;
-    }
-    for name in ["Accept", "HX-Request"] {
-        if !present.iter().any(|t| t.eq_ignore_ascii_case(name)) {
-            headers.append(header::VARY, HeaderValue::from_static(name));
-        }
-    }
-}
-
 fn insert_no_user(ctx: &mut Context) {
     ctx.insert("user", &None::<()>);
     ctx.insert("username", &None::<String>);
@@ -610,9 +602,7 @@ async fn insert_user(cfg: &ErrorPagesLayer, kept: &Kept, ctx: &mut Context) {
         req.extensions_mut().extend(cfg.user_context.clone());
     }
     let (mut parts, ()) = req.into_parts();
-    let Ok(crate::tenancy::extractors::SessionUser(Some(user))) =
-        crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &()).await
-    else {
+    let Ok(SessionUser(Some(user))) = SessionUser::from_request_parts(&mut parts, &()).await else {
         return insert_no_user(ctx);
     };
     ctx.insert(
@@ -647,8 +637,8 @@ fn render_own(
     if needs_csrf {
         // The CSRF layer this response came through names the cookie; it ran
         // after `Kept::of`, so the request could not say.
-        let csrf = crate::forms::csrf::CsrfCookieSpec::on_response(&parts.extensions)
-            .unwrap_or_else(|| kept.csrf.clone());
+        let csrf =
+            CsrfCookieSpec::on_response(&parts.extensions).unwrap_or_else(|| kept.csrf.clone());
         set_cookie =
             crate::forms::csrf::stamp_onto_response(&kept.headers, &parts.headers, &csrf, ctx);
     }
@@ -683,8 +673,8 @@ fn render_builtin(asker: Asker, ctx: &Context) -> Option<String> {
 
 /// The built-in error page templates, by name.
 pub(crate) const BUILTIN_TEMPLATES: &[(&str, &str)] = &[
-    crate::styles::THEME_HEAD,
-    crate::styles::THEME_TOKENS,
+    styles::THEME_HEAD,
+    styles::THEME_TOKENS,
     ("error.html", include_str!("error.html")),
     ("partial.html", include_str!("partial.html")),
 ];
@@ -692,7 +682,7 @@ pub(crate) const BUILTIN_TEMPLATES: &[(&str, &str)] = &[
 pub(crate) fn builtin_tera() -> &'static Tera {
     static TERA: OnceLock<Tera> = OnceLock::new();
     TERA.get_or_init(|| {
-        crate::templates::extensions::builtin_html_tera(BUILTIN_TEMPLATES.iter().copied())
+        extensions::builtin_html_tera(BUILTIN_TEMPLATES.iter().copied())
             .expect("built-in error pages parse")
     })
 }
@@ -707,9 +697,18 @@ fn capitalize(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "config")]
+    use crate::config::Settings;
+    use crate::http::api_errors::ApiError;
+    use axum::response::Html;
     use axum::response::IntoResponse as _;
     use axum::routing::get;
-    use serde_json::json;
+    use axum::{routing, Json};
+    use serde_json::{json, Value};
+    #[cfg(feature = "config")]
+    use std::fs;
+    #[cfg(feature = "_http_layers")]
+    use std::time::Duration;
     use tower::ServiceExt as _;
 
     use super::*;
@@ -753,14 +752,14 @@ mod tests {
             use crate::tenancy::extractors::TenantContext;
             use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
             let secret = || SessionSecret::from_bytes(vec![7; 32]);
-            let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-                pools: Arc::new(TenantPools::new(
+            let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+                Arc::new(TenantPools::new(
                     crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
                 )),
-                resolver: ChainResolver::new(),
-                session_secret: secret(),
-                operator_secret: secret(),
-            });
+                ChainResolver::new(),
+                secret(),
+                secret(),
+            ));
             let org = Arc::new(crate::testkit::org_with(|o| o.slug = "acme".into()));
             // A dispatched org is reused, so the page needs only the cookies.
             let dispatched = kept(Asker::Browser, |r| {
@@ -773,7 +772,7 @@ mod tests {
     }
 
     fn tera(templates: &[(&str, &str)]) -> Arc<Tera> {
-        let mut tera = crate::templates::extensions::html_tera();
+        let mut tera = extensions::html_tera();
         tera.add_raw_templates(templates.iter().copied()).unwrap();
         Arc::new(tera)
     }
@@ -790,23 +789,15 @@ mod tests {
             )
             .route(
                 "/json",
-                get(|| async { (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "x"}))) }),
+                get(|| async { (StatusCode::BAD_REQUEST, Json(json!({"error": "x"}))) }),
             )
             .route(
                 "/kept",
-                get(|| async {
-                    (
-                        StatusCode::FORBIDDEN,
-                        KeepBody,
-                        axum::response::Html("<p>mine</p>"),
-                    )
-                }),
+                get(|| async { (StatusCode::FORBIDDEN, KeepBody, Html("<p>mine</p>")) }),
             )
             .route(
                 "/body",
-                axum::routing::post(|axum::Json(v): axum::Json<serde_json::Value>| async move {
-                    v.to_string()
-                }),
+                routing::post(|Json(v): Json<Value>| async move { v.to_string() }),
             )
             .route(
                 "/xss",
@@ -929,12 +920,8 @@ mod tests {
 
     /// Error bodies the servers' default layer has to judge.
     fn mixed_errors() -> Router {
-        use crate::http::api_errors::ApiError;
         let html = |keep: bool| {
-            let res = (
-                StatusCode::NOT_FOUND,
-                axum::response::Html("<p>the app's own</p>"),
-            );
+            let res = (StatusCode::NOT_FOUND, Html("<p>the app's own</p>"));
             if keep {
                 (KeepBody, res).into_response()
             } else {
@@ -957,7 +944,7 @@ mod tests {
             )
             .route(
                 "/json",
-                get(|| async { (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "x"}))) }),
+                get(|| async { (StatusCode::BAD_REQUEST, Json(json!({"error": "x"}))) }),
             )
             .route("/html", get(move || async move { html(false) }))
             .route("/kept", get(move || async move { html(true) }))
@@ -1041,14 +1028,14 @@ mod tests {
     #[cfg(feature = "admin")]
     #[tokio::test]
     async fn own_pages_gives_json_errors_words() {
-        use crate::http::{api_errors::ApiError, error_pages::own_pages};
+        use crate::http::error_pages::own_pages;
         let inner = Router::new()
             .route("/plain", get(|| async { ApiError::forbidden("denied") }))
             .route(
                 "/worded",
                 get(|| async { (Message::new("ask Bob"), ApiError::forbidden("denied")) }),
             )
-            .route("/app", get(|| async { axum::Json(json!({"ok": 1})) }));
+            .route("/app", get(|| async { Json(json!({"ok": 1})) }));
         let app = own_pages(inner).error_pages(ErrorPagesLayer::new().navigation_only());
         for (path, want) in [("/plain", "Ask an admin"), ("/worded", "Ask Bob")] {
             let got = call_with(&app, Method::GET, path, PAGE_LOAD).await;
@@ -1063,7 +1050,7 @@ mod tests {
     /// plain refusal, its own for the rest, and the id its log line has.
     #[tokio::test]
     async fn with_page_words_makes_a_json_error_a_page() {
-        use crate::http::{api_errors::ApiError, error_pages::with_page_words};
+        use crate::http::error_pages::with_page_words;
         let route = |e: ApiError| get(move || async move { with_page_words(e.into_response()) });
         let app = Router::new()
             .route("/gone", route(ApiError::not_found("secret-row")))
@@ -1169,10 +1156,9 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn the_enabled_setting_picks_the_scope() {
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.errors.templates = Some("no-such-dir".into());
-        let scope =
-            |s: &crate::config::Settings| ErrorPagesLayer::from_settings(s).map(|l| l.scope);
+        let scope = |s: &Settings| ErrorPagesLayer::from_settings(s).map(|l| l.scope);
         assert_eq!(scope(&s), Some(Scope::Navigation));
         s.errors.enabled = Some(true);
         assert_eq!(scope(&s), Some(Scope::Everyone));
@@ -1203,12 +1189,7 @@ mod tests {
         let inner = Router::new()
             .route(
                 "/form",
-                get(|| async {
-                    (
-                        StatusCode::BAD_REQUEST,
-                        axum::response::Html("<form>typed</form>"),
-                    )
-                }),
+                get(|| async { (StatusCode::BAD_REQUEST, Html("<form>typed</form>")) }),
             )
             .route(
                 "/text",
@@ -1370,17 +1351,15 @@ mod tests {
             RequestTimeoutLayer, RequestTimeoutRouterExt as _,
         };
         let app = Router::new()
-            .route("/up", axum::routing::post(|| async { "ok" }))
+            .route("/up", routing::post(|| async { "ok" }))
             .route(
                 "/slow",
                 get(|| async {
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
                     "late"
                 }),
             )
-            .request_timeout(RequestTimeoutLayer::new(std::time::Duration::from_millis(
-                20,
-            )))
+            .request_timeout(RequestTimeoutLayer::new(Duration::from_millis(20)))
             .body_limit(BodyLimitLayer::new(4))
             .error_pages(ErrorPagesLayer::new());
         let req = Request::post("/up")
@@ -1402,10 +1381,7 @@ mod tests {
         use crate::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt as _};
         let app = Router::new()
             .route("/", get(|| async { "ok" }))
-            .rate_limit(RateLimitLayer::global(
-                1,
-                std::time::Duration::from_secs(60),
-            ))
+            .rate_limit(RateLimitLayer::global(1, Duration::from_secs(60)))
             .error_pages(ErrorPagesLayer::new());
         assert_eq!(
             call(app.clone(), get_req("/", "text/html", false))
@@ -1419,7 +1395,7 @@ mod tests {
         assert!(got.headers.contains_key(header::RETRY_AFTER));
         let api = call(app, get_req("/", "application/json", false)).await;
         assert!(
-            serde_json::from_str::<serde_json::Value>(&api.body).is_ok_and(|v| v.is_object()),
+            serde_json::from_str::<Value>(&api.body).is_ok_and(|v| v.is_object()),
             "API clients keep the JSON"
         );
     }
@@ -1445,13 +1421,13 @@ mod tests {
     /// A standalone error page inlines the theme and then the project's override.
     #[tokio::test]
     async fn the_error_page_inlines_the_theme_override() {
-        crate::styles::set_override_css(".error-probe { --rg-r2: 0px; }").unwrap();
+        styles::set_override_css(".error-probe { --rg-r2: 0px; }").unwrap();
         let got = call(
             app(ErrorPagesLayer::new()),
             get_req("/nowhere", "text/html", false),
         )
         .await;
-        crate::styles::set_override_css("").unwrap();
+        styles::set_override_css("").unwrap();
         let theme = got.body.find(".rg-error").expect("theme rules inlined");
         let probe = got.body.find(".error-probe").expect("override inlined");
         assert!(theme < probe, "{}", got.body);
@@ -1482,10 +1458,10 @@ mod tests {
     #[cfg(feature = "config")]
     #[tokio::test]
     async fn settings_enable_it_and_name_the_template_root() {
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("errors")).unwrap();
-        std::fs::write(dir.path().join("errors/404.html"), "app 404 {{ code }}").unwrap();
+        fs::create_dir(dir.path().join("errors")).unwrap();
+        fs::write(dir.path().join("errors/404.html"), "app 404 {{ code }}").unwrap();
         s.errors.enabled = Some(true);
         s.errors.templates = Some(dir.path().display().to_string());
         s.errors.htmx_target = Some(String::new());
@@ -1530,7 +1506,7 @@ mod tests {
             ..Default::default()
         });
         Router::new()
-            .route("/form", axum::routing::post(|| async { "saved" }))
+            .route("/form", routing::post(|| async { "saved" }))
             .fallback(not_found)
             .layer(csrf)
             .error_pages(
@@ -1608,7 +1584,7 @@ mod tests {
                     (
                         StatusCode::BAD_REQUEST,
                         [(header::VARY, "Origin")],
-                        axum::Json(json!({"e": 1})),
+                        Json(json!({"e": 1})),
                     )
                 }),
             )

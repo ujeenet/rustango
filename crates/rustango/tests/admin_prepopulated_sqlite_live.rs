@@ -9,8 +9,9 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::Model as _;
+use rustango::core::SqlValue;
 use rustango::sql::Pool;
-use rustango::Model;
+use rustango::{sql, Model};
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -35,7 +36,7 @@ async fn build_pool() -> Pool {
         "title" TEXT NOT NULL,
         "slug"  TEXT NOT NULL
     )"#;
-    rustango::sql::raw_execute_pool(ddl, Vec::new(), &pool)
+    sql::raw_execute_pool(ddl, Vec::new(), &pool)
         .await
         .expect("create");
     pool
@@ -88,11 +89,11 @@ async fn create_form_emits_prepopulated_script() {
 async fn edit_form_suppresses_prepopulated_script() {
     let pool = build_pool().await;
     // Seed one row so the edit form has something to render.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"INSERT INTO "pp_post" ("title", "slug") VALUES (?, ?)"#,
         vec![
-            rustango::core::SqlValue::String("Hello World".into()),
-            rustango::core::SqlValue::String("hello-world".into()),
+            SqlValue::String("Hello World".into()),
+            SqlValue::String("hello-world".into()),
         ],
         &pool,
     )
@@ -103,4 +104,16 @@ async fn edit_form_suppresses_prepopulated_script() {
         !body.contains("prepopulated-config"),
         "edit form should not emit prepopulated script: {body}"
     );
+}
+
+/// The script gets the server's own letter table, so both make one slug.
+#[tokio::test]
+async fn the_script_folds_letters_as_the_server_does() {
+    let body = fetch_body(build_pool().await, "/pp_post/new").await;
+    assert!(body.contains(r#"id="slug-folds""#), "{body}");
+    assert!(
+        body.contains(r#""ß":"ss""#) && body.contains(r#""ø":"o""#),
+        "{body}"
+    );
+    assert_eq!(rustango::text::slugify("Straße Øst"), "strasse-ost");
 }

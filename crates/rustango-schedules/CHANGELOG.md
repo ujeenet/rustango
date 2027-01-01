@@ -5,6 +5,16 @@ All notable changes to `rustango-schedules`. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-31
+
+It needs rustango 0.99.5.
+
+### Fixed
+
+- The page says "Not recorded" for a job that was cancelled or removed, not "Finished".
+- Enter in a text field saves the form. Before, it pressed the first button.
+- A busy or lost database answers `503` with `Retry-After`, not `500`.
+
 ## [0.2.0] — 2026-12-24
 
 It needs rustango 0.99.

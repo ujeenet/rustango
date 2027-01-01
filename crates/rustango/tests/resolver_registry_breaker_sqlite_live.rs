@@ -31,12 +31,15 @@ use http::request::Parts;
 use http::Request;
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::{OrgResolver, SubdomainResolver};
+use rustango::testkit;
+use std::sync::OnceLock;
+use tokio::sync::Mutex;
 
 /// Resolution state is process-global, so these tests cannot share a
 /// process with each other unserialised.
-fn lock() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    M.get_or_init(|| tokio::sync::Mutex::new(()))
+fn lock() -> &'static Mutex<()> {
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(()))
 }
 
 fn parts_for_host(host: &str) -> Parts {
@@ -54,10 +57,10 @@ async fn registry() -> (Pool, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
     let pool = Pool::connect(&url).await.expect("sqlite");
-    rustango::testkit::migrate_framework(&pool)
+    testkit::migrate_framework(&pool)
         .await
         .expect("framework tables");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.id = rustango::sql::Auto::Unset;
         o.slug = "acme".into();
         o.display_name = "Acme".into();
@@ -82,7 +85,7 @@ async fn registry() -> (Pool, tempfile::TempDir) {
 async fn a_failed_registry_lookup_short_circuits_the_next_one() {
     let _g = lock().lock().await;
     let (pool, _dir) = registry().await;
-    rustango::testkit::reset_registry_breaker();
+    testkit::reset_registry_breaker();
 
     let Pool::Sqlite(sq) = &pool else {
         unreachable!("sqlite-only test")
@@ -100,13 +103,13 @@ async fn a_failed_registry_lookup_short_circuits_the_next_one() {
         .execute(sq)
         .await
         .expect("rename away");
-    rustango::testkit::reset_registry_breaker();
+    testkit::reset_registry_breaker();
     // Clear the base-host cache too, or the resolver answers this host
     // from memory and never reaches the query under test. Worth noting
     // that behaviour is a *feature* of the cache — a host already seen
     // keeps resolving straight through a registry outage — it just has
     // to be stepped around to exercise the breaker.
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
     let broken = SubdomainResolver::new("app.test")
         .resolve(&parts_for_host("acme.app.test"), &pool)
         .await;
@@ -129,7 +132,7 @@ async fn a_failed_registry_lookup_short_circuits_the_next_one() {
     );
 
     // Clearing it (as the retry window elapsing would) restores service.
-    rustango::testkit::reset_registry_breaker();
+    testkit::reset_registry_breaker();
     let recovered = SubdomainResolver::new("app.test")
         .resolve(&parts_for_host("acme.app.test"), &pool)
         .await
@@ -147,7 +150,7 @@ async fn a_failed_registry_lookup_short_circuits_the_next_one() {
 async fn a_healthy_registry_is_never_short_circuited() {
     let _g = lock().lock().await;
     let (pool, _dir) = registry().await;
-    rustango::testkit::reset_registry_breaker();
+    testkit::reset_registry_breaker();
 
     for i in 0..25 {
         let got = SubdomainResolver::new("app.test")

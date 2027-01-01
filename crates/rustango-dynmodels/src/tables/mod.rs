@@ -41,6 +41,7 @@ mod write_tests;
 use rustango::__dynmodels::{within, Asks, DdlTarget, TablePlace};
 use rustango::core::Column as _;
 use rustango::sql::{FetcherPool as _, Pool};
+use std::time::Duration;
 
 use crate::check::invalid;
 use crate::names::MadeOf;
@@ -72,7 +73,7 @@ const FINISH: &str = "finish it with `resume`, or take it back with `undo`";
 
 /// The most rows of a preview, and the longest it takes.
 const PREVIEW: i64 = 20;
-pub(crate) const PREVIEW_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const PREVIEW_TIME: Duration = Duration::from_secs(10);
 
 /// The first rows of a query, from [`TableEditor::preview`].
 #[derive(Debug, Clone)]
@@ -594,7 +595,7 @@ impl TableEditor {
 
     async fn preview_within(
         &self,
-        limit: std::time::Duration,
+        limit: Duration,
         query: &DynQuerySpec,
         reader: &DynReader,
     ) -> Result<DynPreview, DynModelError> {

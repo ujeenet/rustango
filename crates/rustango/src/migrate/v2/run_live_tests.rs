@@ -2,13 +2,40 @@
 //! edited files; crash and resume; lock exclusion; adopt and the
 //! per-database switch. Each test gets a database of its own.
 
+use super::super::check::{tests, Severity};
+use super::super::perf_tests::Rng;
+use super::super::render::Place;
+use super::super::session::Session;
+use super::super::squash::PruneGate;
+use super::super::{
+    adopt, catalog, check, cli, format, load, probe, session, squash, step, testing,
+};
+use crate::core::{FieldSchema, ModelSchema, ModelScope, SqlValue};
+use crate::migrate::file::Migration;
+use crate::migrate::library::Library;
+use crate::migrate::make::SystemChain;
+use crate::migrate::{
+    ensure, file, runner, LockScope, MigrateExit, MigrationScope, SchemaSnapshot, TableLockTimeout,
+};
+use crate::orm::databases;
+#[cfg(feature = "sqlite")]
+use crate::sql::sqlx::SqliteConnection;
+use crate::testkit::matrix;
+use crate::{migrate, sql, Auto};
+use chrono::NaiveDate;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{atomic, Arc};
+#[cfg(feature = "sqlite")]
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use std::{env, fs, future, process};
+use tokio::sync::oneshot;
 
 use serde_json::{json, Value};
 
 use super::*;
-use crate::sql::{raw_execute_pool, raw_query_pool, Pool};
+use crate::sql::{mysql, raw_execute_pool, raw_query_pool, DialectKind, ExecError, Pool};
 
 /// A database of the test's own; `Drop` removes a server database.
 struct Db {
@@ -32,7 +59,7 @@ impl Drop for Db {
                 let Ok(admin) = Pool::connect(&admin_url).await else {
                     return;
                 };
-                let force = if admin.dialect().kind() == crate::sql::DialectKind::Postgres {
+                let force = if admin.dialect().kind() == DialectKind::Postgres {
                     " WITH (FORCE)"
                 } else {
                     ""
@@ -68,14 +95,14 @@ enum B {
 /// A fresh database on `b`, or `None` when its URL is unset.
 async fn fresh(b: B) -> Option<Db> {
     let dir = tempfile::tempdir().unwrap();
-    let server = |var: &str, backend: &str| crate::testkit::matrix::live_url(var, backend);
+    let server = |var: &str, backend: &str| matrix::live_url(var, backend);
     let admin = match b {
         B::Pg => server("DATABASE_URL", "postgres")?,
         B::My => server("MYSQL_TEST_URL", "mysql")?,
         B::Lite => {
             let url = format!("sqlite:{}?mode=rwc", dir.path().join("v2.db").display());
             // A loaded CI runner can miss the default acquire timeout on the first open.
-            let pool = Pool::connect_with_timeout(&url, std::time::Duration::from_secs(60))
+            let pool = Pool::connect_with_timeout(&url, Duration::from_secs(60))
                 .await
                 .unwrap();
             return Some(Db {
@@ -86,11 +113,11 @@ async fn fresh(b: B) -> Option<Db> {
             });
         }
     };
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let name = format!(
         "rustango_v2run_{}_{}",
-        std::process::id(),
-        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        process::id(),
+        SEQ.fetch_add(1, atomic::Ordering::Relaxed)
     );
     let a = Pool::connect(&admin).await.expect("admin");
     raw_execute_pool(
@@ -112,13 +139,13 @@ async fn fresh(b: B) -> Option<Db> {
     })
 }
 
-fn lock_secs(n: u64) -> crate::migrate::TableLockTimeout {
-    crate::migrate::TableLockTimeout::from_secs(n).unwrap()
+fn lock_secs(n: u64) -> TableLockTimeout {
+    TableLockTimeout::from_secs(n).unwrap()
 }
 
 fn put(dir: &Path, name: &str, v: &Value) {
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
         dir.join(format!("{name}.json")),
         serde_json::to_string_pretty(v).unwrap(),
     )
@@ -161,7 +188,7 @@ fn project() -> (tempfile::TempDir, PathBuf) {
 }
 
 async fn columns(pool: &Pool, t: &str) -> Vec<String> {
-    super::super::catalog::read_table(pool, t)
+    catalog::read_table(pool, t)
         .await
         .unwrap()
         .map(|l| l.columns.into_iter().map(|c| c.name).collect())
@@ -271,7 +298,7 @@ async fn embedded_runs_system_chain_and_apps(b: B) {
     let blog = blog();
     let folders = [entries(&project), entries(&blog)];
     let folders: Vec<&[(&str, &str)]> = folders.iter().map(Vec::as_slice).collect();
-    let rep = crate::migrate::migrate_embedded_v2(pool, &folders)
+    let rep = migrate::migrate_embedded_v2(pool, &folders)
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     let mut applied = rep.applied.clone();
@@ -307,9 +334,7 @@ async fn embedded_runs_system_chain_and_apps(b: B) {
     }
     assert_eq!(columns(pool, "rv_author").await, ["id", "name", "bio"]);
     assert_eq!(columns(pool, "rv_post").await, ["id"]);
-    let again = crate::migrate::migrate_embedded_v2(pool, &folders)
-        .await
-        .unwrap();
+    let again = migrate::migrate_embedded_v2(pool, &folders).await.unwrap();
     assert!(again.system.is_empty() && again.applied.is_empty(), "{b:?}");
 }
 
@@ -334,7 +359,7 @@ async fn embedded_refusals_write_nothing(b: B) {
         (&reg, "runs under tenancy"),
     ] {
         let e = entries(folder);
-        let err = crate::migrate::migrate_embedded_v2(pool, &[e.as_slice()])
+        let err = migrate::migrate_embedded_v2(pool, &[e.as_slice()])
             .await
             .expect_err("refused")
             .to_string();
@@ -354,7 +379,7 @@ async fn edited_file_and_stored_body(b: B) {
     edited["operations"][0]["column"]["max_length"] = json!(99);
     put(&dir, "0002_bio", &edited);
     assert_eq!(code(migrate(pool, &dir, &opts()).await), Code::Edited);
-    std::fs::remove_file(dir.join("0002_bio.json")).unwrap();
+    fs::remove_file(dir.join("0002_bio.json")).unwrap();
     downgrade(pool, &dir, 1, &opts()).await.unwrap();
     assert_eq!(columns(pool, "rv_author").await, ["id", "name"]);
 }
@@ -414,7 +439,7 @@ async fn crash_and_resume(b: B) {
             .await
             .unwrap_or_else(|e| panic!("{crash:?}: {e}"));
         assert_eq!(rep.applied, ["0002_ix"], "{crash:?}");
-        let ix = super::super::catalog::read_table(pool, "rv_author")
+        let ix = catalog::read_table(pool, "rv_author")
             .await
             .unwrap()
             .unwrap();
@@ -435,45 +460,12 @@ async fn runs_exclude_each_other(b: B) {
     let Some(db) = fresh(b).await else { return };
     let pool = db.pool.clone();
     let (_root, dir) = project();
-    let held = tokio::sync::oneshot::channel::<()>();
+    let held = oneshot::channel::<()>();
     let (tx, rx) = held;
-    let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
+    let (go_tx, go_rx) = oneshot::channel::<()>();
     let holder_pool = pool.clone();
     let holder = tokio::spawn(async move {
-        crate::migrate::with_migrate_lock_held_v2(
-            &holder_pool,
-            &crate::migrate::LockScope::Session,
-            || async move {
-                let _ = tx.send(());
-                let _ = go_rx.await;
-                Ok(())
-            },
-        )
-        .await
-    });
-    rx.await.unwrap();
-    let short = Duration::from_millis(300);
-    let v2_run = crate::migrate::with_lock_timeout(short, migrate(&pool, &dir, &opts())).await;
-    assert!(
-        matches!(v2_run, Err(RunError::Db(MigrateError::LockTimeout(_)))),
-        "{v2_run:?}"
-    );
-    let v1_dir = tempfile::tempdir().unwrap();
-    let v1_run =
-        crate::migrate::with_lock_timeout(short, crate::migrate::migrate(&pool, v1_dir.path()))
-            .await;
-    assert!(
-        matches!(v1_run, Err(MigrateError::LockTimeout(_))),
-        "{v1_run:?}"
-    );
-    go_tx.send(()).unwrap();
-    holder.await.unwrap().unwrap();
-    // And a v1 holder keeps v2 out.
-    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-    let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
-    let holder_pool = pool.clone();
-    let holder = tokio::spawn(async move {
-        crate::migrate::runner::with_migrate_lock_held(&holder_pool, |_| async move {
+        migrate::with_migrate_lock_held_v2(&holder_pool, &LockScope::Session, || async move {
             let _ = tx.send(());
             let _ = go_rx.await;
             Ok(())
@@ -481,7 +473,34 @@ async fn runs_exclude_each_other(b: B) {
         .await
     });
     rx.await.unwrap();
-    let v2_run = crate::migrate::with_lock_timeout(short, migrate(&pool, &dir, &opts())).await;
+    let short = Duration::from_millis(300);
+    let v2_run = migrate::with_lock_timeout(short, migrate(&pool, &dir, &opts())).await;
+    assert!(
+        matches!(v2_run, Err(RunError::Db(MigrateError::LockTimeout(_)))),
+        "{v2_run:?}"
+    );
+    let v1_dir = tempfile::tempdir().unwrap();
+    let v1_run = migrate::with_lock_timeout(short, migrate::migrate(&pool, v1_dir.path())).await;
+    assert!(
+        matches!(v1_run, Err(MigrateError::LockTimeout(_))),
+        "{v1_run:?}"
+    );
+    go_tx.send(()).unwrap();
+    holder.await.unwrap().unwrap();
+    // And a v1 holder keeps v2 out.
+    let (tx, rx) = oneshot::channel::<()>();
+    let (go_tx, go_rx) = oneshot::channel::<()>();
+    let holder_pool = pool.clone();
+    let holder = tokio::spawn(async move {
+        runner::with_migrate_lock_held(&holder_pool, |_| async move {
+            let _ = tx.send(());
+            let _ = go_rx.await;
+            Ok(())
+        })
+        .await
+    });
+    rx.await.unwrap();
+    let v2_run = migrate::with_lock_timeout(short, migrate(&pool, &dir, &opts())).await;
     assert!(
         matches!(v2_run, Err(RunError::Db(MigrateError::LockTimeout(_)))),
         "{v2_run:?}"
@@ -550,8 +569,8 @@ async fn adopt_and_switch(b: B) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
     v1_project(&dir);
-    crate::migrate::migrate(pool, &dir).await.unwrap();
-    let report = super::super::adopt::adopt(&dir, backend_of(pool)).unwrap();
+    migrate::migrate(pool, &dir).await.unwrap();
+    let report = adopt::adopt(&dir, backend_of(pool)).unwrap();
     assert_eq!(report.written, [dir.join("0003_adopt.json")]);
     assert_eq!(report.removed.len(), 2);
     let rep = migrate(pool, &dir, &opts())
@@ -592,8 +611,8 @@ async fn adopt_refuses_a_stopped_v1_run(b: B) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
     v1_project(&dir);
-    crate::migrate::migrate(pool, &dir).await.unwrap();
-    let marker = crate::migrate::runner::Unfinished::table(crate::migrate::LEDGER_TABLE);
+    migrate::migrate(pool, &dir).await.unwrap();
+    let marker = crate::migrate::runner::Unfinished::table(migrate::LEDGER_TABLE);
     for sql in [
         format!(
             "CREATE TABLE {marker} (name VARCHAR(255) PRIMARY KEY, applied BIGINT NOT NULL, \
@@ -603,7 +622,7 @@ async fn adopt_refuses_a_stopped_v1_run(b: B) {
     ] {
         raw_execute_pool(&sql, Vec::new(), pool).await.unwrap();
     }
-    super::super::adopt::adopt(&dir, backend_of(pool)).unwrap();
+    adopt::adopt(&dir, backend_of(pool)).unwrap();
     let err = migrate(pool, &dir, &opts()).await.expect_err("refused");
     assert_eq!(err.code(), Some(Code::Behind), "{b:?}: {err}");
     assert!(
@@ -628,7 +647,7 @@ async fn adopt_switch_cases(b: B) {
     v1_project(&v1_copy.path().join("migrations"));
     // Behind: v1 applied only 0001.
     let Some(behind) = fresh(b).await else { return };
-    crate::migrate::migrate_to(
+    migrate::migrate_to(
         &behind.pool,
         &v1_copy.path().join("migrations"),
         "0001_initial",
@@ -637,7 +656,7 @@ async fn adopt_switch_cases(b: B) {
     .unwrap();
     // Drift: the v1 head plus a column nobody declared.
     let drifted = fresh(b).await.unwrap();
-    crate::migrate::migrate(&drifted.pool, &v1_copy.path().join("migrations"))
+    migrate::migrate(&drifted.pool, &v1_copy.path().join("migrations"))
         .await
         .unwrap();
     raw_execute_pool(
@@ -647,14 +666,14 @@ async fn adopt_switch_cases(b: B) {
     )
     .await
     .unwrap();
-    super::super::adopt::adopt(&dir, backend_of(&behind.pool)).unwrap();
+    adopt::adopt(&dir, backend_of(&behind.pool)).unwrap();
     assert_eq!(
         code(migrate(&behind.pool, &dir, &opts()).await),
         Code::Behind
     );
     // Refused before any write, so engine v1 can still take it to the head.
     untouched(&behind.pool, b).await;
-    crate::migrate::migrate(&behind.pool, &v1_copy.path().join("migrations"))
+    migrate::migrate(&behind.pool, &v1_copy.path().join("migrations"))
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     migrate(&behind.pool, &dir, &opts())
@@ -665,7 +684,7 @@ async fn adopt_switch_cases(b: B) {
         Code::Drift
     );
     untouched(&drifted.pool, b).await;
-    crate::migrate::migrate(&drifted.pool, &v1_copy.path().join("migrations"))
+    migrate::migrate(&drifted.pool, &v1_copy.path().join("migrations"))
         .await
         .unwrap_or_else(|e| panic!("{b:?}: v1 after a drift refusal: {e}"));
     let accepted = Options {
@@ -715,9 +734,7 @@ async fn adopt_switch_cases(b: B) {
 async fn untouched(pool: &Pool, b: B) {
     for t in [Ledger::system().table, Ledger::default_names().table] {
         assert!(
-            !crate::migrate::try_table_exists_here(pool, &t)
-                .await
-                .unwrap(),
+            !migrate::try_table_exists_here(pool, &t).await.unwrap(),
             "{b:?}: the refused switch left `{t}`"
         );
     }
@@ -752,7 +769,7 @@ async fn an_adopt_with_a_cross_app_fk_installs_fresh(b: B) {
                 "forward": [{"schema": {"CreateTable": name}}]}),
         );
     }
-    super::super::adopt::adopt(&dir, backend_of(pool)).unwrap();
+    adopt::adopt(&dir, backend_of(pool)).unwrap();
     migrate(pool, &dir, &opts())
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
@@ -805,11 +822,8 @@ async fn sqlite_refuses_a_placed_file_before_any_write() {
 /// spell differently left out: SQLite constraint names (v1 leaves them
 /// unnamed) and whether a unique index backs a constraint.
 async fn shape(pool: &Pool, t: &str) -> super::super::catalog::LiveTable {
-    let mut live = super::super::catalog::read_table(pool, t)
-        .await
-        .unwrap()
-        .unwrap();
-    let lite = pool.dialect().kind() == crate::sql::DialectKind::Sqlite;
+    let mut live = catalog::read_table(pool, t).await.unwrap().unwrap();
+    let lite = pool.dialect().kind() == DialectKind::Sqlite;
     for i in &mut live.indexes {
         if lite && i.unique && !i.primary {
             i.name = format!("unique({})", i.columns.join(","));
@@ -835,8 +849,8 @@ async fn switch_renames_and_fresh_matches(b: B) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
     v1_project(&dir);
-    crate::migrate::migrate(&adopted.pool, &dir).await.unwrap();
-    super::super::adopt::adopt(&dir, backend_of(&adopted.pool)).unwrap();
+    migrate::migrate(&adopted.pool, &dir).await.unwrap();
+    adopt::adopt(&dir, backend_of(&adopted.pool)).unwrap();
     let dry = Options {
         dry_run: true,
         ..Options::default()
@@ -925,7 +939,7 @@ fn a_tenancy_folder_adopts_per_target() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
     v1_tenancy_project(&dir, false);
-    let report = super::super::adopt::adopt(&dir, Backend::Postgres).unwrap();
+    let report = adopt::adopt(&dir, Backend::Postgres).unwrap();
     assert_eq!(
         report.written,
         [
@@ -935,7 +949,7 @@ fn a_tenancy_folder_adopts_per_target() {
     );
     assert_eq!(report.removed.len(), 3);
     let read = |n: &str| -> Value {
-        serde_json::from_str(&std::fs::read_to_string(dir.join(n)).unwrap()).unwrap()
+        serde_json::from_str(&fs::read_to_string(dir.join(n)).unwrap()).unwrap()
     };
     let reg = read("0004_adopt_registry.json");
     assert_eq!(
@@ -949,8 +963,8 @@ fn a_tenancy_folder_adopts_per_target() {
         (Some("tenant"), Some("0003_total"))
     );
     assert!(ten["state"]["tables"].get("ad_plan").is_none(), "{ten}");
-    let project = super::super::load::load_project(&dir).unwrap();
-    super::super::load::replay(&project).unwrap();
+    let project = load::load_project(&dir).unwrap();
+    load::replay(&project).unwrap();
 }
 
 /// Decision 4: a tenant→registry FK is listed and nothing is written.
@@ -959,7 +973,7 @@ fn adopt_refuses_a_tenant_fk_to_the_registry() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
     v1_tenancy_project(&dir, true);
-    let e = super::super::adopt::adopt(&dir, Backend::Postgres).unwrap_err();
+    let e = adopt::adopt(&dir, Backend::Postgres).unwrap_err();
     assert_eq!(e.code, Code::CrossTarget, "{e}");
     assert!(e.msg.contains("ad_invoice.plan_id -> ad_plan"), "{e}");
     assert!(dir.join("0001_plan.json").exists());
@@ -1035,9 +1049,7 @@ async fn stop_mid_run_then_resume(b: B) {
     let pool = &db.pool;
     let (_root, dir) = project();
     let stopping = Options {
-        stop: Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
-            true,
-        ))),
+        stop: Some(Arc::new(AtomicBool::new(true))),
         ..Options::default()
     };
     let rep = migrate(pool, &dir, &stopping).await.unwrap();
@@ -1074,9 +1086,9 @@ async fn cli_apply_stops_on_a_shutdown(b: B) {
     let Some(db) = fresh(b).await else { return };
     let pool = &db.pool;
     let (_root, dir) = project();
-    let signalled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let signalled = Arc::new(AtomicBool::new(true));
     let mut out = Vec::new();
-    let e = super::super::cli::apply(pool, &dir, &[], &mut out, signalled)
+    let e = cli::apply(pool, &dir, &[], &mut out, signalled)
         .await
         .expect_err("a stopped apply fails");
     assert!(e.to_string().contains(STOPPED), "{e}");
@@ -1091,10 +1103,8 @@ async fn cli_apply_stops_on_a_shutdown(b: B) {
         (row.known_state().unwrap(), row.error_class.as_deref()),
         (RowState::Failed, Some("stopped"))
     );
-    let calm = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    super::super::cli::apply(pool, &dir, &[], &mut out, calm)
-        .await
-        .unwrap();
+    let calm = Arc::new(AtomicBool::new(false));
+    cli::apply(pool, &dir, &[], &mut out, calm).await.unwrap();
     assert_eq!(columns(pool, "rv_author").await, ["id", "name", "bio"]);
 }
 
@@ -1104,16 +1114,16 @@ async fn a_targeted_apply_resumes_a_stopped_file(b: B) {
     let Some(db) = fresh(b).await else { return };
     let pool = &db.pool;
     let (_root, dir) = project();
-    let signalled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let signalled = Arc::new(AtomicBool::new(true));
     let mut out = Vec::new();
-    super::super::cli::apply(pool, &dir, &[], &mut out, signalled)
+    cli::apply(pool, &dir, &[], &mut out, signalled)
         .await
         .expect_err("a stopped apply fails");
     assert_eq!(rows(pool).await.last().unwrap().1, RowState::Failed);
-    let calm = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let calm = Arc::new(AtomicBool::new(false));
     let target = ["project:0002_bio".to_owned()];
     let mut out = Vec::new();
-    super::super::cli::apply(pool, &dir, &target, &mut out, calm)
+    cli::apply(pool, &dir, &target, &mut out, calm)
         .await
         .unwrap();
     let out = String::from_utf8(out).unwrap();
@@ -1128,7 +1138,7 @@ async fn previews_a_batch_before_its_table_exists(b: B) {
     let Some(db) = fresh(b).await else { return };
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
-    std::fs::create_dir(&dir).unwrap();
+    fs::create_dir(&dir).unwrap();
     for (name, body) in [
         (
             "0001_initial.json",
@@ -1149,7 +1159,7 @@ async fn previews_a_batch_before_its_table_exists(b: B) {
     ] {
         // A fresh install leaves an `on_fresh: "skip"` move out: plan it.
         let body = body.replace("\"on_fresh\": \"skip\"", "\"on_fresh\": \"run\"");
-        std::fs::write(dir.join(name), body).unwrap();
+        fs::write(dir.join(name), body).unwrap();
     }
     let dry = Options {
         dry_run: true,
@@ -1161,7 +1171,7 @@ async fn previews_a_batch_before_its_table_exists(b: B) {
             .any(|l| l.contains("batched move over `qa_items`") && l.contains("~unknown rows")),
         "{plan:?}"
     );
-    super::super::check::check(&dir, &[backend_of(&db.pool)], None, Some(&db.pool))
+    check::check(&dir, &[backend_of(&db.pool)], None, Some(&db.pool))
         .await
         .unwrap();
     assert!(columns(&db.pool, "qa_items").await.is_empty());
@@ -1173,18 +1183,14 @@ async fn previews_a_batch_before_its_table_exists(b: B) {
 async fn a_boot_waiter_outlasts_the_flat_lock_timeout(b: B) {
     let Some(db) = fresh(b).await else { return };
     let (_root, dir) = project();
-    let (held_tx, held) = tokio::sync::oneshot::channel::<()>();
+    let (held_tx, held) = oneshot::channel::<()>();
     let hpool = Pool::connect(&db.url).await.unwrap();
     let holder = tokio::spawn(async move {
-        crate::migrate::with_migrate_lock_held_v2(
-            &hpool,
-            &crate::migrate::LockScope::Session,
-            || async move {
-                held_tx.send(()).unwrap();
-                tokio::time::sleep(Duration::from_millis(2500)).await;
-                Ok(())
-            },
-        )
+        migrate::with_migrate_lock_held_v2(&hpool, &LockScope::Session, || async move {
+            held_tx.send(()).unwrap();
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            Ok(())
+        })
         .await
         .unwrap();
         hpool.close().await;
@@ -1194,12 +1200,9 @@ async fn a_boot_waiter_outlasts_the_flat_lock_timeout(b: B) {
         stale_after: Some(Duration::from_secs(60)),
         ..Options::default()
     };
-    let rep = crate::migrate::with_lock_timeout(
-        Duration::from_secs(1),
-        migrate(&db.pool, &dir, &booting),
-    )
-    .await
-    .expect("waits on a live holder");
+    let rep = migrate::with_lock_timeout(Duration::from_secs(1), migrate(&db.pool, &dir, &booting))
+        .await
+        .expect("waits on a live holder");
     assert_eq!(rep.applied.len(), 2, "{rep:?}");
     holder.await.unwrap();
 }
@@ -1210,23 +1213,23 @@ async fn defaults_pass_check_online(b: B) {
     let backend = backend_of(&db.pool);
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
-    let rows = super::super::check::tests::defaults_table(backend);
-    super::super::check::tests::project_with(&dir, &rows);
-    let found = super::super::check::check(&dir, &[backend], None, Some(&db.pool))
+    let rows = tests::defaults_table(backend);
+    tests::project_with(&dir, &rows);
+    let found = check::check(&dir, &[backend], None, Some(&db.pool))
         .await
         .unwrap();
     assert!(found.is_empty(), "{b:?}: {found:#?}");
     // A default the server refuses is an error naming it.
     let bad = tmp.path().join("bad");
-    super::super::check::tests::project_with(&bad, &[("i32", None, "(no_such_fn())".into())]);
-    let found = super::super::check::check(&bad, &[backend], None, Some(&db.pool))
+    tests::project_with(&bad, &[("i32", None, "(no_such_fn())".into())]);
+    let found = check::check(&bad, &[backend], None, Some(&db.pool))
         .await
         .unwrap();
     assert!(
         found
             .iter()
             .any(|f| f.msg.contains(&format!("on {}", backend.as_str()))
-                && f.severity == super::super::check::Severity::Error),
+                && f.severity == Severity::Error),
         "{found:#?}"
     );
 }
@@ -1259,7 +1262,7 @@ async fn project_owns_a_framework_table(b: B) {
     let ok = json!([{"op": "extern_table", "v": 1, "table": "rustango_mine", "owner": "system",
             "columns": [{"name": "id", "ty": "i64", "unique": true}]}]);
     put(&dir, "0001_fw", &v2("0001_fw", &[], ok));
-    super::super::load::load_project(&dir).unwrap();
+    load::load_project(&dir).unwrap();
 }
 
 /// `adopt_table` (3.7): over an existing table of the same definition it
@@ -1392,7 +1395,7 @@ fn all_backends() -> super::super::make::MakeOptions {
     }
 }
 
-async fn insert(pool: &Pool, col: &str, v: i64) -> Result<(), crate::sql::ExecError> {
+async fn insert(pool: &Pool, col: &str, v: i64) -> Result<(), ExecError> {
     let d = pool.dialect();
     let sql = format!("INSERT INTO rn_t ({}) VALUES ({v})", d.quote_ident(col));
     raw_execute_pool(&sql, Vec::new(), pool).await.map(|_| ())
@@ -1415,13 +1418,13 @@ async fn a_range_check_on_a_reserved_name(b: B) {
 }
 
 /// The owner of `rg_taggables`, a `generic_m2m` pivot to `rg_tag`.
-const RG_POST: &crate::core::ModelSchema = &{
-    const FIELDS: &[crate::core::FieldSchema] = &[{
-        let mut f = crate::core::FieldSchema::new("id", "id", crate::core::FieldType::I64);
+const RG_POST: &ModelSchema = &{
+    const FIELDS: &[FieldSchema] = &[{
+        let mut f = FieldSchema::new("id", "id", crate::core::FieldType::I64);
         f.primary_key = true;
         f
     }];
-    let mut s = crate::core::ModelSchema::new("RgPost", "rg_post");
+    let mut s = ModelSchema::new("RgPost", "rg_post");
     s.fields = FIELDS;
     s
 };
@@ -1503,7 +1506,7 @@ async fn a_rename_keeps_the_data(b: B) {
         migrate(pool, &dir, &opts()).await.unwrap().applied,
         ["0002_rename_column_rn_t"]
     );
-    let got: Vec<(i64,)> = crate::sql::raw_query_pool(
+    let got: Vec<(i64,)> = sql::raw_query_pool(
         "SELECT COUNT(*) FROM rn_t WHERE points = 7",
         Vec::new(),
         pool,
@@ -1567,7 +1570,7 @@ async fn an_fk_target_column_change_moves_the_fk(b: B) {
 }
 
 fn ops_of_file(path: &Path) -> Vec<String> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let v: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     v["operations"]
         .as_array()
         .unwrap()
@@ -1596,9 +1599,7 @@ async fn seed(pool: &Pool, n: i64) {
 }
 
 async fn count(pool: &Pool, sql: &str) -> i64 {
-    let r: Vec<(i64,)> = crate::sql::raw_query_pool(sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let r: Vec<(i64,)> = sql::raw_query_pool(sql, Vec::new(), pool).await.unwrap();
     r[0].0
 }
 
@@ -1649,10 +1650,7 @@ async fn example_a_upgrade_downgrade_fresh(b: B) {
         count(pool, "SELECT COUNT(*) FROM rd_user WHERE locale = 'en'").await,
         3
     );
-    let t = super::super::catalog::read_table(pool, "rd_user")
-        .await
-        .unwrap()
-        .unwrap();
+    let t = catalog::read_table(pool, "rd_user").await.unwrap().unwrap();
     assert!(t.columns.iter().any(|c| c.name == "locale" && !c.nullable));
     assert_eq!(
         downgrade(pool, &dir, 1, &opts()).await.unwrap().rolled_back,
@@ -1672,13 +1670,9 @@ async fn example_a_upgrade_downgrade_fresh(b: B) {
     );
     // SQLite runs Example A as 3 units: add, data, rebuild.
     if b == B::Lite {
-        let p = super::super::load::load_project(&dir).unwrap();
-        let units = super::super::render::render_project(
-            &p,
-            Backend::Sqlite,
-            super::super::render::Place::Logical,
-        )
-        .unwrap();
+        let p = load::load_project(&dir).unwrap();
+        let units =
+            super::super::render::render_project(&p, Backend::Sqlite, Place::Logical).unwrap();
         let kinds: Vec<UnitKind> = units[1].1.iter().map(|u| u.kind).collect();
         assert_eq!(kinds, [UnitKind::Tx, UnitKind::Data, UnitKind::Rebuild]);
     }
@@ -1761,7 +1755,7 @@ async fn missing_steps_run_nothing(b: B) {
     );
     assert!(rows(pool).await.is_empty());
     assert!(
-        !crate::migrate::try_table_exists_here(pool, "__rustango_system_migrations__")
+        !migrate::try_table_exists_here(pool, "__rustango_system_migrations__")
             .await
             .unwrap()
     );
@@ -1781,7 +1775,7 @@ async fn missing_steps_run_nothing(b: B) {
 /// Any statement error rolls the unit back even when the step goes on; a
 /// savepoint is the way to recover on purpose (5.4).
 async fn a_swallowed_error_rolls_the_unit_back(b: B) {
-    use super::super::step::{run_step, Scope, StepCtx, UnitError};
+    use super::super::step::UnitError;
     use futures_util::future::BoxFuture;
     let Some(db) = fresh(b).await else { return };
     let pool = &db.pool;
@@ -1794,9 +1788,7 @@ async fn a_swallowed_error_rolls_the_unit_back(b: B) {
     .unwrap();
     fn swallow<'t>(
         savepoint: bool,
-    ) -> impl for<'a> FnOnce(
-        &'a mut StepCtx<'t>,
-    ) -> BoxFuture<'a, Result<(), super::super::step::StepError>> {
+    ) -> impl for<'a> FnOnce(&'a mut StepCtx<'t>) -> BoxFuture<'a, Result<(), StepError>> {
         move |ctx| {
             Box::pin(async move {
                 ctx.execute("INSERT INTO sw_t (id) VALUES (1)", Vec::new())
@@ -1847,21 +1839,17 @@ async fn a_swallowed_error_rolls_the_unit_back(b: B) {
 
 /// Inside a step the app's pools are out of reach (5.4).
 async fn the_escape_guard_refuses_pools(b: B) {
-    use super::super::step::{run_step, Scope, StepCtx};
     use futures_util::future::BoxFuture;
     let Some(db) = fresh(b).await else { return };
     let pool = db.pool.clone();
     fn escape<'t>(
         pool: Pool,
-    ) -> impl for<'a> FnOnce(
-        &'a mut StepCtx<'t>,
-    ) -> BoxFuture<'a, Result<(), super::super::step::StepError>> {
+    ) -> impl for<'a> FnOnce(&'a mut StepCtx<'t>) -> BoxFuture<'a, Result<(), StepError>> {
         // No panic inside the step: the unit's transaction is still open.
         move |_ctx| {
             Box::pin(async move {
-                let refused = |r: Result<(), crate::sql::ExecError>| {
-                    matches!(r, Err(crate::sql::ExecError::InMigrationStep))
-                };
+                let refused =
+                    |r: Result<(), ExecError>| matches!(r, Err(ExecError::InMigrationStep));
                 let checks = [
                     (
                         "raw_execute_pool",
@@ -1874,30 +1862,24 @@ async fn the_escape_guard_refuses_pools(b: B) {
                     (
                         "raw_query_pool",
                         refused(
-                            crate::sql::raw_query_pool::<(i64,)>("SELECT 1", Vec::new(), &pool)
+                            sql::raw_query_pool::<(i64,)>("SELECT 1", Vec::new(), &pool)
                                 .await
                                 .map(drop),
                         ),
                     ),
                     (
                         "transaction_pool",
-                        refused(crate::sql::transaction_pool(&pool).await.map(drop)),
+                        refused(sql::transaction_pool(&pool).await.map(drop)),
                     ),
                     ("acquire", refused(pool.acquire().await.map(drop))),
-                    (
-                        "databases::get",
-                        crate::orm::databases::get("default").is_none(),
-                    ),
-                    (
-                        "databases::default",
-                        crate::orm::databases::default().is_none(),
-                    ),
+                    ("databases::get", databases::get("default").is_none()),
+                    ("databases::default", databases::default().is_none()),
                 ];
                 match checks.iter().find(|(_, ok)| !ok) {
                     None => Ok(()),
-                    Some((what, _)) => Err(crate::sql::ExecError::Driver(sqlx::Error::Protocol(
-                        format!("`{what}` reached a pool inside the step"),
-                    ))
+                    Some((what, _)) => Err(ExecError::Driver(sqlx::Error::Protocol(format!(
+                        "`{what}` reached a pool inside the step"
+                    )))
                     .into()),
                 }
             })
@@ -1940,17 +1922,17 @@ async fn a_blocked_data_unit_times_out(b: B) {
     let holder = Pool::connect(&db.url).await.unwrap();
     let mut hconn = holder.acquire().await.unwrap();
     let mut htx = hconn.begin().await.unwrap();
-    crate::sql::raw_execute_tx(
+    sql::raw_execute_tx(
         "UPDATE rd_user SET name = 'held' WHERE id = 1",
         Vec::new(),
         &mut htx,
     )
     .await
     .unwrap();
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let r = tokio::time::timeout(
         Duration::from_secs(30),
-        crate::migrate::with_table_lock_timeout(lock_secs(1), migrate(pool, &dir, &opts())),
+        migrate::with_table_lock_timeout(lock_secs(1), migrate(pool, &dir, &opts())),
     )
     .await;
     let waited = started.elapsed();
@@ -2035,7 +2017,7 @@ async fn dry_runs_never_write(b: B) {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("migrations");
         v1_project(&dir);
-        super::super::adopt::adopt(&dir, backend_of(&db2.pool)).unwrap();
+        adopt::adopt(&dir, backend_of(&db2.pool)).unwrap();
         if with_ledger {
             Ledger::default_names().ensure(&db2.pool).await.unwrap();
         }
@@ -2212,7 +2194,7 @@ async fn a_newer_state_is_left_alone_and_refused(b: B) {
     let pool = &db.pool;
     let (_root, dir) = project();
     migrate(pool, &dir, &opts()).await.unwrap();
-    super::super::squash::squash(&dir, &dir, "project", "0001_author", "0002_bio").unwrap();
+    squash::squash(&dir, &dir, "project", "0001_author", "0002_bio").unwrap();
     migrate(pool, &dir, &opts()).await.unwrap();
     in_a_newer_state(pool, "0002_bio").await;
     in_a_newer_state(pool, "0002_squash").await;
@@ -2226,8 +2208,8 @@ async fn a_newer_state_is_left_alone_and_refused(b: B) {
             .any(|w| w.contains("project:0002_bio") && w.contains("9.9.0")),
         "{boot:?}"
     );
-    let project = super::super::load::load_project(&dir).unwrap();
-    let lines = super::super::cli::status_lines(pool, &project, &opts())
+    let project = load::load_project(&dir).unwrap();
+    let lines = cli::status_lines(pool, &project, &opts())
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     assert!(
@@ -2254,7 +2236,7 @@ async fn a_newer_state_is_left_alone_and_refused(b: B) {
     );
     assert!(dir.join("0001_author.json").exists(), "pruned over it");
     // Drift can't be judged without that row: refused, not reported as drift.
-    let e = super::super::cli::drift_lines(pool, Target::Tenant)
+    let e = cli::drift_report(pool, &project, RunAs::Single)
         .await
         .unwrap_err()
         .to_string();
@@ -2280,8 +2262,8 @@ async fn a_newer_plan_leaves_boot_and_status_working(b: B) {
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     assert!(boot.applied.is_empty(), "{b:?}");
-    let project = super::super::load::load_project(&dir).unwrap();
-    let lines = super::super::cli::status_lines(pool, &project, &opts())
+    let project = load::load_project(&dir).unwrap();
+    let lines = cli::status_lines(pool, &project, &opts())
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     assert!(lines.iter().any(|l| l.contains("0002_bio")), "{lines:?}");
@@ -2299,8 +2281,8 @@ async fn a_newer_plan_refuses_resume_and_rollback(b: B) {
     let (_root, dir) = author_only();
     crashed_bio(pool, &dir).await;
     from_a_newer_release(pool, "0002_bio", None, false).await;
-    let project = super::super::load::load_project(&dir).unwrap();
-    super::super::cli::status_lines(pool, &project, &opts())
+    let project = load::load_project(&dir).unwrap();
+    cli::status_lines(pool, &project, &opts())
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     names_the_newer_release(&migrate(pool, &dir, &opts()).await.unwrap_err());
@@ -2439,7 +2421,7 @@ async fn a_stale_sqlite_connection_drops_a_new_column() {
     // This connection caches the schema without `bio`; another adds it.
     let mut stale = db.pool.acquire().await.unwrap();
     let mut tx = stale.begin().await.unwrap();
-    crate::sql::raw_execute_tx("SELECT * FROM rv_author", Vec::new(), &mut tx)
+    sql::raw_execute_tx("SELECT * FROM rv_author", Vec::new(), &mut tx)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -2449,7 +2431,7 @@ async fn a_stale_sqlite_connection_drops_a_new_column() {
     other.close().await;
     let mut tx = schema_tx(&mut stale).await.unwrap();
     let drop = "ALTER TABLE rv_author DROP COLUMN \"bio\"";
-    crate::sql::raw_execute_tx(drop, Vec::new(), &mut tx)
+    sql::raw_execute_tx(drop, Vec::new(), &mut tx)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -2482,7 +2464,7 @@ async fn custom_ledgers_keep_their_names(b: B) {
         .migrate(&db2.pool, &dir)
         .await
         .unwrap();
-    super::super::adopt::adopt(&dir, backend_of(&db2.pool)).unwrap();
+    adopt::adopt(&dir, backend_of(&db2.pool)).unwrap();
     let alpha = Options {
         ledger: Some("__alpha_migrations__".to_owned()),
         ..Options::default()
@@ -2524,7 +2506,7 @@ async fn an_invalid_index_left_by_a_drop_is_dropped_again(b: B) {
     )
     .await;
     if let Err(e) = marked {
-        let required = std::env::var(crate::testkit::matrix::REQUIRE_LIVE_VAR)
+        let required = env::var(matrix::REQUIRE_LIVE_VAR)
             .is_ok_and(|r| r.split(',').any(|b| b.trim() == "postgres"));
         assert!(!required, "the test role cannot mark an index invalid: {e}");
         eprintln!("skipping: the test role cannot mark an index invalid");
@@ -2553,8 +2535,8 @@ async fn a_rolled_back_drop_keeps_its_pg_names(b: B) {
     let rename = json!({"op": "rename_table", "v": 1, "from": "pn_customer", "to": "pn_client"});
     put(&dir, "0002_r", &v2("0002_r", &["0001_c"], json!([rename])));
     // `was` is the table as state holds it after the rename.
-    let p = super::super::load::load_project(&dir).unwrap();
-    let state = super::super::load::replay(&p).unwrap().states[&Target::Tenant].clone();
+    let p = load::load_project(&dir).unwrap();
+    let state = load::replay(&p).unwrap().states[&Target::Tenant].clone();
     let was = serde_json::to_value(state.tables["pn_client"].as_ref()).unwrap();
     let drop = json!({"op": "drop_table", "v": 1, "table": "pn_client", "was": was});
     put(&dir, "0003_d", &v2("0003_d", &["0002_r"], json!([drop])));
@@ -2564,11 +2546,11 @@ async fn a_rolled_back_drop_keeps_its_pg_names(b: B) {
         ..Options::default()
     };
     downgrade(pool, &dir, 1, &lossy).await.unwrap();
-    std::fs::remove_file(dir.join("0003_d.json")).unwrap();
-    let p = super::super::load::load_project(&dir).unwrap();
-    let state = super::super::load::replay(&p).unwrap().states[&Target::Tenant].clone();
+    fs::remove_file(dir.join("0003_d.json")).unwrap();
+    let p = load::load_project(&dir).unwrap();
+    let state = load::replay(&p).unwrap().states[&Target::Tenant].clone();
     let want = &state.tables["pn_client"];
-    let pkey: Vec<(String,)> = crate::sql::raw_query_pool(
+    let pkey: Vec<(String,)> = sql::raw_query_pool(
         "SELECT conname::text FROM pg_constraint \
          WHERE conrelid = 'pn_client'::regclass AND contype = 'p'",
         Vec::new(),
@@ -2577,7 +2559,7 @@ async fn a_rolled_back_drop_keeps_its_pg_names(b: B) {
     .await
     .unwrap();
     assert_eq!(Some(pkey[0].0.as_str()), want.pg_pkey.as_deref());
-    let seq: Vec<(String,)> = crate::sql::raw_query_pool(
+    let seq: Vec<(String,)> = sql::raw_query_pool(
         "SELECT pg_get_serial_sequence('pn_client', 'id')",
         Vec::new(),
         pool,
@@ -2698,8 +2680,8 @@ async fn drift_sees_a_constraint_kind(b: B) {
     )
     .await
     .unwrap();
-    let p = super::super::load::load_project(&dir).unwrap();
-    let mut state = super::super::load::replay(&p).unwrap().states[&Target::Tenant].clone();
+    let p = load::load_project(&dir).unwrap();
+    let mut state = load::replay(&p).unwrap().states[&Target::Tenant].clone();
     let mut t = (*state.tables["rv_author"]).clone();
     t.indexes.push(super::super::state::IndexDef {
         name: "rv_author_name_key".into(),
@@ -2711,12 +2693,8 @@ async fn drift_sees_a_constraint_kind(b: B) {
         skipped_on: Vec::new(),
         constraint: true,
     });
-    state
-        .tables
-        .insert("rv_author".into(), std::sync::Arc::new(t));
-    let diff = super::super::probe::drift(pool, &state, super::super::render::Place::Logical)
-        .await
-        .unwrap();
+    state.tables.insert("rv_author".into(), Arc::new(t));
+    let diff = probe::drift(pool, &state, Place::Logical).await.unwrap();
     assert!(diff.iter().any(|m| m.what == "constraint"), "{diff:?}");
 }
 
@@ -2752,11 +2730,9 @@ async fn drift_sees_an_fk_on_update(b: B) {
         "0002_book",
         &v2("0002_book", &["0001_author"], json!([book])),
     );
-    let p = super::super::load::load_project(&dir).unwrap();
-    let state = super::super::load::replay(&p).unwrap().states[&Target::Tenant].clone();
-    let diff = super::super::probe::drift(pool, &state, super::super::render::Place::Logical)
-        .await
-        .unwrap();
+    let p = load::load_project(&dir).unwrap();
+    let state = load::replay(&p).unwrap().states[&Target::Tenant].clone();
+    let diff = probe::drift(pool, &state, Place::Logical).await.unwrap();
     assert!(
         diff.iter().any(|m| m.what == "on_update"),
         "{b:?}: {diff:?}"
@@ -2768,15 +2744,15 @@ async fn drift_sees_an_fk_on_update(b: B) {
 #[cfg(feature = "mysql")]
 #[tokio::test]
 async fn a_mariadb_server_is_refused() {
-    let Some(url) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+    let Some(url) = matrix::live_url("MYSQL_TEST_URL", "mysql") else {
         return;
     };
     let pool = Pool::connect(&url).await.unwrap();
     let v: Vec<(String,)> =
-        crate::sql::raw_query_pool("SELECT CAST(VERSION() AS CHAR)", Vec::new(), &pool)
+        sql::raw_query_pool("SELECT CAST(VERSION() AS CHAR)", Vec::new(), &pool)
             .await
             .unwrap();
-    if !crate::sql::mysql::is_mariadb(&v[0].0) {
+    if !mysql::is_mariadb(&v[0].0) {
         return;
     }
     let (_root, dir) = project();
@@ -2796,7 +2772,7 @@ async fn a_mariadb_server_is_refused() {
     // Every verb refuses before it writes: no v2 table, no file changed.
     let db = fresh(B::My).await.unwrap();
     let v2_tables = || async {
-        let n: Vec<(i64,)> = crate::sql::raw_query_pool(
+        let n: Vec<(i64,)> = sql::raw_query_pool(
             "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() \
              AND LOCATE('rustango_migrations_v2', table_name) > 0",
             Vec::new(),
@@ -2816,22 +2792,22 @@ async fn a_mariadb_server_is_refused() {
     assert_eq!(v2_tables().await, 0, "down created the ledger");
     let v1 = tempfile::tempdir().unwrap();
     let v1dir = v1.path().join("migrations");
-    std::fs::create_dir_all(&v1dir).unwrap();
-    let initial = crate::migrate::file::Migration {
+    fs::create_dir_all(&v1dir).unwrap();
+    let initial = Migration {
         name: "0001_initial".into(),
         created_at: String::new(),
         prev: None,
         atomic: true,
-        scope: crate::migrate::MigrationScope::Tenant,
+        scope: MigrationScope::Tenant,
         replaces: Vec::new(),
         merges: Vec::new(),
-        snapshot: crate::migrate::SchemaSnapshot::default(),
+        snapshot: SchemaSnapshot::default(),
         forward: Vec::new(),
     };
-    crate::migrate::file::write(&v1dir.join("0001_initial.json"), &initial).unwrap();
+    file::write(&v1dir.join("0001_initial.json"), &initial).unwrap();
     let empty = tempfile::tempdir().unwrap();
     let files = |d: &Path| -> Vec<String> {
-        let mut v: Vec<String> = std::fs::read_dir(d)
+        let mut v: Vec<String> = fs::read_dir(d)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
@@ -2888,7 +2864,7 @@ async fn a_dropped_run_frees_the_lock(b: B) {
     let holder = Pool::connect(&db.url).await.unwrap();
     let mut hconn = holder.acquire().await.unwrap();
     let mut htx = hconn.begin().await.unwrap();
-    crate::sql::raw_execute_tx(
+    sql::raw_execute_tx(
         "UPDATE rd_user SET name = 'held' WHERE id = 1",
         Vec::new(),
         &mut htx,
@@ -2897,7 +2873,7 @@ async fn a_dropped_run_frees_the_lock(b: B) {
     .unwrap();
     let cut = tokio::time::timeout(
         Duration::from_secs(3),
-        crate::migrate::with_table_lock_timeout(lock_secs(60), migrate(pool, &dir, &opts())),
+        migrate::with_table_lock_timeout(lock_secs(60), migrate(pool, &dir, &opts())),
     )
     .await;
     // SQLite runs in-process: the dropped run's statement still waits on the
@@ -2910,13 +2886,9 @@ async fn a_dropped_run_frees_the_lock(b: B) {
     }
     // On a server the dropped statement may still wait there: the lock must
     // be free anyway, while the row is still held.
-    let lock = crate::migrate::with_lock_timeout(
+    let lock = migrate::with_lock_timeout(
         Duration::from_secs(if lite { 12 } else { 3 }),
-        crate::migrate::with_migrate_lock_held_v2(
-            pool,
-            &crate::migrate::LockScope::Session,
-            || async { Ok(()) },
-        ),
+        migrate::with_migrate_lock_held_v2(pool, &LockScope::Session, || async { Ok(()) }),
     )
     .await;
     if let Some(tx) = htx.take() {
@@ -2928,15 +2900,14 @@ async fn a_dropped_run_frees_the_lock(b: B) {
     assert!(cut.is_err(), "the run was still waiting");
     lock.unwrap_or_else(|e| panic!("the dropped run kept the migrate lock: {e}"));
     let next =
-        crate::migrate::with_lock_timeout(Duration::from_secs(5), migrate(pool, &dir, &opts()))
-            .await;
+        migrate::with_lock_timeout(Duration::from_secs(5), migrate(pool, &dir, &opts())).await;
     let rep = next.unwrap_or_else(|e| panic!("the dropped run kept the lock: {e}"));
     assert_eq!(rep.applied, ["0003_fill"]);
 }
 
 // ---- data_rust (2b) ----
 
-use super::super::step::{Batch, StepCtx, StepError, StepResult};
+use super::super::step::{run_step, Batch, Scope, StepCtx, StepError, StepResult};
 
 /// `st_user` (id, name, greeting) gets "hi" where the greeting is unset;
 /// down unsets it again.
@@ -2955,7 +2926,7 @@ impl GreetV1 {
         let t = ctx.table("st_user")?;
         t.query()
             .filter_is_null("greeting", false)
-            .update(ctx, &[("greeting", crate::core::SqlValue::Null)])
+            .update(ctx, &[("greeting", SqlValue::Null)])
             .await?;
         Ok(batch.done())
     }
@@ -3000,10 +2971,10 @@ impl ScopedV1 {
 }
 
 /// A statement whose effect ends with its unit, per backend.
-fn unit_scoped(kind: crate::sql::DialectKind) -> &'static str {
+fn unit_scoped(kind: DialectKind) -> &'static str {
     match kind {
-        crate::sql::DialectKind::Postgres => "SET CONSTRAINTS ALL DEFERRED",
-        crate::sql::DialectKind::Mysql => "SET @rgo_scoped = 7",
+        DialectKind::Postgres => "SET CONSTRAINTS ALL DEFERRED",
+        DialectKind::Mysql => "SET @rgo_scoped = 7",
         _ => "PRAGMA defer_foreign_keys = ON",
     }
 }
@@ -3024,7 +2995,7 @@ impl TruncateV1 {
 #[crate::data_step(app = "steps", id = "escape_v1")]
 impl EscapeV1 {
     async fn up(_ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
-        match crate::orm::databases::default() {
+        match databases::default() {
             None => Err(StepError::Message(
                 "databases::default() is refused in a step".into(),
             )),
@@ -3033,16 +3004,29 @@ impl EscapeV1 {
     }
 }
 
-static PANICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether the step below panicked, one flag per backend: their tests run at once.
+static PANICKED: [AtomicBool; 3] = [
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+];
 
-/// Panics on its first run in this process, then succeeds.
+fn panicked(kind: DialectKind) -> &'static AtomicBool {
+    &PANICKED[match kind {
+        DialectKind::Postgres => 0,
+        DialectKind::Mysql => 1,
+        DialectKind::Sqlite => 2,
+    }]
+}
+
+/// Panics on its first run on each backend, then succeeds.
 #[crate::data_step(app = "steps", id = "panic_once_v1")]
 impl PanicOnceV1 {
     async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
         let t = ctx.table("st_user")?;
         t.query().update(ctx, &[("greeting", "p".into())]).await?;
         assert!(
-            PANICKED.swap(true, std::sync::atomic::Ordering::SeqCst),
+            panicked(ctx.dialect().kind()).swap(true, atomic::Ordering::SeqCst),
             "first run panics"
         );
         Ok(batch.done())
@@ -3120,7 +3104,7 @@ async fn unit_scoped_statements_run(b: B) {
     if b == B::My {
         for _ in 0..4 {
             let r: Vec<(Option<i64>,)> =
-                crate::sql::raw_query_pool("SELECT @rgo_scoped", Vec::new(), pool)
+                sql::raw_query_pool("SELECT @rgo_scoped", Vec::new(), pool)
                     .await
                     .unwrap();
             assert_eq!(r[0].0, None, "a unit's session state reached the pool");
@@ -3143,7 +3127,7 @@ async fn a_rust_step_runs_both_ways(b: B) {
         2
     );
     let hashes = Ledger::default_names().step_hashes(pool).await.unwrap();
-    let want = super::super::step::registered("steps", "greet_v1")[0].code_hash();
+    let want = step::registered("steps", "greet_v1")[0].code_hash();
     assert_eq!(
         hashes.get(&("steps".into(), "greet_v1".into())),
         Some(&want)
@@ -3176,7 +3160,7 @@ async fn rust_step_guards(b: B) {
         let Some(db) = fresh(b).await else { return };
         let pool = &db.pool;
         // A registered default pool, so only the guard can refuse it.
-        crate::orm::databases::register("default", pool.clone());
+        databases::register("default", pool.clone());
         let (_root, dir) = st_project(pool, json!([rust_op(id, json!({"noop": "test"}))])).await;
         let e = migrate(pool, &dir, &opts()).await.expect_err(id);
         assert!(e.to_string().contains(want), "{id}: {e}");
@@ -3192,7 +3176,7 @@ async fn rust_step_guards(b: B) {
 async fn a_panicking_step_is_resumable(b: B) {
     let Some(db) = fresh(b).await else { return };
     let pool = &db.pool;
-    PANICKED.store(false, std::sync::atomic::Ordering::SeqCst);
+    panicked(pool.dialect().kind()).store(false, atomic::Ordering::SeqCst);
     let (_root, dir) = st_project(
         pool,
         json!([rust_op("panic_once_v1", json!({"noop": "t"}))]),
@@ -3235,7 +3219,7 @@ async fn a_missing_rust_step_runs_nothing(b: B) {
     assert_eq!(e.code(), Some(Code::Unresolved), "{e}");
     let msg = e.to_string();
     assert!(msg.contains("near: steps:greet_v1"), "{msg}");
-    let bin = std::env::current_exe().unwrap();
+    let bin = env::current_exe().unwrap();
     assert!(
         msg.contains(&*bin.file_name().unwrap().to_string_lossy()),
         "{msg}"
@@ -3262,7 +3246,7 @@ async fn a_changed_step_is_warned_or_refused(b: B) {
         rep.warnings.iter().any(|w| w.contains("greet_v1")),
         "{rep:?}"
     );
-    let found = super::super::check::check(&dir, &[backend_of(pool)], None, Some(pool))
+    let found = check::check(&dir, &[backend_of(pool)], None, Some(pool))
         .await
         .unwrap();
     assert!(
@@ -3307,6 +3291,69 @@ async fn a_changed_step_is_warned_or_refused(b: B) {
     );
 }
 
+/// The same with a configured database in the run: a step of either one is
+/// accepted there, and one no file has is refused.
+async fn a_changed_step_is_accepted_in_its_own_database(b: B) {
+    let accept = |step: &str| Options {
+        accept_step_change: Some((step.into(), "reviewed".into())),
+        ..Options::default()
+    };
+    let crashing = Options {
+        crash: Some(Crash::AfterData(0)),
+        ..Options::default()
+    };
+    for far in [false, true] {
+        let what = format!("{b:?} far: {far}");
+        let Some(db) = fresh(b).await else { return };
+        let other = fresh(b).await.unwrap();
+        let alias = format!("mv2_accept_{b:?}_{far}").to_lowercase();
+        databases::register(alias.clone(), other.pool.clone());
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("migrations");
+        // `greet_v1` runs in one database, a plain table is made in the other.
+        let put_in = |id: &str, parents: &[&str], ops: Value, far: bool| {
+            let mut f = vs(id, parents, ops);
+            if far {
+                f["target"] = json!("database");
+                f["database"] = json!(alias);
+            }
+            put(&dir, id, &f);
+        };
+        let scoped = |mut op: Value, far: bool| {
+            op["table"]["scope"] = json!(if far { "database" } else { "tenant" });
+            op
+        };
+        let plain = json!({"op": "create_table", "v": 1, "table": {"name": "st_plain",
+            "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}});
+        put_in("0001_users", &[], json!([scoped(st_users(), far)]), far);
+        put_in("0001_plain", &[], json!([scoped(plain, !far)]), !far);
+        migrate(&db.pool, &dir, &opts()).await.expect(&what);
+        put_in(
+            "0002_step",
+            &["0001_users"],
+            json!([rust_op("greet_v1", json!("rust"))]),
+            far,
+        );
+
+        migrate(&db.pool, &dir, &crashing).await.expect_err(&what);
+        let home = if far { &other.pool } else { &db.pool };
+        record_greet_hash(home, "0000").await;
+        let r = migrate(&db.pool, &dir, &opts()).await;
+        assert_eq!(code(r), Code::StepChanged, "{what}");
+        let r = migrate(&db.pool, &dir, &accept("gret_v1")).await;
+        assert_eq!(code(r), Code::StepChanged, "{what}: a misspelled one");
+        let rep = migrate(&db.pool, &dir, &accept("greet_v1")).await;
+        let rep = rep.unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(rep.applied.contains(&"0002_step".to_owned()), "{what}");
+        for (pool, table) in [
+            (home, "st_user"),
+            (if far { &db.pool } else { &other.pool }, "st_plain"),
+        ] {
+            assert!(!columns(pool, table).await.is_empty(), "{what}: {table}");
+        }
+    }
+}
+
 /// Make `hash` the last one recorded for `greet_v1`.
 async fn record_greet_hash(pool: &Pool, hash: &str) {
     let detail = format!("greet_v1 {hash}");
@@ -3331,10 +3378,10 @@ async fn an_old_step_hash_is_renewed(b: B) {
     let pool = &db.pool;
     let (_root, dir) = st_project(pool, json!([rust_op("greet_v1", json!("rust"))])).await;
     migrate(pool, &dir, &opts()).await.unwrap();
-    let step = super::super::step::registered("steps", "greet_v1")[0];
+    let step = step::registered("steps", "greet_v1")[0];
     let ledger = Ledger::default_names();
     // The step would set it again if it ran twice.
-    crate::sql::raw_execute_pool("UPDATE st_user SET greeting = NULL", Vec::new(), pool)
+    sql::raw_execute_pool("UPDATE st_user SET greeting = NULL", Vec::new(), pool)
         .await
         .unwrap();
     record_greet_hash(pool, &step.old_code_hash()).await;
@@ -3411,7 +3458,7 @@ async fn the_testing_helper_runs_a_step(b: B) {
             json!([rust_op("greet_v1", json!("rust"))]),
         ),
     );
-    let t = super::super::testing::at(&db.pool, &dir, "steps", "greet_v1")
+    let t = testing::at(&db.pool, &dir, "steps", "greet_v1")
         .await
         .unwrap();
     raw_execute_pool(
@@ -3454,10 +3501,10 @@ async fn the_testing_helper_after_a_squash_and_in_parallel(b: B) {
             json!([rust_op("greet_v1", json!("rust"))]),
         ),
     );
-    super::super::squash::squash(&dir, &dir, "steps", "0001_users", "0001_users").unwrap();
+    squash::squash(&dir, &dir, "steps", "0001_users", "0001_users").unwrap();
     let (a, b2) = tokio::join!(
-        super::super::testing::at_url(&db.url, &dir, "steps", "greet_v1"),
-        super::super::testing::at_url(&db.url, &dir, "steps", "greet_v1"),
+        testing::at_url(&db.url, &dir, "steps", "greet_v1"),
+        testing::at_url(&db.url, &dir, "steps", "greet_v1"),
     );
     for t in [a, b2] {
         let t = t.unwrap_or_else(|e| panic!("{b:?}: {e}"));
@@ -3473,9 +3520,9 @@ async fn the_testing_helper_after_a_squash_and_in_parallel(b: B) {
 }
 
 #[cfg(feature = "sqlite")]
-static LOCK_PROBE_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static LOCK_PROBE_URL: OnceLock<String> = OnceLock::new();
 #[cfg(feature = "sqlite")]
-static LOCK_PROBE: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+static LOCK_PROBE: Mutex<Option<bool>> = Mutex::new(None);
 
 /// Before writing anything, asks a second SQLite connection for the write
 /// lock: under `BEGIN IMMEDIATE` it is already taken.
@@ -3573,7 +3620,7 @@ impl MoveAddressV1 {
             .fetch(ctx)
             .await?;
         let address = ctx.table("ed_address")?;
-        let copies: Vec<Vec<(&str, crate::core::SqlValue)>> = rows
+        let copies: Vec<Vec<(&str, SqlValue)>> = rows
             .iter()
             .map(|r| {
                 vec![
@@ -3643,20 +3690,34 @@ impl RetagV1 {
     }
 }
 
+/// Tags every row of `ud_many` in one go, capturing undo for each.
+#[crate::data_step(app = "steps", id = "retag_many_v1")]
+impl RetagManyV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        use crate::core::SqlValue as V;
+        let t = ctx.table("ud_many")?;
+        let rows = t.query().fetch(ctx).await?;
+        t.query()
+            .update(ctx, &[("tag", V::String("b".into()))])
+            .await?;
+        for i in 1..=rows.len() {
+            let id = V::I64(i64::try_from(i).unwrap());
+            let (a, b) = (V::String("a".into()), V::String("b".into()));
+            ctx.undo()?.update("ud_many", "id", id, "tag", a, b).await?;
+        }
+        Ok(batch.done())
+    }
+}
+
 /// The typed cells of [`UndoTypesV1`], one per type a step writes:
 /// `(column, ty, a, b)`. `b` holds what a backend stores differently:
 /// trailing zeros, nanoseconds, key order.
-fn undo_type_cells() -> Vec<(
-    &'static str,
-    &'static str,
-    crate::core::SqlValue,
-    crate::core::SqlValue,
-)> {
+fn undo_type_cells() -> Vec<(&'static str, &'static str, SqlValue, SqlValue)> {
     use crate::core::SqlValue as V;
     let dec = |s: &str| V::Decimal(s.parse().unwrap());
     let ts = |n: u32| {
         V::DateTime(
-            chrono::NaiveDate::from_ymd_opt(2026, 1, 2)
+            NaiveDate::from_ymd_opt(2026, 1, 2)
                 .unwrap()
                 .and_hms_nano_opt(3, 4, 5, n)
                 .unwrap()
@@ -3664,7 +3725,7 @@ fn undo_type_cells() -> Vec<(
         )
     };
     let tm = |n: u32| V::Time(chrono::NaiveTime::from_hms_nano_opt(6, 7, 8, n).unwrap());
-    let day = |d: u32| V::Date(chrono::NaiveDate::from_ymd_opt(2026, 3, d).unwrap());
+    let day = |d: u32| V::Date(NaiveDate::from_ymd_opt(2026, 3, d).unwrap());
     vec![
         ("c_i16", "i16", V::I16(-3), V::I16(4)),
         ("c_i32", "i32", V::I32(-30), V::I32(40)),
@@ -3738,7 +3799,7 @@ impl UndoTypesV1 {
 #[crate::data_step(app = "steps", id = "stall_v1")]
 impl StallV1 {
     async fn up(_ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
-        Ok(batch.advance_to(Some(crate::core::SqlValue::I64(1))))
+        Ok(batch.advance_to(Some(SqlValue::I64(1))))
     }
 }
 
@@ -3993,7 +4054,7 @@ async fn a_uuid_key_walks_every_row(b: B) {
         pool.dialect().placeholder(1)
     );
     for n in 1..=3_u128 {
-        let id = crate::core::SqlValue::Uuid(uuid::Uuid::from_u128(n << 64 | n));
+        let id = SqlValue::Uuid(uuid::Uuid::from_u128(n << 64 | n));
         raw_execute_pool(&insert, vec![id], pool).await.unwrap();
     }
     let walk = json!({"op": "data_sql", "v": 1, "id": "uuid_walk_v1",
@@ -4144,14 +4205,14 @@ fn as_user(url: &str, user: &str, pass: &str) -> String {
 /// `CONCURRENTLY` build waits on it), MySQL a metadata lock (an `ALTER`
 /// waits on it). Returns once it holds it.
 async fn hold_author(b: B, url: &str, ms: u64) -> tokio::task::JoinHandle<()> {
-    let (held_tx, held) = tokio::sync::oneshot::channel();
+    let (held_tx, held) = oneshot::channel();
     let url = url.to_owned();
     let task = tokio::spawn(async move {
         let holder = Pool::connect(&url).await.unwrap();
         let mut conn = holder.acquire().await.unwrap();
         let mut tx = conn.begin().await.unwrap();
         if b == B::Pg {
-            crate::sql::raw_execute_tx(
+            sql::raw_execute_tx(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
                 Vec::new(),
                 &mut tx,
@@ -4160,7 +4221,7 @@ async fn hold_author(b: B, url: &str, ms: u64) -> tokio::task::JoinHandle<()> {
             .unwrap();
         }
         let _: Vec<(i64,)> =
-            crate::sql::raw_query_tx("SELECT COUNT(*) FROM rv_author", Vec::new(), &mut tx)
+            sql::raw_query_tx("SELECT COUNT(*) FROM rv_author", Vec::new(), &mut tx)
                 .await
                 .unwrap();
         held_tx.send(()).unwrap();
@@ -4199,7 +4260,7 @@ async fn a_dead_ddl_session_is_reaped_with_the_migrate_roles_rights(b: B) {
     }
     let Some(db) = fresh(b).await else { return };
     let admin = &db.pool;
-    let tag = format!("mv2r{}", std::process::id());
+    let tag = format!("mv2r{}", process::id());
     let (g, ra, rb) = (format!("{tag}_g"), format!("{tag}_a"), format!("{tag}_b"));
     let dbname = db.url.rsplit('/').next().unwrap().to_owned();
     let setup = match b {
@@ -4254,7 +4315,7 @@ async fn a_dead_ddl_session_is_reaped_with_the_migrate_roles_rights(b: B) {
         ["0002_ix"]
     );
     holder.await.unwrap();
-    let live = super::super::catalog::read_table(admin, "rv_author")
+    let live = catalog::read_table(admin, "rv_author")
         .await
         .unwrap()
         .unwrap();
@@ -4346,7 +4407,7 @@ async fn a_cut_off_validate_runs_again(b: B) {
     };
     let e = migrate(pool, &dir, &crashing).await.expect_err("cut off");
     assert!(e.to_string().contains("test crash"), "{e}");
-    let live = super::super::catalog::read_table(pool, "rv_author")
+    let live = catalog::read_table(pool, "rv_author")
         .await
         .unwrap()
         .unwrap();
@@ -4355,7 +4416,7 @@ async fn a_cut_off_validate_runs_again(b: B) {
         migrate(pool, &dir, &opts()).await.unwrap().applied,
         ["0002_ck"]
     );
-    let live = super::super::catalog::read_table(pool, "rv_author")
+    let live = catalog::read_table(pool, "rv_author")
         .await
         .unwrap()
         .unwrap();
@@ -4442,28 +4503,22 @@ async fn a_waiter_exits_when_the_holders_heartbeat_is_stale(b: B) {
         } else {
             set(pool.dialect().utc_now_sql().to_string()).await;
         }
-        let (held_tx, held) = tokio::sync::oneshot::channel::<()>();
-        let (go_tx, go) = tokio::sync::oneshot::channel::<()>();
+        let (held_tx, held) = oneshot::channel::<()>();
+        let (go_tx, go) = oneshot::channel::<()>();
         let hpool = Pool::connect(&db.url).await.unwrap();
         let holder = tokio::spawn(async move {
-            crate::migrate::with_migrate_lock_held_v2(
-                &hpool,
-                &crate::migrate::LockScope::Session,
-                || async move {
-                    held_tx.send(()).unwrap();
-                    let _ = tokio::time::timeout(Duration::from_secs(20), go).await;
-                    Ok(())
-                },
-            )
+            migrate::with_migrate_lock_held_v2(&hpool, &LockScope::Session, || async move {
+                held_tx.send(()).unwrap();
+                let _ = tokio::time::timeout(Duration::from_secs(20), go).await;
+                Ok(())
+            })
             .await
             .unwrap();
             hpool.close().await;
         });
         held.await.unwrap();
-        let wait = crate::migrate::with_lock_timeout(
-            Duration::from_secs(15),
-            migrate(pool, &dir, &waiting),
-        );
+        let wait =
+            migrate::with_lock_timeout(Duration::from_secs(15), migrate(pool, &dir, &waiting));
         if stale {
             let e = wait.await.expect_err("gave up");
             assert!(e.to_string().contains("looks hung"), "{e}");
@@ -4514,29 +4569,23 @@ async fn hung_sqlite_holder(b: B) {
     )
     .await
     .unwrap();
-    let (held_tx, held) = tokio::sync::oneshot::channel::<()>();
-    let (go_tx, go) = tokio::sync::oneshot::channel::<()>();
+    let (held_tx, held) = oneshot::channel::<()>();
+    let (go_tx, go) = oneshot::channel::<()>();
     let hpool = Pool::connect(&db.url).await.unwrap();
     let url = db.url.clone();
     let holder = tokio::spawn(async move {
-        crate::migrate::with_migrate_lock_held_v2(
-            &hpool,
-            &crate::migrate::LockScope::Session,
-            || async move {
-                use crate::sql::sqlx::Connection as _;
-                let mut unit = crate::sql::sqlx::SqliteConnection::connect(&url)
-                    .await
-                    .unwrap();
-                crate::sql::sqlx::query("BEGIN IMMEDIATE")
-                    .execute(&mut unit)
-                    .await
-                    .unwrap();
-                held_tx.send(()).unwrap();
-                let _ = tokio::time::timeout(Duration::from_secs(30), go).await;
-                drop(unit);
-                Ok(())
-            },
-        )
+        migrate::with_migrate_lock_held_v2(&hpool, &LockScope::Session, || async move {
+            use crate::sql::sqlx::Connection as _;
+            let mut unit = SqliteConnection::connect(&url).await.unwrap();
+            crate::sql::sqlx::query("BEGIN IMMEDIATE")
+                .execute(&mut unit)
+                .await
+                .unwrap();
+            held_tx.send(()).unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(30), go).await;
+            drop(unit);
+            Ok(())
+        })
         .await
         .unwrap();
         hpool.close().await;
@@ -4596,7 +4645,7 @@ async fn a_killed_lock_backend_stops_the_run_by_fencing(b: B) {
             .await
             .unwrap();
     } else {
-        let ids: Vec<(i64,)> = crate::sql::raw_query_pool(lock_backend, Vec::new(), &db.pool)
+        let ids: Vec<(i64,)> = sql::raw_query_pool(lock_backend, Vec::new(), &db.pool)
             .await
             .unwrap();
         assert_eq!(ids.len(), 1, "{ids:?}");
@@ -4653,7 +4702,7 @@ async fn a_lost_lock_stops_its_holder(b: B) {
         .await
         .unwrap();
     } else {
-        let holder: Vec<(i64, String)> = crate::sql::raw_query_pool(
+        let holder: Vec<(i64, String)> = sql::raw_query_pool(
             "SELECT CAST(t.PROCESSLIST_ID AS SIGNED), CAST(v.VARIABLE_VALUE AS CHAR) \
              FROM performance_schema.metadata_locks m \
              JOIN performance_schema.threads t ON t.THREAD_ID = m.OWNER_THREAD_ID \
@@ -4691,7 +4740,7 @@ async fn a_gone_thread_of_another_login_is_gone(b: B) {
         return;
     }
     let Some(db) = fresh(b).await else { return };
-    let (server_uuid, server_started): (String, i64) = crate::sql::raw_query_pool(
+    let (server_uuid, server_started): (String, i64) = sql::raw_query_pool(
         "SELECT @@server_uuid, CAST(UNIX_TIMESTAMP() - VARIABLE_VALUE AS SIGNED) \
          FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Uptime'",
         Vec::new(),
@@ -4700,14 +4749,14 @@ async fn a_gone_thread_of_another_login_is_gone(b: B) {
     .await
     .unwrap()
     .remove(0);
-    let gone = super::super::session::Session::Mysql {
+    let gone = Session::Mysql {
         id: 4_000_000_000,
         server_uuid,
         server_started,
         user: "some_old_tenant_login".to_owned(),
         statement: "ALTER TABLE t ADD COLUMN c INT".to_owned(),
     };
-    let r = super::super::session::reap(&db.pool, &gone, Duration::from_secs(1), false).await;
+    let r = session::reap(&db.pool, &gone, Duration::from_secs(1), false).await;
     assert!(
         matches!(r, Ok(super::super::session::Reaped::Gone)),
         "{r:?}"
@@ -4753,12 +4802,12 @@ async fn a_cut_reverse_unit_names_dbmigrate_down(b: B) {
 /// Session settings of the pool's connections, one line each.
 async fn pool_sessions(pool: &Pool, n: usize) -> Vec<String> {
     let sql = match pool.dialect().kind() {
-        crate::sql::DialectKind::Postgres => {
+        DialectKind::Postgres => {
             "SELECT current_setting('lock_timeout') || ',' || current_setting('statement_timeout') \
              || ',' || current_setting('search_path') || ',' \
              || current_setting('client_connection_check_interval')"
         }
-        crate::sql::DialectKind::Mysql => {
+        DialectKind::Mysql => {
             "SELECT CONCAT(@@session.innodb_lock_wait_timeout, ',', @@session.lock_wait_timeout, \
              ',', @@session.max_execution_time, ',', @@session.sql_mode)"
         }
@@ -4771,9 +4820,7 @@ async fn pool_sessions(pool: &Pool, n: usize) -> Vec<String> {
     let mut out = Vec::new();
     for mut c in conns {
         let mut tx = c.begin().await.unwrap();
-        let r: Vec<(String,)> = crate::sql::raw_query_tx(sql, Vec::new(), &mut tx)
-            .await
-            .unwrap();
+        let r: Vec<(String,)> = sql::raw_query_tx(sql, Vec::new(), &mut tx).await.unwrap();
         tx.rollback().await.unwrap();
         out.push(r[0].0.clone());
     }
@@ -4826,7 +4873,7 @@ async fn pool_session_state_is_unchanged_after_migrate(b: B) {
         ..Options::default()
     };
     assert_eq!(
-        crate::migrate::with_table_lock_timeout(lock_secs(2), migrate(&pool, &dir, &quick))
+        migrate::with_table_lock_timeout(lock_secs(2), migrate(&pool, &dir, &quick))
             .await
             .unwrap()
             .applied,
@@ -4865,7 +4912,7 @@ async fn a_long_move_warns_w011(b: B) {
         )
         .await
         .unwrap();
-        let found = super::super::check::check(&dir, &[Backend::Postgres], None, Some(pool))
+        let found = check::check(&dir, &[Backend::Postgres], None, Some(pool))
             .await
             .unwrap();
         assert!(
@@ -4890,17 +4937,15 @@ async fn a_long_move_warns_w011(b: B) {
 /// The ledger heartbeat as the database stores it.
 async fn heartbeat(pool: &Pool, id: &str) -> String {
     let col = match pool.dialect().kind() {
-        crate::sql::DialectKind::Postgres => "CAST(heartbeat_at AS TEXT)",
-        crate::sql::DialectKind::Mysql => "CAST(heartbeat_at AS CHAR)",
+        DialectKind::Postgres => "CAST(heartbeat_at AS TEXT)",
+        DialectKind::Mysql => "CAST(heartbeat_at AS CHAR)",
         _ => "heartbeat_at",
     };
     let sql = format!(
         "SELECT {col} FROM {} WHERE id = '{id}'",
         Ledger::default_names().table
     );
-    let r: Vec<(String,)> = crate::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let r: Vec<(String,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     r[0].0.clone()
 }
 
@@ -5007,20 +5052,20 @@ async fn a_long_tx_unit_does_not_age_the_heartbeat(b: B) {
 
 /// A TCP proxy to `url`'s server that stops forwarding, its sockets left
 /// open, once the flag is set: a black-holed path. Returns the proxied URL.
-async fn freezing_proxy(url: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
-    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+async fn freezing_proxy(url: &str) -> (String, Arc<AtomicBool>) {
+    use std::sync::atomic::Ordering::SeqCst;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     async fn pump(
         mut r: tokio::net::tcp::OwnedReadHalf,
         mut w: tokio::net::tcp::OwnedWriteHalf,
-        frozen: std::sync::Arc<AtomicBool>,
+        frozen: Arc<AtomicBool>,
     ) {
         let mut buf = vec![0_u8; 16 * 1024];
         loop {
             let read = r.read(&mut buf).await;
             // Frozen: no data and no FIN either way, as on a cut path.
             if frozen.load(SeqCst) {
-                return std::future::pending().await;
+                return future::pending().await;
             }
             let n = match read {
                 Ok(0) | Err(_) => return,
@@ -5036,7 +5081,7 @@ async fn freezing_proxy(url: &str) -> (String, std::sync::Arc<std::sync::atomic:
     let upstream = upstream.to_owned();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxied = format!("{head}@{}/{path}", listener.local_addr().unwrap());
-    let frozen = std::sync::Arc::new(AtomicBool::new(false));
+    let frozen = Arc::new(AtomicBool::new(false));
     let f = frozen.clone();
     tokio::spawn(async move {
         while let Ok((client, _)) = listener.accept().await {
@@ -5061,21 +5106,17 @@ async fn a_silent_lock_session_stops_the_run(b: B) {
     let Some(db) = fresh(b).await else { return };
     let (url, frozen) = freezing_proxy(&db.url).await;
     let pool = Pool::connect(&url).await.unwrap();
-    let (held_tx, held) = tokio::sync::oneshot::channel::<()>();
+    let (held_tx, held) = oneshot::channel::<()>();
     let run = tokio::spawn(async move {
-        crate::migrate::with_migrate_lock_held_v2(
-            &pool,
-            &crate::migrate::LockScope::Session,
-            || async move {
-                held_tx.send(()).unwrap();
-                tokio::time::sleep(Duration::from_secs(100)).await;
-                Ok(())
-            },
-        )
+        migrate::with_migrate_lock_held_v2(&pool, &LockScope::Session, || async move {
+            held_tx.send(()).unwrap();
+            tokio::time::sleep(Duration::from_secs(100)).await;
+            Ok(())
+        })
         .await
     });
     held.await.unwrap();
-    frozen.store(true, std::sync::atomic::Ordering::SeqCst);
+    frozen.store(true, atomic::Ordering::SeqCst);
     let e = tokio::time::timeout(Duration::from_secs(40), run)
         .await
         .unwrap_or_else(|_| panic!("{b:?}: a silent lock session hung the run"))
@@ -5093,30 +5134,22 @@ async fn a_silent_mysql_lock_session_frees_the_lock(b: B) {
     let Some(db) = fresh(b).await else { return };
     let (url, frozen) = freezing_proxy(&db.url).await;
     let pool = Pool::connect(&url).await.unwrap();
-    let (held_tx, held) = tokio::sync::oneshot::channel::<()>();
+    let (held_tx, held) = oneshot::channel::<()>();
     let run = tokio::spawn(async move {
-        crate::migrate::with_migrate_lock_held_v2(
-            &pool,
-            &crate::migrate::LockScope::Session,
-            || async move {
-                held_tx.send(()).unwrap();
-                tokio::time::sleep(Duration::from_secs(300)).await;
-                Ok(())
-            },
-        )
+        migrate::with_migrate_lock_held_v2(&pool, &LockScope::Session, || async move {
+            held_tx.send(()).unwrap();
+            tokio::time::sleep(Duration::from_secs(300)).await;
+            Ok(())
+        })
         .await
     });
     held.await.unwrap();
-    frozen.store(true, std::sync::atomic::Ordering::SeqCst);
-    let since = std::time::Instant::now();
+    frozen.store(true, atomic::Ordering::SeqCst);
+    let since = Instant::now();
     let next = Pool::connect(&db.url).await.unwrap();
-    crate::migrate::with_lock_timeout(
+    migrate::with_lock_timeout(
         Duration::from_secs(90),
-        crate::migrate::with_migrate_lock_held_v2(
-            &next,
-            &crate::migrate::LockScope::Session,
-            || async { Ok(()) },
-        ),
+        migrate::with_migrate_lock_held_v2(&next, &LockScope::Session, || async { Ok(()) }),
     )
     .await
     .unwrap_or_else(|e| panic!("a silent client's lock was not freed: {e}"));
@@ -5156,12 +5189,12 @@ async fn pg_backend_running_something_else(b: B) {
         .execute(&mut app)
         .await
         .unwrap();
-    let s = super::super::session::Session::Postgres {
+    let s = Session::Postgres {
         pid: i64::from(pid),
         backend_start,
         statements: vec!["CREATE INDEX CONCURRENTLY rv_ix ON rv_author (name)".to_owned()],
     };
-    let r = super::super::session::reap(&db.pool, &s, Duration::from_secs(2), false).await;
+    let r = session::reap(&db.pool, &s, Duration::from_secs(2), false).await;
     assert!(
         matches!(r, Err(super::super::session::ReapError::Mismatch(..))),
         "{r:?}"
@@ -5177,19 +5210,16 @@ async fn pg_backend_running_something_else(b: B) {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_transaction_pooler_is_refused() {
-    let Some(url) = crate::testkit::matrix::live_url("PGBOUNCER_TEST_URL", "pgbouncer") else {
+    let Some(url) = matrix::live_url("PGBOUNCER_TEST_URL", "pgbouncer") else {
         return;
     };
     bounded(async {
         let pool = Pool::connect(&url).await.unwrap();
         for _ in 0..2 {
-            let e = crate::migrate::with_migrate_lock_held_v2(
-                &pool,
-                &crate::migrate::LockScope::Session,
-                || async { Ok(()) },
-            )
-            .await
-            .expect_err("a transaction pooler is refused");
+            let e =
+                migrate::with_migrate_lock_held_v2(&pool, &LockScope::Session, || async { Ok(()) })
+                    .await
+                    .expect_err("a transaction pooler is refused");
             assert!(
                 matches!(e, crate::migrate::MigrateError::TransactionPooler),
                 "{e}"
@@ -5234,14 +5264,13 @@ async fn a_recycled_thread_id_is_never_killed(b: B) {
     // A bystander connection, busy with something else.
     let bystander_pool = Pool::connect(&db.url).await.unwrap();
     let bystander = tokio::spawn(async move {
-        let _: Vec<(i64,)> =
-            crate::sql::raw_query_pool("SELECT SLEEP(6)", Vec::new(), &bystander_pool)
-                .await
-                .unwrap_or_default();
+        let _: Vec<(i64,)> = sql::raw_query_pool("SELECT SLEEP(6)", Vec::new(), &bystander_pool)
+            .await
+            .unwrap_or_default();
     });
     let mut id = None;
     for _ in 0..100 {
-        let r: Vec<(i64,)> = crate::sql::raw_query_pool(
+        let r: Vec<(i64,)> = sql::raw_query_pool(
             "SELECT CAST(ID AS SIGNED) FROM information_schema.PROCESSLIST \
              WHERE INFO = 'SELECT SLEEP(6)'",
             Vec::new(),
@@ -5256,7 +5285,7 @@ async fn a_recycled_thread_id_is_never_killed(b: B) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let id = id.expect("the bystander runs");
-    let super::super::session::Session::Mysql {
+    let Session::Mysql {
         server_uuid,
         server_started,
         user,
@@ -5280,7 +5309,7 @@ async fn a_recycled_thread_id_is_never_killed(b: B) {
             "the server is",
         ),
     ] {
-        let forged = super::super::session::Session::Mysql {
+        let forged = Session::Mysql {
             id,
             server_uuid: uuid,
             server_started,
@@ -5292,9 +5321,7 @@ async fn a_recycled_thread_id_is_never_killed(b: B) {
                 "UPDATE {} SET session = ? WHERE id = '0002_ix'",
                 Ledger::default_names().table
             ),
-            vec![crate::core::SqlValue::String(
-                serde_json::to_string(&forged).unwrap(),
-            )],
+            vec![SqlValue::String(serde_json::to_string(&forged).unwrap())],
             pool,
         )
         .await
@@ -5379,7 +5406,7 @@ fn example_d_down(dir: &Path, size: u64) {
 
 /// A progress row: `(effect_hi, done_hi, direction)`.
 async fn progress_of(pool: &Pool, id: &str) -> (String, String, String) {
-    let r: Vec<(String, String, String)> = crate::sql::raw_query_pool(
+    let r: Vec<(String, String, String)> = sql::raw_query_pool(
         &format!(
             "SELECT effect_hi, done_hi, direction FROM {} WHERE id = '{id}'",
             Ledger::default_names().progress
@@ -5494,7 +5521,7 @@ async fn unknown_rows_from_a_newer_binary(b: B) {
     let (_root, dir) = project();
     migrate(pool, &dir, &opts()).await.unwrap();
     // The older binary has no 0002.
-    std::fs::remove_file(dir.join("0002_bio.json")).unwrap();
+    fs::remove_file(dir.join("0002_bio.json")).unwrap();
     let rep = migrate(pool, &dir, &opts()).await.unwrap();
     assert!(rep.applied.is_empty());
     assert!(
@@ -5554,7 +5581,7 @@ async fn undo_restores_once(b: B, crash: Option<Crash>) {
     migrate(pool, &dir, &opts()).await.unwrap();
     let tags = || async {
         let r: Vec<(i64, Option<String>)> =
-            crate::sql::raw_query_pool("SELECT id, tag FROM ud_t ORDER BY id", Vec::new(), pool)
+            sql::raw_query_pool("SELECT id, tag FROM ud_t ORDER BY id", Vec::new(), pool)
                 .await
                 .unwrap();
         r.into_iter()
@@ -5563,10 +5590,7 @@ async fn undo_restores_once(b: B, crash: Option<Crash>) {
     };
     assert_eq!(tags().await, ["1=b", "2=b", "3=b", "100=new"]);
     let undo = Ledger::default_names().undo;
-    let live = super::super::catalog::read_table(pool, &undo)
-        .await
-        .unwrap()
-        .unwrap();
+    let live = catalog::read_table(pool, &undo).await.unwrap().unwrap();
     assert!(
         live.indexes
             .iter()
@@ -5601,6 +5625,51 @@ async fn undo_restores_once(b: B, crash: Option<Crash>) {
     assert_eq!(left, 0);
 }
 
+/// A shutdown stops the restore of a step without batches after the rows in
+/// flight; the next `down` restores the rest.
+async fn a_shutdown_stops_an_unbatched_undo(b: B) {
+    const ROWS: i64 = 501;
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let create = json!({"op": "create_table", "v": 1, "table": {"name": "ud_many",
+        "scope": "tenant",
+        "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+                   {"column": "tag", "ty": "string", "max_length": 20, "nullable": true}]}});
+    put(&dir, "0001_ud", &vs("0001_ud", &[], json!([create])));
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let values: Vec<String> = (1..=ROWS).map(|i| format!("({i}, 'a')")).collect();
+    let sql = format!("INSERT INTO ud_many (id, tag) VALUES {}", values.join(", "));
+    raw_execute_pool(&sql, Vec::new(), pool).await.unwrap();
+    let retag = json!({"op": "data_rust", "v": 1, "id": "retag_many_v1",
+        "tables": {"write": ["ud_many"]}, "undo": true, "down": {"noop": "undo restores it"}});
+    put(
+        &dir,
+        "0002_retag",
+        &vs("0002_retag", &["0001_ud"], json!([retag])),
+    );
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let back = || count(pool, "SELECT COUNT(*) FROM ud_many WHERE tag = 'a'");
+    assert_eq!(back().await, 0);
+    let stopping = Options {
+        stop: Some(Arc::new(AtomicBool::new(true))),
+        ..opts()
+    };
+    let rep = downgrade(pool, &dir, 1, &stopping).await.unwrap();
+    assert!(
+        rep.stopped
+            .as_deref()
+            .is_some_and(|w| w.contains("between batches")),
+        "{b:?}: {rep:?}"
+    );
+    let first = back().await;
+    assert!(first > 0 && first < ROWS, "{b:?}: {first}");
+    let rep = downgrade(pool, &dir, 1, &opts()).await.unwrap();
+    assert_eq!(rep.rolled_back, ["0002_retag"], "{b:?}");
+    assert_eq!(back().await, ROWS, "{b:?}");
+}
+
 /// Two apps, each with a `0001_x`; `aa` also has a contract `0002_y`.
 fn two_apps_sharing_an_id() -> (tempfile::TempDir, PathBuf) {
     let root = tempfile::tempdir().unwrap();
@@ -5633,7 +5702,7 @@ fn two_apps_sharing_an_id() -> (tempfile::TempDir, PathBuf) {
     );
     drop["phase"] = json!("contract");
     put(&root.path().join("aa/migrations"), "0002_y", &drop);
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     (root, dir)
 }
 
@@ -5792,7 +5861,7 @@ async fn a_verified_restore_rolls_back_a_drop(b: B) {
         }
         assert_eq!(r.unwrap().rolled_back, ["0002_drop"]);
         let a: Vec<(String,)> =
-            crate::sql::raw_query_pool("SELECT a FROM rr_t WHERE id = 1", Vec::new(), pool)
+            sql::raw_query_pool("SELECT a FROM rr_t WHERE id = 1", Vec::new(), pool)
                 .await
                 .unwrap();
         assert_eq!(a[0].0, "x");
@@ -5809,7 +5878,7 @@ async fn a_blocked_add_column_gives_up_after_the_lock_timeout(b: B) {
     let Some(db) = fresh(b).await else { return };
     let pool = &db.pool;
     let (_root, dir) = project();
-    std::fs::remove_file(dir.join("0002_bio.json")).unwrap();
+    fs::remove_file(dir.join("0002_bio.json")).unwrap();
     migrate(pool, &dir, &opts()).await.unwrap();
     put(
         &dir,
@@ -5817,10 +5886,10 @@ async fn a_blocked_add_column_gives_up_after_the_lock_timeout(b: B) {
         &v2("0002_bio", &["0001_author"], add_bio()),
     );
     let holder = hold_author(b, &db.url, 8000).await;
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let r = tokio::time::timeout(
         Duration::from_secs(6),
-        crate::migrate::with_table_lock_timeout(lock_secs(1), migrate(pool, &dir, &opts())),
+        migrate::with_table_lock_timeout(lock_secs(1), migrate(pool, &dir, &opts())),
     )
     .await;
     let waited = started.elapsed();
@@ -5851,10 +5920,9 @@ async fn a_failed_mysql_reverse_ddl_resumes_by_probe(b: B) {
     let (_root, dir) = project();
     migrate(pool, &dir, &opts()).await.unwrap();
     let holder = hold_author(b, &db.url, 3000).await;
-    let e =
-        crate::migrate::with_table_lock_timeout(lock_secs(1), downgrade(pool, &dir, 1, &opts()))
-            .await
-            .expect_err("lock wait timeout");
+    let e = migrate::with_table_lock_timeout(lock_secs(1), downgrade(pool, &dir, 1, &opts()))
+        .await
+        .expect_err("lock wait timeout");
     assert!(e.to_string().to_lowercase().contains("lock"), "{e}");
     let row = ledger_row(pool, "0002_bio").await;
     assert_eq!(row.state, RowState::RollingBack);
@@ -5956,7 +6024,7 @@ async fn an_archived_drop_rolls_back_with_its_data(b: B) {
             .await
             .unwrap();
     }
-    let archive = super::super::format::archive_name(("project", "0002_drop"), "ar_t", "code");
+    let archive = format::archive_name(("project", "0002_drop"), "ar_t", "code");
     migrate(pool, &dir, &opts()).await.unwrap();
     assert_eq!(columns(pool, "ar_t").await, ["id"]);
     assert_eq!(columns(pool, &archive).await, ["k", "v"]);
@@ -5965,14 +6033,11 @@ async fn an_archived_drop_rolls_back_with_its_data(b: B) {
         ["0002_drop"]
     );
     let r: Vec<(i64, String)> =
-        crate::sql::raw_query_pool("SELECT id, code FROM ar_t ORDER BY id", Vec::new(), pool)
+        sql::raw_query_pool("SELECT id, code FROM ar_t ORDER BY id", Vec::new(), pool)
             .await
             .unwrap();
     assert_eq!(r, [(1, "a".to_owned()), (2, "b".to_owned())]);
-    let live = super::super::catalog::read_table(pool, "ar_t")
-        .await
-        .unwrap()
-        .unwrap();
+    let live = catalog::read_table(pool, "ar_t").await.unwrap().unwrap();
     assert!(
         live.columns.iter().any(|c| c.name == "code" && !c.nullable),
         "{live:?}"
@@ -6018,10 +6083,10 @@ async fn a_restore_indexes_its_archive_first(b: B) {
             &v2("0002_drop", &["0001_t"], json!([drop])),
         );
         migrate(pool, &dir, &opts()).await.unwrap();
-        let archive = super::super::format::archive_name(("project", "0002_drop"), "ai_t", "code");
+        let archive = format::archive_name(("project", "0002_drop"), "ai_t", "code");
         let index = format!("{archive}_k");
         let indexes = || async {
-            let live = super::super::catalog::read_table(pool, &archive).await;
+            let live = catalog::read_table(pool, &archive).await;
             let live = live.unwrap().expect("the archive");
             let names: Vec<String> = live.indexes.into_iter().map(|i| i.name).collect();
             names
@@ -6042,9 +6107,7 @@ async fn a_restore_indexes_its_archive_first(b: B) {
         let left = downgrade(pool, &dir, 1, &opts()).await;
         left.unwrap_or_else(|e| panic!("{what}: {e}"));
         let rows = "SELECT code FROM ai_t ORDER BY id";
-        let rows: Vec<(String,)> = crate::sql::raw_query_pool(rows, Vec::new(), pool)
-            .await
-            .unwrap();
+        let rows: Vec<(String,)> = sql::raw_query_pool(rows, Vec::new(), pool).await.unwrap();
         assert_eq!(rows, [("a".to_owned(),), ("b".to_owned(),)], "{what}");
         assert!(columns(pool, &archive).await.is_empty(), "{what}");
     }
@@ -6108,6 +6171,28 @@ async fn resume_forward_goes_forward_again(b: B) {
             resume_forward: true,
             ..Options::default()
         };
+        // Its plan changes nothing: not the ledger, the rows or the schema.
+        let state = || async {
+            let ledger = Ledger::default_names();
+            let events = format!("SELECT COUNT(*) FROM {}", ledger.events);
+            (
+                format!("{:?}", ledger.rows(pool).await.unwrap()),
+                count(pool, &events).await,
+                count(pool, "SELECT COUNT(*) FROM ed_address").await,
+                columns(pool, "ed_user").await,
+            )
+        };
+        let was = state().await;
+        let preview = Options {
+            dry_run: true,
+            ..again.clone()
+        };
+        let rep = migrate(pool, &dir, &preview).await.unwrap();
+        assert!(
+            rep.planned.iter().any(|p| p.contains("0003_backfill")),
+            "{b:?} {crash:?}: {rep:?}"
+        );
+        assert_eq!(state().await, was, "{b:?} {crash:?}: a plan wrote");
         let rep = migrate(pool, &dir, &again).await.unwrap();
         assert!(
             rep.applied.contains(&"0004_contract".to_owned()),
@@ -6145,8 +6230,8 @@ fn merged_columns(data_first: bool) -> Value {
 
 /// Rewrite the stored plan of `id` as releases before 0.99 wrote it.
 async fn age_plan(pool: &Pool, id: &str, change: impl Fn(&mut Vec<Value>)) {
-    let ledger = crate::migrate::v2_ledger(crate::migrate::LEDGER_TABLE);
-    let q: Vec<(String,)> = crate::sql::raw_query_pool(
+    let ledger = migrate::v2_ledger(migrate::LEDGER_TABLE);
+    let q: Vec<(String,)> = sql::raw_query_pool(
         &format!("SELECT unit_plan FROM {ledger} WHERE id = '{id}'"),
         Vec::new(),
         pool,
@@ -6163,7 +6248,7 @@ async fn age_plan(pool: &Pool, id: &str, change: impl Fn(&mut Vec<Value>)) {
         pool.dialect().placeholder(1)
     );
     let plan = serde_json::to_string(&units).unwrap();
-    raw_execute_pool(&sql, vec![crate::core::SqlValue::String(plan)], pool)
+    raw_execute_pool(&sql, vec![SqlValue::String(plan)], pool)
         .await
         .unwrap();
 }
@@ -6301,7 +6386,7 @@ async fn a_short_old_rollback_says_what_stays(b: B) {
     raw_execute_pool(
         &format!(
             "UPDATE {}_events SET reason = '1' WHERE kind = '{ROLLBACK_BEGAN}'",
-            crate::migrate::v2_ledger(crate::migrate::LEDGER_TABLE)
+            migrate::v2_ledger(migrate::LEDGER_TABLE)
         ),
         Vec::new(),
         pool,
@@ -6354,7 +6439,7 @@ async fn a_restart_or_accepted_failover_is_not_reaped(b: B) {
             ..Options::default()
         };
         migrate(pool, &dir, &crashing).await.expect_err("cut off");
-        let super::super::session::Session::Mysql {
+        let Session::Mysql {
             id,
             server_uuid,
             server_started,
@@ -6368,7 +6453,7 @@ async fn a_restart_or_accepted_failover_is_not_reaped(b: B) {
         else {
             panic!("a MySQL session");
         };
-        let forged = super::super::session::Session::Mysql {
+        let forged = Session::Mysql {
             id,
             server_uuid: uuid.map_or(server_uuid, str::to_owned),
             server_started: server_started + shift,
@@ -6380,9 +6465,7 @@ async fn a_restart_or_accepted_failover_is_not_reaped(b: B) {
                 "UPDATE {} SET session = ? WHERE id = '0002_ix'",
                 Ledger::default_names().table
             ),
-            vec![crate::core::SqlValue::String(
-                serde_json::to_string(&forged).unwrap(),
-            )],
+            vec![SqlValue::String(serde_json::to_string(&forged).unwrap())],
             pool,
         )
         .await
@@ -6411,13 +6494,13 @@ async fn schema_scopes_on_one_pool_lock_apart(b: B) {
         return;
     }
     let Some(db) = fresh(b).await else { return };
-    let scope = |s: &str| crate::migrate::LockScope::Schema(s.to_owned());
-    let (held_tx, held) = tokio::sync::oneshot::channel();
+    let scope = |s: &str| LockScope::Schema(s.to_owned());
+    let (held_tx, held) = oneshot::channel();
     let hpool = Pool::connect(&db.url).await.unwrap();
     let holder = tokio::spawn(async move {
-        crate::migrate::with_migrate_lock_held_v2(
+        migrate::with_migrate_lock_held_v2(
             &hpool,
-            &crate::migrate::LockScope::Schema("t1".into()),
+            &LockScope::Schema("t1".into()),
             || async move {
                 held_tx.send(()).unwrap();
                 tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -6429,17 +6512,17 @@ async fn schema_scopes_on_one_pool_lock_apart(b: B) {
         hpool.close().await;
     });
     held.await.unwrap();
-    let started = std::time::Instant::now();
-    crate::migrate::with_migrate_lock_held_v2(&db.pool, &scope("t2"), || async { Ok(()) })
+    let started = Instant::now();
+    migrate::with_migrate_lock_held_v2(&db.pool, &scope("t2"), || async { Ok(()) })
         .await
         .unwrap();
     assert!(
         started.elapsed() < Duration::from_millis(1000),
         "t2 waited on t1"
     );
-    let again = crate::migrate::with_lock_timeout(
+    let again = migrate::with_lock_timeout(
         Duration::from_millis(300),
-        crate::migrate::with_migrate_lock_held_v2(&db.pool, &scope("t1"), || async { Ok(()) }),
+        migrate::with_migrate_lock_held_v2(&db.pool, &scope("t1"), || async { Ok(()) }),
     )
     .await;
     assert!(again.is_err(), "a second t1 run did not wait");
@@ -6459,9 +6542,7 @@ async fn a_shutdown_stops_between_batches(b: B) {
         &vs("0002_mark", &["0001_user"], json!([batched_sql(10)])),
     );
     let stopping = Options {
-        stop: Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
-            true,
-        ))),
+        stop: Some(Arc::new(AtomicBool::new(true))),
         ..Options::default()
     };
     let rep = migrate(pool, &dir, &stopping).await.unwrap();
@@ -6510,7 +6591,7 @@ async fn a_held_lock_is_retried(b: B) {
         }
         let mut hconn = hp.acquire().await.unwrap();
         let mut htx = hconn.begin().await.unwrap();
-        crate::sql::raw_execute_tx(
+        sql::raw_execute_tx(
             "UPDATE ed_user SET street = 'held' WHERE id = 3",
             Vec::new(),
             &mut htx,
@@ -6522,8 +6603,7 @@ async fn a_held_lock_is_retried(b: B) {
         drop(hconn);
         hp.close().await;
     });
-    let rep =
-        crate::migrate::with_table_lock_timeout(lock_secs(1), migrate(pool, &dir, &opts())).await;
+    let rep = migrate::with_table_lock_timeout(lock_secs(1), migrate(pool, &dir, &opts())).await;
     holder.await.unwrap();
     assert_eq!(rep.unwrap().applied, ["0002_mark"]);
     assert_eq!(
@@ -6577,7 +6657,7 @@ async fn a_waiter_finishes_a_killed_move(b: B) {
 #[rustango(table = "mt_tag")]
 pub struct MtTag {
     #[rustango(primary_key)]
-    pub id: crate::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 20)]
     pub name: String,
 }
@@ -6591,7 +6671,7 @@ pub struct MtTag {
 )]
 pub struct MtPost {
     #[rustango(primary_key)]
-    pub id: crate::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 20)]
     pub title: String,
 }
@@ -6603,7 +6683,7 @@ pub struct MtPost {
 #[rustango(table = "mt_post_tag", unique_together = "post_id, tag_id")]
 pub struct MtPostTag {
     #[rustango(primary_key, default_uuid_v7)]
-    pub id: crate::Auto<uuid::Uuid>,
+    pub id: Auto<uuid::Uuid>,
     #[rustango(fk = "mt_post", on = "id", on_delete = "cascade")]
     pub post_id: i64,
     #[rustango(fk = "mt_tag", on = "id", on_delete = "cascade")]
@@ -6611,7 +6691,7 @@ pub struct MtPostTag {
     #[rustango(max_length = 20, default = "'member'")]
     pub role: String,
     #[rustango(auto_now_add)]
-    pub created_at: crate::Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
 }
 
 /// A model named in `through = Model` owns the table: `make` writes the
@@ -6625,11 +6705,7 @@ async fn a_model_on_the_through_table_owns_it(b: B) {
     let pool = &db.pool;
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
-    let models = crate::migrate::SchemaSnapshot::from_models(&[
-        MtTag::SCHEMA,
-        MtPost::SCHEMA,
-        MtPostTag::SCHEMA,
-    ]);
+    let models = SchemaSnapshot::from_models(&[MtTag::SCHEMA, MtPost::SCHEMA, MtPostTag::SCHEMA]);
     let o = MakeOptions {
         backends: vec![Backend::Postgres, Backend::Mysql, Backend::Sqlite],
         ..MakeOptions::default()
@@ -6644,14 +6720,14 @@ async fn a_model_on_the_through_table_owns_it(b: B) {
         "{b:?}"
     );
     let mut post = MtPost {
-        id: crate::Auto::default(),
+        id: Auto::default(),
         title: "p".into(),
     };
     post.insert(pool).await.unwrap();
     let mut tags = Vec::new();
     for name in ["t", "u", "v"] {
         let mut tag = MtTag {
-            id: crate::Auto::default(),
+            id: Auto::default(),
             name: name.into(),
         };
         tag.insert(pool).await.unwrap();
@@ -6659,11 +6735,11 @@ async fn a_model_on_the_through_table_owns_it(b: B) {
     }
     let pid = *post.id.get().unwrap();
     let mut link = MtPostTag {
-        id: crate::Auto::default(),
+        id: Auto::default(),
         post_id: pid,
         tag_id: tags[0],
         role: "owner".into(),
-        created_at: crate::Auto::default(),
+        created_at: Auto::default(),
     };
     link.insert(pool).await.expect("insert through the model");
     let kept = *link.id.get().unwrap();
@@ -6951,12 +7027,10 @@ fn lb_models(note: bool) -> crate::migrate::snapshot::SchemaSnapshot {
 
 /// The library's chain as its author writes it: `make --adopt` over its
 /// own models, in a checkout of its own.
-fn lb_library(
-    models: &crate::migrate::snapshot::SchemaSnapshot,
-) -> crate::migrate::library::Library {
+fn lb_library(models: &crate::migrate::snapshot::SchemaSnapshot) -> Library {
     let author = tempfile::tempdir().unwrap();
     let folder = author.path().join("lb").join("migrations");
-    std::fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(&folder).unwrap();
     let mut mine = models.clone();
     mine.tables.retain(|t| t.name.starts_with("lb_item"));
     let o = super::super::make::MakeOptions {
@@ -6972,11 +7046,11 @@ fn lb_library(
         .iter()
         .map(|p| {
             let stem = p.file_stem().unwrap().to_str().unwrap().to_owned();
-            let text = std::fs::read_to_string(p).unwrap();
+            let text = fs::read_to_string(p).unwrap();
             (&*stem.leak(), &*text.leak())
         })
         .collect();
-    crate::migrate::library::Library::new("lb-lib", "1.0.0", &files).unwrap()
+    Library::new("lb-lib", "1.0.0", &files).unwrap()
 }
 
 /// A v1 project whose chain made a library's table file by file: the
@@ -6989,12 +7063,11 @@ async fn a_library_chain_takes_over_after_v1(b: B) {
     let dir = root.path().join("migrations");
     crate::migrate::make::make_migrations_from(&dir, &lb_models(false), None).unwrap();
     crate::migrate::make::make_migrations_from(&dir, &lb_models(true), None).unwrap();
-    crate::migrate::migrate(pool, &dir).await.unwrap();
+    migrate::migrate(pool, &dir).await.unwrap();
     let lib = lb_library(&lb_models(true));
     assert!(lib.sync(&dir).unwrap().marker_only);
-    let report = super::super::adopt::adopt(&dir, backend_of(pool)).unwrap();
-    let cp: Value =
-        serde_json::from_str(&std::fs::read_to_string(&report.written[0]).unwrap()).unwrap();
+    let report = adopt::adopt(&dir, backend_of(pool)).unwrap();
+    let cp: Value = serde_json::from_str(&fs::read_to_string(&report.written[0]).unwrap()).unwrap();
     assert!(
         cp["state"]["tables"].get("lb_item").is_none(),
         "{b:?}: {cp:#}"
@@ -7042,9 +7115,7 @@ async fn run_after_deleting_a_folder(b: B, library: bool) -> Option<Result<Repor
         "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]);
     put(&dir, "0001_t", &v2("0001_t", &[], t));
     if library {
-        let lib = crate::migrate::library::Library::registered("lbr")
-            .unwrap()
-            .unwrap();
+        let lib = Library::registered("lbr").unwrap().unwrap();
         lib.sync(&dir).unwrap();
     } else {
         let f = LB_NOTE
@@ -7061,7 +7132,7 @@ async fn run_after_deleting_a_folder(b: B, library: bool) -> Option<Result<Repor
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     let app = if library { "lbr" } else { "pa" };
-    std::fs::remove_dir_all(root.path().join(app)).unwrap();
+    fs::remove_dir_all(root.path().join(app)).unwrap();
     let n = json!([{"op": "add_column", "v": 1, "table": "lb_t",
         "column": {"column": "n", "ty": "i32", "nullable": true}}]);
     put(&dir, "0002_n", &v2("0002_n", &["0001_t"], n));
@@ -7154,8 +7225,13 @@ per_backend!(
     a_panicking_step_is_resumable,
     a_missing_rust_step_runs_nothing,
     a_changed_step_is_warned_or_refused,
+    a_changed_step_is_accepted_in_its_own_database,
     an_old_step_hash_is_renewed,
     the_testing_helper_runs_a_step,
+    the_testing_helper_runs_a_step_of_each_target,
+    a_required_column_on_a_table_of_the_same_file,
+    a_generated_column_on_a_table_with_rows,
+    drift_covers_every_chain_of_the_database,
     the_testing_helper_after_a_squash_and_in_parallel,
     example_d_unit_kills,
     example_d_mid_batch_kills,
@@ -7251,6 +7327,7 @@ per_backend!(
     a_new_file_before_a_fast_fresh_tip_runs_its_sql,
     a_boot_waiter_waits_while_a_dead_row_is_taken_over,
     a_lock_waiter_stops_on_a_shutdown,
+    a_shutdown_stops_an_unbatched_undo,
     a_rebuild_keeps_triggers_and_views,
     a_case_insensitive_column_has_no_drift,
     a_batched_delete_step_advances,
@@ -7266,6 +7343,9 @@ per_backend!(
     boot_wait_opens_once_another_pool_applies,
     boot_wait_waits_for_each_configured_database,
     a_failed_data_step_is_a_failure_not_a_refusal,
+    undo_restores_generated_and_sealed_columns,
+    every_insert_moves_the_sequence,
+    a_step_refuses_a_value_past_its_limit,
     a_mysql_trigger_needs_super_under_the_binary_log,
 );
 
@@ -7343,25 +7423,21 @@ async fn a_lock_waiter_stops_on_a_shutdown(b: B) {
     let Some(db) = fresh(b).await else { return };
     let (_root, dir) = project();
     for stale_after in [Some(Duration::from_secs(60)), None] {
-        let (held_tx, held) = tokio::sync::oneshot::channel::<()>();
-        let (go_tx, go) = tokio::sync::oneshot::channel::<()>();
+        let (held_tx, held) = oneshot::channel::<()>();
+        let (go_tx, go) = oneshot::channel::<()>();
         let hpool = Pool::connect(&db.url).await.unwrap();
         let holder = tokio::spawn(async move {
-            crate::migrate::with_migrate_lock_held_v2(
-                &hpool,
-                &crate::migrate::LockScope::Session,
-                || async move {
-                    held_tx.send(()).unwrap();
-                    let _ = go.await;
-                    Ok(())
-                },
-            )
+            migrate::with_migrate_lock_held_v2(&hpool, &LockScope::Session, || async move {
+                held_tx.send(()).unwrap();
+                let _ = go.await;
+                Ok(())
+            })
             .await
             .unwrap();
             hpool.close().await;
         });
         held.await.unwrap();
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         let o = Options {
             stale_after,
             stop: Some(stop.clone()),
@@ -7369,15 +7445,12 @@ async fn a_lock_waiter_stops_on_a_shutdown(b: B) {
         };
         let signal = async {
             tokio::time::sleep(Duration::from_millis(300)).await;
-            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            stop.store(true, atomic::Ordering::SeqCst);
         };
         let waited = async {
             tokio::time::timeout(
                 Duration::from_secs(5),
-                crate::migrate::with_lock_timeout(
-                    Duration::from_secs(30),
-                    migrate(&db.pool, &dir, &o),
-                ),
+                migrate::with_lock_timeout(Duration::from_secs(30), migrate(&db.pool, &dir, &o)),
             )
             .await
         };
@@ -7621,7 +7694,7 @@ async fn a_column_archived_twice_gets_two_archives(b: B) {
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     downgrade(pool, &dir, 1, &opts()).await.unwrap();
     let r: Vec<(String,)> =
-        crate::sql::raw_query_pool("SELECT code FROM a2_t WHERE id = 1", Vec::new(), pool)
+        sql::raw_query_pool("SELECT code FROM a2_t WHERE id = 1", Vec::new(), pool)
             .await
             .unwrap();
     assert_eq!(r, [("new".to_owned(),)], "{b:?}");
@@ -7736,7 +7809,7 @@ async fn squash_a_thirty_file_chain(b: B) {
     )
     .await
     .unwrap();
-    let path = super::super::squash::squash(&dir, &dir, "project", "0001_s1", "0030_s30").unwrap();
+    let path = squash::squash(&dir, &dir, "project", "0001_s1", "0030_s30").unwrap();
     assert_eq!(path, dir.join("0030_squash.json"));
     // The existing database: the checkpoint is recorded, nothing runs.
     let rep = migrate(&full.pool, &dir, &opts()).await.unwrap();
@@ -7768,7 +7841,7 @@ async fn squash_a_thirty_file_chain(b: B) {
         let p = p.clone();
         async move {
             let r: Vec<(i64,)> =
-                crate::sql::raw_query_pool("SELECT COUNT(*) FROM sq_lookup", Vec::new(), &p)
+                sql::raw_query_pool("SELECT COUNT(*) FROM sq_lookup", Vec::new(), &p)
                     .await
                     .unwrap();
             r[0].0
@@ -7796,7 +7869,7 @@ async fn squash_rollback_stops_at_the_checkpoint(b: B) {
     let dir = root.path().join("migrations");
     thirty_files(&dir);
     migrate(&full.pool, &dir, &opts()).await.unwrap();
-    super::super::squash::squash(&dir, &dir, "project", "0001_s1", "0030_s30").unwrap();
+    squash::squash(&dir, &dir, "project", "0001_s1", "0030_s30").unwrap();
     let installed = fresh(b).await.unwrap();
     put(
         &dir,
@@ -7811,13 +7884,7 @@ async fn squash_rollback_stops_at_the_checkpoint(b: B) {
     for db in [&full, &installed] {
         migrate(&db.pool, &dir, &opts()).await.unwrap();
     }
-    let removed = super::super::squash::prune(
-        &dir,
-        &dir,
-        "0030_squash",
-        &super::super::squash::PruneGate::Assumed,
-    )
-    .unwrap();
+    let removed = squash::prune(&dir, &dir, "0030_squash", &PruneGate::Assumed).unwrap();
     assert_eq!(removed.len(), 30);
     for db in [&full, &installed] {
         assert_eq!(
@@ -7926,7 +7993,7 @@ async fn fast_fresh_matches_full_replay(b: B) {
     let dump = |p: &Pool| {
         let p = p.clone();
         async move {
-            let r: Vec<(i64, Option<String>)> = crate::sql::raw_query_pool(
+            let r: Vec<(i64, Option<String>)> = sql::raw_query_pool(
                 "SELECT id, label FROM sq_lookup ORDER BY id",
                 Vec::new(),
                 &p,
@@ -7993,7 +8060,7 @@ async fn fast_fresh_matches_full_replay(b: B) {
 /// One random op on `tables` (name → columns `(name, max_length)`),
 /// updating the model; `None` when the pick does not fit.
 fn random_op(
-    rng: &mut super::super::perf_tests::Rng,
+    rng: &mut Rng,
     tables: &mut Vec<(String, Vec<(String, u32)>, Vec<String>)>,
     n: usize,
 ) -> Option<Value> {
@@ -8077,7 +8144,7 @@ async fn random_ops_render_to_their_state(b: B) {
     let pool = &db.pool;
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
-    let mut rng = super::super::perf_tests::Rng(42);
+    let mut rng = Rng(42);
     let mut tables = Vec::new();
     let mut ids: Vec<String> = Vec::new();
     let mut n = 0;
@@ -8094,11 +8161,9 @@ async fn random_ops_render_to_their_state(b: B) {
     migrate(pool, &dir, &opts())
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
-    let p = super::super::load::load_project(&dir).unwrap();
-    let state = super::super::load::replay(&p).unwrap().states[&Target::Tenant].clone();
-    let diff = super::super::probe::drift(pool, &state, super::super::render::Place::Logical)
-        .await
-        .unwrap();
+    let p = load::load_project(&dir).unwrap();
+    let state = load::replay(&p).unwrap().states[&Target::Tenant].clone();
+    let diff = probe::drift(pool, &state, Place::Logical).await.unwrap();
     assert!(diff.is_empty(), "{b:?}: {diff:?}");
     let back = Options {
         accept_data_loss: true,
@@ -8109,10 +8174,7 @@ async fn random_ops_render_to_their_state(b: B) {
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     for (t, _, _) in &tables {
         assert!(
-            super::super::catalog::read_table(pool, t)
-                .await
-                .unwrap()
-                .is_none(),
+            catalog::read_table(pool, t).await.unwrap().is_none(),
             "{b:?}: {t} left"
         );
     }
@@ -8136,10 +8198,9 @@ fn adopt_lists_touched_framework_tables_as_extern() {
         "snapshot": {"tables": [t, fw]},
         "forward": [{"schema": {"CreateTable": "ad_note"}}, {"schema": {"CreateTable": "rustango_widgets"}}]}),
     );
-    super::super::adopt::adopt(&dir, Backend::Postgres).unwrap();
+    adopt::adopt(&dir, Backend::Postgres).unwrap();
     let v: Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.join("0002_adopt.json")).unwrap())
-            .unwrap();
+        serde_json::from_str(&fs::read_to_string(dir.join("0002_adopt.json")).unwrap()).unwrap();
     assert!(
         v["state"]["tables"].get("rustango_widgets").is_none(),
         "{v}"
@@ -8147,7 +8208,7 @@ fn adopt_lists_touched_framework_tables_as_extern() {
     let ext = &v["state"]["externs"]["rustango_widgets"];
     assert_eq!(ext["owner"], "system", "{v}");
     assert_eq!(ext["columns"].as_array().unwrap().len(), 2, "{v}");
-    super::super::load::load_project(&dir).unwrap();
+    load::load_project(&dir).unwrap();
 }
 
 /// Typed portable defaults (design item 21): one file, each backend's own
@@ -8172,16 +8233,14 @@ async fn portable_defaults_render_per_backend(b: B) {
     migrate(pool, &dir, &opts())
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
-    let p = super::super::load::load_project(&dir).unwrap();
-    let state = super::super::load::replay(&p).unwrap().states[&Target::Tenant].clone();
-    let diff = super::super::probe::drift(pool, &state, super::super::render::Place::Logical)
-        .await
-        .unwrap();
+    let p = load::load_project(&dir).unwrap();
+    let state = load::replay(&p).unwrap().states[&Target::Tenant].clone();
+    let diff = probe::drift(pool, &state, Place::Logical).await.unwrap();
     assert!(diff.is_empty(), "{b:?}: {diff:?}");
     raw_execute_pool("INSERT INTO pd_t (id) VALUES (1)", Vec::new(), pool)
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
-    let n: Vec<(i64,)> = crate::sql::raw_query_pool(
+    let n: Vec<(i64,)> = sql::raw_query_pool(
         "SELECT COUNT(*) FROM pd_t WHERE seen_at IS NOT NULL AND late IS NOT NULL",
         Vec::new(),
         pool,
@@ -8203,7 +8262,7 @@ fn framework_state(b: B) -> State {
     // in a tenancy registry.
     let tenant = |name: &str| {
         crate::core::ModelEntry::for_table(name)
-            .map_or(true, |e| e.schema.scope == crate::core::ModelScope::Tenant)
+            .map_or(true, |e| e.schema.scope == ModelScope::Tenant)
     };
     for t in snap
         .tables
@@ -8211,10 +8270,7 @@ fn framework_state(b: B) -> State {
         .filter(|t| crate::migrate::library::TableOwner::is_framework(&t.name) && tenant(&t.name))
     {
         let ts = super::super::make::table_of(t, &snap, &backends, "framework").unwrap();
-        st.tables.insert(
-            std::sync::Arc::from(ts.name.as_str()),
-            std::sync::Arc::new(ts),
-        );
+        st.tables.insert(Arc::from(ts.name.as_str()), Arc::new(ts));
     }
     st
 }
@@ -8227,16 +8283,14 @@ async fn v1_framework_tables_adopt_cleanly(b: B) {
     let pool = &db.pool;
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let mut out = Vec::new();
     crate::manage::migrate::run_with_writer(pool, &dir, vec!["migrate".to_owned()], &mut out)
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     let state = framework_state(b);
     assert!(!state.tables.is_empty());
-    let diff = super::super::probe::drift(pool, &state, super::super::render::Place::Logical)
-        .await
-        .unwrap();
+    let diff = probe::drift(pool, &state, Place::Logical).await.unwrap();
     let list: Vec<String> = diff.iter().map(ToString::to_string).collect();
     assert!(
         list.is_empty(),
@@ -8250,9 +8304,8 @@ async fn v1_framework_tables_adopt_cleanly(b: B) {
 /// framework tables with no FK actions, 0002 moves the snapshot to today's
 /// models with no op. Returns the FKs it left without their action.
 fn old_system_chain(sys: &Path) -> Vec<(String, String)> {
-    use crate::migrate::file::{Migration, Operation};
-    use crate::migrate::SchemaSnapshot;
-    let current = SchemaSnapshot::from_registry_system_for_scope(crate::core::ModelScope::Tenant);
+    use crate::migrate::file::Operation;
+    let current = SchemaSnapshot::from_registry_system_for_scope(ModelScope::Tenant);
     let mut old = current.clone();
     let mut fks = Vec::new();
     for t in &mut old.tables {
@@ -8268,19 +8321,19 @@ fn old_system_chain(sys: &Path) -> Vec<(String, String)> {
             }
         }
     }
-    let create = crate::migrate::detect_changes(&SchemaSnapshot::default(), &old);
+    let create = migrate::detect_changes(&SchemaSnapshot::default(), &old);
     let step = |name: &str, prev: Option<&str>, snapshot, forward| Migration {
         name: name.into(),
         created_at: String::new(),
         prev: prev.map(Into::into),
         atomic: true,
-        scope: crate::migrate::MigrationScope::Tenant,
+        scope: MigrationScope::Tenant,
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot,
         forward,
     };
-    std::fs::create_dir_all(sys).unwrap();
+    fs::create_dir_all(sys).unwrap();
     let made = step(
         "0001_initial",
         None,
@@ -8289,14 +8342,14 @@ fn old_system_chain(sys: &Path) -> Vec<(String, String)> {
     );
     let moved = step("0002_slow", Some("0001_initial"), current, Vec::new());
     for m in [made, moved] {
-        crate::migrate::file::write(&sys.join(format!("{}.json", m.name)), &m).unwrap();
+        file::write(&sys.join(format!("{}.json", m.name)), &m).unwrap();
     }
     fks
 }
 
 /// The live `ON DELETE` of `table.column`'s FK.
 async fn on_delete_of(pool: &Pool, table: &str, column: &str) -> String {
-    let live = super::super::catalog::read_table(pool, table)
+    let live = catalog::read_table(pool, table)
         .await
         .unwrap()
         .unwrap_or_else(|| panic!("no table {table}"));
@@ -8312,16 +8365,16 @@ async fn on_delete_of(pool: &Pool, table: &str, column: &str) -> String {
 /// SQLite root page (a rebuild), the InnoDB table id (a copy).
 async fn fk_identity(pool: &Pool, table: &str) -> String {
     let sql = match pool.dialect().kind() {
-        crate::sql::DialectKind::Postgres => format!(
+        DialectKind::Postgres => format!(
             "SELECT CAST(string_agg(CAST(oid AS TEXT), ',' ORDER BY oid) AS TEXT) FROM pg_constraint \
              WHERE conrelid = CAST('{table}' AS regclass) AND contype = 'f'"
         ),
-        crate::sql::DialectKind::Mysql => {
+        DialectKind::Mysql => {
             let v: Vec<(String,)> =
-                crate::sql::raw_query_pool("SELECT CAST(VERSION() AS CHAR)", Vec::new(), pool)
+                sql::raw_query_pool("SELECT CAST(VERSION() AS CHAR)", Vec::new(), pool)
                     .await
                     .unwrap();
-            let innodb = if crate::sql::mysql::is_mariadb(&v[0].0) {
+            let innodb = if mysql::is_mariadb(&v[0].0) {
                 "INNODB_SYS_TABLES"
             } else {
                 "INNODB_TABLES"
@@ -8333,9 +8386,7 @@ async fn fk_identity(pool: &Pool, table: &str) -> String {
         }
         _ => format!("SELECT CAST(rootpage AS TEXT) FROM sqlite_master WHERE name = '{table}'"),
     };
-    let rows: Vec<(String,)> = crate::sql::raw_query_pool(&sql, Vec::new(), pool)
-        .await
-        .unwrap();
+    let rows: Vec<(String,)> = sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
     rows.into_iter().next().map(|r| r.0).unwrap_or_default()
 }
 
@@ -8351,7 +8402,7 @@ async fn fk_identities(pool: &Pool, fks: &[(String, String)]) -> Vec<String> {
 /// where the models say CASCADE. Writes that v1 project under `root` and
 /// returns the FKs; `None` in builds with no such FK.
 async fn old_framework_fks(b: B, pool: &Pool, root: &Path) -> Option<Vec<(String, String)>> {
-    std::fs::create_dir_all(root.join("migrations")).unwrap();
+    fs::create_dir_all(root.join("migrations")).unwrap();
     let sys = root.join("system").join("migrations");
     let fks = old_system_chain(&sys);
     if fks.is_empty() {
@@ -8360,9 +8411,9 @@ async fn old_framework_fks(b: B, pool: &Pool, root: &Path) -> Option<Vec<(String
         return None;
     }
     // What the older release ran: that chain as shipped, no catch-up step.
-    let shipped = crate::migrate::make::SystemChain::shipped(sys.clone());
-    crate::migrate::runner::with_migrate_lock_held(pool, |held| {
-        crate::migrate::runner::migrate_system_chain(held, pool, &shipped, &sys, None)
+    let shipped = SystemChain::shipped(sys.clone());
+    runner::with_migrate_lock_held(pool, |held| {
+        runner::migrate_system_chain(held, pool, &shipped, &sys, None)
     })
     .await
     .unwrap_or_else(|e| panic!("{b:?}: {e}"));
@@ -8398,13 +8449,13 @@ async fn v1_repair_of_old_fks(b: B, pool: &Pool, root: &Path, fks: &[(String, St
             "a table was copied"
         );
     }
-    let repair = crate::migrate::file::list_dir(&sys)
+    let repair = file::list_dir(&sys)
         .unwrap()
         .into_iter()
         .find(|m| m.name.ends_with("_repair_on_delete"))
         .unwrap_or_else(|| panic!("{b:?}: no repair step written"));
     let before = fk_identities(pool, fks).await;
-    let ledger = crate::migrate::runner::SYSTEM_LEDGER_TABLE;
+    let ledger = runner::SYSTEM_LEDGER_TABLE;
     raw_execute_pool(
         &format!("DELETE FROM {ledger} WHERE name = '{}'", repair.name),
         Vec::new(),
@@ -8425,7 +8476,7 @@ async fn v1_repair_of_old_fks(b: B, pool: &Pool, root: &Path, fks: &[(String, St
     crate::manage::migrate::run_with_writer(pool, &dir, vec!["migrate".to_owned()], &mut out)
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
-    assert!(crate::migrate::runner::applied_or_empty(pool, ledger)
+    assert!(runner::applied_or_empty(pool, ledger)
         .await
         .unwrap()
         .contains(&repair.name));
@@ -8635,7 +8686,7 @@ async fn adopt_column_indexes_verify_or_create(b: B) {
     let index_names = |pool: &Pool| {
         let pool = pool.clone();
         async move {
-            super::super::catalog::read_table(&pool, "ai_t")
+            catalog::read_table(&pool, "ai_t")
                 .await
                 .unwrap()
                 .map(|l| l.indexes.into_iter().map(|i| i.name).collect::<Vec<_>>())
@@ -8712,8 +8763,8 @@ async fn adopt_column_indexes_verify_or_create(b: B) {
         "0002_key",
         &v2("0002_key", &["0001_base"], side(a_wide)),
     );
-    let e = super::super::load::load_project(&wide)
-        .and_then(|p| super::super::load::replay(&p).map(drop))
+    let e = load::load_project(&wide)
+        .and_then(|p| load::replay(&p).map(drop))
         .expect_err("a different column");
     assert!(
         e.to_string().contains("differs from the column in state"),
@@ -8729,7 +8780,7 @@ async fn every_database_and_database_targets(b: B) {
     let Some(db) = fresh(b).await else { return };
     let other = fresh(b).await.unwrap();
     let alias = format!("mv2_other_{b:?}").to_lowercase();
-    crate::orm::databases::register(alias.clone(), other.pool.clone());
+    databases::register(alias.clone(), other.pool.clone());
     let table = |name: &str, target: &str| {
         json!([{"op": "create_table", "v": 1, "table": {"name": name, "scope": target,
             "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}])
@@ -8770,12 +8821,7 @@ async fn every_database_and_database_targets(b: B) {
     );
     let has = |pool: &Pool, t: &'static str| {
         let pool = pool.clone();
-        async move {
-            super::super::catalog::read_table(&pool, t)
-                .await
-                .unwrap()
-                .is_some()
-        }
+        async move { catalog::read_table(&pool, t).await.unwrap().is_some() }
     };
     assert!(has(&db.pool, "ed_marks").await && has(&db.pool, "ed_items").await);
     assert!(!has(&db.pool, "ed_far").await, "{b:?}");
@@ -8818,21 +8864,17 @@ async fn every_database_and_database_targets(b: B) {
 async fn v069_database(pool: &Pool, root: &Path, dir: &Path, email: bool) {
     rustango_v1_system_chain(root, if email { &[] } else { &["email"] });
     v1_system_migrate(pool, root).await;
-    crate::migrate::ensure::ensure_bootstrap_tables(pool)
-        .await
-        .unwrap();
-    crate::migrate::ensure::ensure_tenant_bootstrap_tables(pool)
-        .await
-        .unwrap();
+    ensure::ensure_bootstrap_tables(pool).await.unwrap();
+    ensure::ensure_tenant_bootstrap_tables(pool).await.unwrap();
     crate::orm::contenttypes::ensure_table(pool).await.unwrap();
     v1_project(dir);
-    crate::migrate::migrate(pool, dir).await.unwrap();
+    migrate::migrate(pool, dir).await.unwrap();
 }
 
 /// `migrate`'s v1 system chain under `root`, applied.
 async fn v1_system_migrate(pool: &Pool, root: &Path) {
     let sys = root.join("system").join("migrations");
-    let chain = crate::migrate::make::SystemChain::shipped(sys.clone());
+    let chain = SystemChain::shipped(sys.clone());
     super::super::super::runner::with_migrate_lock_held(pool, |held| async move {
         super::super::super::runner::migrate_system_chain(held, pool, &chain, &sys, None).await
     })
@@ -8843,14 +8885,14 @@ async fn v1_system_migrate(pool: &Pool, root: &Path) {
 /// Today's tenant-scope v1 system chain under `root`, without the user
 /// tables' `without` columns, as an older release made it.
 fn rustango_v1_system_chain(root: &Path, without: &[&str]) {
-    crate::migrate::make_migrations_system(root, crate::core::ModelScope::Tenant, None).unwrap();
+    migrate::make_migrations_system(root, ModelScope::Tenant, None).unwrap();
     if without.is_empty() {
         return;
     }
     let sys = root.join("system").join("migrations");
     for e in std::fs::read_dir(&sys).unwrap() {
         let p = e.unwrap().path();
-        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let mut v: Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
         for t in v["snapshot"]["tables"].as_array_mut().unwrap() {
             if matches!(
                 t["name"].as_str(),
@@ -8862,7 +8904,7 @@ fn rustango_v1_system_chain(root: &Path, without: &[&str]) {
                     .retain(|f| !without.iter().any(|c| f["column"] == *c));
             }
         }
-        std::fs::write(&p, v.to_string()).unwrap();
+        fs::write(&p, v.to_string()).unwrap();
     }
 }
 
@@ -8913,7 +8955,7 @@ async fn upgrade_from_0_69_runs_no_ddl(b: B) {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("migrations");
         v069_database(pool, root.path(), &dir, email).await;
-        super::super::adopt::adopt(&dir, backend_of(pool)).unwrap();
+        adopt::adopt(&dir, backend_of(pool)).unwrap();
         let rep = migrate(pool, &dir, &opts())
             .await
             .unwrap_or_else(|e| panic!("{b:?} email={email}: {e}"));
@@ -8980,10 +9022,7 @@ async fn a_v1_upgrade_copies_joined_at(b: B) {
     v1_system_migrate(pool, root.path()).await;
     let mut tables = Vec::new();
     for (t, ..) in super::super::system::BACKFILLED {
-        if crate::migrate::try_table_exists_here(pool, t)
-            .await
-            .unwrap()
-        {
+        if migrate::try_table_exists_here(pool, t).await.unwrap() {
             tables.push(*t);
         }
     }
@@ -8999,10 +9038,9 @@ async fn a_v1_upgrade_copies_joined_at(b: B) {
             .await
             .unwrap();
     }
-    let made =
-        crate::migrate::make_migrations_system(root.path(), crate::core::ModelScope::Tenant, None)
-            .unwrap()
-            .expect("a step adds joined_at");
+    let made = migrate::make_migrations_system(root.path(), ModelScope::Tenant, None)
+        .unwrap()
+        .expect("a step adds joined_at");
     assert!(
         made.forward.iter().any(|op| matches!(op,
             crate::migrate::Operation::Schema(crate::migrate::SchemaChange::AddColumn { column, .. })
@@ -9074,7 +9112,7 @@ async fn a_replaced_mysql_fk_holds_writes_off() {
             raw_execute_pool(sql, Vec::new(), pool).await.unwrap();
         }
         #[allow(irrefutable_let_patterns)] // One variant in MySQL-only builds.
-        let crate::sql::Pool::Mysql(my) = pool
+        let Pool::Mysql(my) = pool
         else {
             unreachable!("a MySQL database")
         };
@@ -9100,7 +9138,7 @@ async fn a_replaced_mysql_fk_holds_writes_off() {
             let e = r.expect_err("an orphan slipped in while the FK was off");
             assert!(e.to_string().contains("Lock wait timeout"), "{e}");
         };
-        crate::migrate::runner::replace_fk_locked(&mut conn, lock, &drop, &add, insert_waits)
+        runner::replace_fk_locked(&mut conn, lock, &drop, &add, insert_waits)
             .await
             .unwrap();
         checks_and_locks_back(&mut conn).await;
@@ -9113,14 +9151,7 @@ async fn a_replaced_mysql_fk_holds_writes_off() {
         assert!(orphan.is_err(), "the FK is enforced again");
         // A failed swap still puts checks and locks back.
         let bad = ["ALTER TABLE `rl_c` ADD CONSTRAINT nope".to_owned()];
-        let e = crate::migrate::runner::replace_fk_locked(
-            &mut conn,
-            lock,
-            &drop,
-            &bad,
-            std::future::ready(()),
-        )
-        .await;
+        let e = runner::replace_fk_locked(&mut conn, lock, &drop, &bad, future::ready(())).await;
         assert!(e.is_err());
         checks_and_locks_back(&mut conn).await;
     })
@@ -9130,9 +9161,11 @@ async fn a_replaced_mysql_fk_holds_writes_off() {
 // ---- QA stage 3 (item 28) ----
 
 async fn drift_of(pool: &Pool) -> Option<Vec<String>> {
-    super::super::cli::drift_lines(pool, Target::Tenant)
+    let project = super::super::load::Project::default();
+    cli::drift_report(pool, &project, RunAs::Single)
         .await
         .unwrap()
+        .map(|d| d.found)
 }
 
 /// A squash checkpoint recorded over files the database ran is a marker
@@ -9153,7 +9186,7 @@ async fn a_squash_marker_rolls_back_what_follows(b: B) {
     migrate(&mid.pool, &dir, &to_ten).await.unwrap();
     let behind = fresh(b).await.unwrap();
     migrate(&behind.pool, &dir, &to_ten).await.unwrap();
-    super::super::squash::squash(&dir, &dir, "project", "0001_s1", "0020_s20").unwrap();
+    squash::squash(&dir, &dir, "project", "0001_s1", "0020_s20").unwrap();
     // Between squash and apply, drift compares the history.
     assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
     let rep = migrate(pool, &dir, &opts()).await.unwrap();
@@ -9186,13 +9219,7 @@ async fn a_squash_marker_rolls_back_what_follows(b: B) {
     assert_eq!(rep.applied[9], "0020_s20");
     assert_eq!(rep.applied[10], "0020_squash");
     // After prune it still compares what ran, from the stored bodies.
-    super::super::squash::prune(
-        &dir,
-        &dir,
-        "0020_squash",
-        &super::super::squash::PruneGate::Assumed,
-    )
-    .unwrap();
+    squash::prune(&dir, &dir, "0020_squash", &PruneGate::Assumed).unwrap();
     // Mid-range without the files: refused, naming the release to use (9.6).
     let e = migrate(&behind.pool, &dir, &opts()).await.unwrap_err();
     assert_eq!(e.code(), Some(Code::Behind), "{e}");
@@ -9411,7 +9438,7 @@ async fn a_raw_op_with_a_state_probe_rolls_back(b: B) {
     downgrade(pool, &dir, 1, &opts())
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
-    let t = super::super::catalog::read_table(pool, "rv_author")
+    let t = catalog::read_table(pool, "rv_author")
         .await
         .unwrap()
         .unwrap();
@@ -9449,14 +9476,12 @@ async fn a_second_squash_replaces_only_real_files(b: B) {
         parent = vec![id];
     }
     migrate(pool, &dir, &opts()).await.unwrap();
-    super::super::squash::squash(&dir, &dir, "project", "0001_a", "0003_c").unwrap();
+    squash::squash(&dir, &dir, "project", "0001_a", "0003_c").unwrap();
     // The first checkpoint's kept seed meets a later change to its table.
-    let refused =
-        super::super::squash::squash(&dir, &dir, "project", "0003_squash", "0005_e").unwrap_err();
+    let refused = squash::squash(&dir, &dir, "project", "0003_squash", "0005_e").unwrap_err();
     assert_eq!(refused.code, Code::Checkpoint, "{refused}");
-    let path =
-        super::super::squash::squash(&dir, &dir, "project", "0003_squash", "0004_d").unwrap();
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let path = squash::squash(&dir, &dir, "project", "0003_squash", "0004_d").unwrap();
+    let v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         v["replaces"],
         json!(["0001_a", "0002_b", "0003_c", "0004_d"]),
@@ -9466,19 +9491,13 @@ async fn a_second_squash_replaces_only_real_files(b: B) {
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     assert_eq!(rep.applied, ["0004_squash"]);
-    let removed = super::super::squash::prune(
-        &dir,
-        &dir,
-        "0004_squash",
-        &super::super::squash::PruneGate::Assumed,
-    )
-    .unwrap();
+    let removed = squash::prune(&dir, &dir, "0004_squash", &PruneGate::Assumed).unwrap();
     assert_eq!(
         removed.len(),
         5,
         "the older checkpoint goes too: {removed:?}"
     );
-    super::super::load::load_project(&dir).unwrap();
+    load::load_project(&dir).unwrap();
 }
 
 /// Online `check` reads a default-only change against the column's type.
@@ -9508,13 +9527,11 @@ async fn a_default_only_change_checks_the_real_type(b: B) {
             "changes": {"default": {"from": "1", "to": "2"}}}]),
         ),
     );
-    let found = super::super::check::check(&dir, &[backend_of(pool)], None, Some(pool))
+    let found = check::check(&dir, &[backend_of(pool)], None, Some(pool))
         .await
         .unwrap();
     assert!(
-        found
-            .iter()
-            .all(|f| f.severity != super::super::check::Severity::Error),
+        found.iter().all(|f| f.severity != Severity::Error),
         "{b:?}: {found:?}"
     );
 }
@@ -9540,8 +9557,8 @@ async fn a_v1_many_to_many_project_adopts_and_makes(b: B) {
         "forward": [{"schema": {"CreateTable": "mm_post"}}, {"schema": {"CreateTable": "mm_tag"}},
                     {"schema": {"CreateM2MTable": m2m}}]}),
     );
-    crate::migrate::migrate(pool, &dir).await.unwrap();
-    super::super::adopt::adopt(&dir, backend_of(pool)).unwrap();
+    migrate::migrate(pool, &dir).await.unwrap();
+    adopt::adopt(&dir, backend_of(pool)).unwrap();
     let rep = migrate(pool, &dir, &opts())
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
@@ -9681,7 +9698,7 @@ async fn a_marker_over_another_apps_row_rolls_back(b: B) {
     migrate(pool, &dir, &opts()).await.unwrap();
     let ids: Vec<String> = rows(pool).await.into_iter().map(|r| r.0).collect();
     assert_eq!(ids, ["0001_a", "0001_x", "0002_b"], "{b:?}");
-    super::super::squash::squash(&dir, &dir, "project", "0001_a", "0002_b").unwrap();
+    squash::squash(&dir, &dir, "project", "0001_a", "0002_b").unwrap();
     let rep = migrate(pool, &dir, &opts()).await.unwrap();
     assert_eq!(rep.applied, ["0002_squash"]);
     assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
@@ -9720,7 +9737,7 @@ async fn down_into_a_kept_squash_applies_again(b: B) {
         &v2("0003_c", &["0002_b"], json!([hb_table("dk_c", None)])),
     );
     migrate(pool, &dir, &opts()).await.unwrap();
-    super::super::squash::squash(&dir, &dir, "project", "0001_a", "0002_b").unwrap();
+    squash::squash(&dir, &dir, "project", "0001_a", "0002_b").unwrap();
     assert_eq!(
         migrate(pool, &dir, &opts()).await.unwrap().applied,
         ["0002_squash"]
@@ -9815,7 +9832,7 @@ async fn rollback_preflight_follows_renames_and_data_steps(b: B) {
             json!([wide("pr_d", "code"), touch]),
         ),
     );
-    std::fs::remove_file(dir.join("0003_ren.json")).unwrap();
+    fs::remove_file(dir.join("0003_ren.json")).unwrap();
     migrate(pool, &dir, &opts()).await.unwrap();
     raw_execute_pool(
         &format!("INSERT INTO pr_d (id, code) VALUES (1, '{long}')"),
@@ -9935,8 +9952,8 @@ async fn a_squash_with_a_cross_app_fk_installs_fresh(b: B) {
         "0003_y",
         &in_app("blog", "0003_y", &["0002_x"], col("y")),
     );
-    let path = super::super::squash::squash(&dir, &blog, "blog", "0001_post", "0003_y").unwrap();
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let path = squash::squash(&dir, &blog, "blog", "0001_post", "0003_y").unwrap();
+    let v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(v["depends_on"], json!(["project:0002_b"]));
     migrate(pool, &dir, &opts())
         .await
@@ -10008,9 +10025,9 @@ async fn a_squash_installs_its_extension_and_raw_sql_fresh(b: B) {
          "column": {"column": "x", "ty": "i32", "nullable": true}}]),
         ),
     );
-    super::super::squash::squash(&dir, &dir, "project", "0001_a", "0003_x").unwrap();
+    squash::squash(&dir, &dir, "project", "0001_a", "0003_x").unwrap();
     for id in ["0001_a", "0002_trg", "0003_x"] {
-        std::fs::remove_file(dir.join(format!("{id}.json"))).unwrap();
+        fs::remove_file(dir.join(format!("{id}.json"))).unwrap();
     }
     let rep = migrate(pool, &dir, &opts())
         .await
@@ -10034,11 +10051,11 @@ async fn a_squash_installs_its_extension_and_raw_sql_fresh(b: B) {
         assert_eq!(count(pool, ext).await, 1);
         // Under tenancy it belongs in `extensions`; here it went to `public`.
         let name = ["citext".to_owned()];
-        let off = super::super::probe::missing_extensions(pool, &name, Some("extensions"))
+        let off = probe::missing_extensions(pool, &name, Some("extensions"))
             .await
             .unwrap();
         assert_eq!(off.len(), 1, "{off:?}");
-        assert_eq!(off[0].what, super::super::probe::EXTENSION_SCHEMA);
+        assert_eq!(off[0].what, probe::EXTENSION_SCHEMA);
         raw_execute_pool("DROP EXTENSION citext CASCADE", Vec::new(), pool)
             .await
             .unwrap();
@@ -10188,7 +10205,7 @@ async fn a_squash_over_an_existing_table_is_refused_before_any_write(b: B) {
         "0002_b",
         &v2("0002_b", &["0001_a"], json!([hb_table("su_b", None)])),
     );
-    super::super::squash::squash(&dir, &dir, "project", "0001_a", "0002_b").unwrap();
+    squash::squash(&dir, &dir, "project", "0001_a", "0002_b").unwrap();
     raw_execute_pool(
         "CREATE TABLE su_b (id BIGINT PRIMARY KEY)",
         Vec::new(),
@@ -10246,20 +10263,16 @@ async fn the_sqlite_beat_file_comes_before_the_ledger_beat() {
     let pool = &db.pool;
     let (_root, dir) = author_only();
     migrate(pool, &dir, &opts()).await.unwrap();
-    let mut unit = crate::sql::sqlx::SqliteConnection::connect(&db.url)
-        .await
-        .unwrap();
+    let mut unit = SqliteConnection::connect(&db.url).await.unwrap();
     crate::sql::sqlx::query("BEGIN IMMEDIATE")
         .execute(&mut unit)
         .await
         .unwrap();
-    let file = crate::migrate::runner::sqlite_beat_file(pool)
-        .await
-        .unwrap();
+    let file = runner::sqlite_beat_file(pool).await.unwrap();
     let ledger = Ledger::default_names();
     let check = async {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        crate::migrate::runner::sqlite_beat_age(&file)
+        runner::sqlite_beat_age(&file)
     };
     let age = tokio::select! {
         a = check => a,
@@ -10276,8 +10289,8 @@ async fn aliases_run_in_dependency_order(b: B) {
     let (first, second) = (fresh(b).await.unwrap(), fresh(b).await.unwrap());
     let early = format!("mv2_aa_{b:?}").to_lowercase();
     let late = format!("mv2_zz_{b:?}").to_lowercase();
-    crate::orm::databases::register(early.clone(), first.pool.clone());
-    crate::orm::databases::register(late.clone(), second.pool.clone());
+    databases::register(early.clone(), first.pool.clone());
+    databases::register(late.clone(), second.pool.clone());
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
     put(&dir, "0001_items", &v2("0001_items", &[], json!([])));
@@ -10327,7 +10340,7 @@ async fn down_to_on_an_empty_database_creates_no_ledger(b: B) {
         untouched(&db.pool, b).await;
         let events = Ledger::default_names().events;
         assert!(
-            !crate::migrate::try_table_exists_here(&db.pool, &events)
+            !migrate::try_table_exists_here(&db.pool, &events)
                 .await
                 .unwrap(),
             "{b:?}: `{events}`"
@@ -10486,7 +10499,7 @@ async fn a_hand_added_column_gets_its_missing_index(b: B) {
     let contents = |name: &'static str| {
         let pool = db.pool.clone();
         async move {
-            let got: Vec<(String, String)> = crate::sql::raw_query_pool(
+            let got: Vec<(String, String)> = sql::raw_query_pool(
                 "SELECT name, contact FROM rv_author WHERE id = 1",
                 Vec::new(),
                 &pool,
@@ -10540,7 +10553,7 @@ async fn a_missing_dir_never_boots_engine_v1(b: B) {
         "{e}"
     );
     assert!(e.to_string().contains("engine v2"), "{e}");
-    assert_eq!(crate::migrate::MigrateExit::of(&e).code(), 65);
+    assert_eq!(MigrateExit::of(&e).code(), 65);
     // An empty dir under a declared v2 boots v2, never v1.
     let empty = tempfile::tempdir().unwrap();
     assert!(matches!(
@@ -10558,12 +10571,12 @@ async fn down_stops_on_a_shutdown_and_records_it(b: B) {
     let pool = &db.pool;
     let (_root, dir) = project();
     migrate(pool, &dir, &opts()).await.unwrap();
-    let signalled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let signalled = Arc::new(AtomicBool::new(true));
     let mut out = Vec::new();
-    let e = super::super::cli::down(pool, &dir, &["2".to_owned()], &mut out, signalled)
+    let e = cli::down(pool, &dir, &["2".to_owned()], &mut out, signalled)
         .await
         .expect_err("a stopped down fails");
-    assert_eq!(crate::migrate::MigrateExit::of(&e).code(), 75, "{e}");
+    assert_eq!(MigrateExit::of(&e).code(), 75, "{e}");
     let half: Vec<String> = rows(pool)
         .await
         .into_iter()
@@ -10576,8 +10589,8 @@ async fn down_stops_on_a_shutdown_and_records_it(b: B) {
         .await
         .unwrap();
     assert!(kinds.iter().any(|k| k == "stopped"), "{kinds:?}");
-    let calm = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    super::super::cli::down(pool, &dir, &["2".to_owned()], &mut out, calm)
+    let calm = Arc::new(AtomicBool::new(false));
+    cli::down(pool, &dir, &["2".to_owned()], &mut out, calm)
         .await
         .unwrap();
     assert!(rows(pool).await.is_empty(), "{b:?}");
@@ -10587,7 +10600,6 @@ async fn down_stops_on_a_shutdown_and_records_it(b: B) {
 /// 75 (`--max-duration` exited 0 before), a lock wait timeout 69, a
 /// refusal or bad input 65.
 async fn cli_exit_codes_tell_retry_from_fix(b: B) {
-    use crate::migrate::MigrateExit;
     let Some(db) = fresh(b).await else { return };
     let pool = &db.pool;
     let ids: Vec<i64> = (1..=30).collect();
@@ -10597,11 +10609,11 @@ async fn cli_exit_codes_tell_retry_from_fix(b: B) {
         "0002_mark",
         &vs("0002_mark", &["0001_user"], json!([batched_sql(10)])),
     );
-    let calm = || std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let calm = || Arc::new(AtomicBool::new(false));
     let apply = |args: &[&str]| {
         let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
         let dir = dir.clone();
-        async move { super::super::cli::apply(pool, &dir, &args, &mut Vec::new(), calm()).await }
+        async move { cli::apply(pool, &dir, &args, &mut Vec::new(), calm()).await }
     };
     let e = apply(&["--max-duration", "0"])
         .await
@@ -10609,25 +10621,21 @@ async fn cli_exit_codes_tell_retry_from_fix(b: B) {
     assert_eq!(MigrateExit::of(&e), MigrateExit::Resumable, "{e}");
     assert_eq!(MigrateExit::of(&e).code(), 75);
     // Another run holds the lock past this one's wait.
-    let (held_tx, held_rx) = tokio::sync::oneshot::channel();
-    let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
+    let (held_tx, held_rx) = oneshot::channel();
+    let (go_tx, go_rx) = oneshot::channel::<()>();
     let holder = Pool::connect(&db.url).await.unwrap();
     let hold = tokio::spawn(async move {
-        crate::migrate::with_migrate_lock_held_v2(
-            &holder,
-            &crate::migrate::LockScope::Session,
-            || async {
-                let _ = held_tx.send(());
-                let _ = go_rx.await;
-                Ok(())
-            },
-        )
+        migrate::with_migrate_lock_held_v2(&holder, &LockScope::Session, || async {
+            let _ = held_tx.send(());
+            let _ = go_rx.await;
+            Ok(())
+        })
         .await
         .unwrap();
         holder.close().await;
     });
     held_rx.await.unwrap();
-    let e = crate::migrate::with_lock_timeout(Duration::from_millis(300), apply(&[]))
+    let e = migrate::with_lock_timeout(Duration::from_millis(300), apply(&[]))
         .await
         .expect_err("lock busy");
     assert_eq!(MigrateExit::of(&e).code(), 69, "{e}");
@@ -10649,7 +10657,7 @@ async fn a_ddl_unit_outlives_the_database_statement_timeout(b: B) {
     }
     let Some(db) = fresh(b).await else { return };
     let name: Vec<(String,)> =
-        crate::sql::raw_query_pool("SELECT current_database()", Vec::new(), &db.pool)
+        sql::raw_query_pool("SELECT current_database()", Vec::new(), &db.pool)
             .await
             .unwrap();
     raw_execute_pool(
@@ -10707,9 +10715,9 @@ async fn a_ddl_unit_outlives_the_database_statement_timeout(b: B) {
 async fn boot_wait_opens_once_another_pool_applies(b: B) {
     let Some(db) = fresh(b).await else { return };
     let (_root, dir) = project();
-    let project = super::super::load::load_project(&dir).unwrap();
+    let project = load::load_project(&dir).unwrap();
     let waiter = Pool::connect(&db.url).await.unwrap();
-    let stop = std::sync::atomic::AtomicBool::new(false);
+    let stop = AtomicBool::new(false);
     let o = opts();
     let behind = || behind_head(&waiter, &project, &o, "db");
     let wait = wait_for_head(&stop, Duration::from_millis(50), behind);
@@ -10729,12 +10737,12 @@ async fn boot_wait_opens_once_another_pool_applies(b: B) {
         .await
         .expect("opens after the apply")
         .unwrap();
-    let stopped = std::sync::atomic::AtomicBool::new(true);
+    let stopped = AtomicBool::new(true);
     let never = || async { Ok::<_, RunError>(vec!["db".to_owned()]) };
     let e = wait_for_head(&stopped, Duration::from_millis(50), never)
         .await
         .expect_err("a shutdown ends the wait");
-    assert_eq!(crate::migrate::MigrateExit::of(&e).code(), 75);
+    assert_eq!(MigrateExit::of(&e).code(), 75);
     waiter.close().await;
 }
 
@@ -10744,7 +10752,7 @@ async fn boot_wait_waits_for_each_configured_database(b: B) {
     let Some(db) = fresh(b).await else { return };
     let other = fresh(b).await.unwrap();
     let alias = format!("mv2_wait_{b:?}").to_lowercase();
-    crate::orm::databases::register(alias.clone(), other.pool.clone());
+    databases::register(alias.clone(), other.pool.clone());
     let (root, dir) = project();
     migrate(&db.pool, &dir, &opts()).await.unwrap();
     // The next release adds a file on the alias only.
@@ -10762,7 +10770,7 @@ async fn boot_wait_waits_for_each_configured_database(b: B) {
         "0001_far",
         &far,
     );
-    let project = super::super::load::load_project(&dir).unwrap();
+    let project = load::load_project(&dir).unwrap();
     assert_eq!(
         behind_head(&db.pool, &project, &opts(), "db")
             .await
@@ -10783,7 +10791,6 @@ async fn boot_wait_waits_for_each_configured_database(b: B) {
 /// A data step that fails is a failed run (exit 1), never a refusal (65):
 /// a Job may retry it.
 async fn a_failed_data_step_is_a_failure_not_a_refusal(b: B) {
-    use crate::migrate::MigrateExit;
     let Some(db) = fresh(b).await else { return };
     let pool = &db.pool;
     let (_root, dir) = author_only();
@@ -10827,14 +10834,458 @@ async fn a_view_is_not_read_as_a_table(b: B) {
     .await
     .unwrap();
     assert!(
-        super::super::catalog::read_table(&db.pool, "rv_author_view")
+        catalog::read_table(&db.pool, "rv_author_view")
             .await
             .unwrap()
             .is_none(),
         "{b:?}"
     );
-    assert!(super::super::catalog::read_table(&db.pool, "rv_author")
+    assert!(catalog::read_table(&db.pool, "rv_author")
         .await
         .unwrap()
         .is_some());
+}
+
+/// A required column on a table the same file makes needs no fill: the file
+/// loads, applies, squashes, installs from the checkpoint and rolls back.
+async fn a_required_column_on_a_table_of_the_same_file(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let (_root, dir) = author_only();
+    migrate(&db.pool, &dir, &opts()).await.unwrap();
+    put(
+        &dir,
+        "0002_shelf",
+        &v2(
+            "0002_shelf",
+            &["0001_author"],
+            json!([
+                {"op": "create_table", "v": 1, "table": {"name": "rq_draft", "scope": "tenant",
+                    "fields": [{"column": "id", "ty": "i64", "primary_key": true,
+                                "nullable": false}]}},
+                {"op": "rename_table", "v": 1, "from": "rq_draft", "to": "rq_shelf"},
+                {"op": "add_column", "v": 1, "table": "rq_shelf",
+                    "column": {"column": "n", "ty": "i32", "nullable": false}}]),
+        ),
+    );
+    let rep = migrate(&db.pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(rep.applied, ["0002_shelf"], "{b:?}");
+    assert_eq!(columns(&db.pool, "rq_shelf").await, ["id", "n"], "{b:?}");
+    downgrade(&db.pool, &dir, 1, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert!(columns(&db.pool, "rq_shelf").await.is_empty(), "{b:?}");
+    squash::squash(&dir, &dir, "project", "0001_author", "0002_shelf")
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    let new = fresh(b).await.unwrap();
+    migrate(&new.pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(columns(&new.pool, "rq_shelf").await, ["id", "n"], "{b:?}");
+}
+
+/// A NOT NULL generated column goes on a table with rows: the database
+/// computes it, so nothing has to fill it. An archive asked for on its drop
+/// is not made: a release that made one left files that say so.
+async fn a_generated_column_on_a_table_with_rows(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let double =
+        json!({"column": "twice", "ty": "i32", "nullable": false, "generated_as": "n * 2"});
+    put(
+        &dir,
+        "0001_t",
+        &v2(
+            "0001_t",
+            &[],
+            json!([{"op": "create_table", "v": 1, "table": {"name": "gc_t", "scope": "tenant",
+                "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+                           {"column": "n", "ty": "i32", "nullable": false}]}}]),
+        ),
+    );
+    migrate(pool, &dir, &opts()).await.unwrap();
+    raw_execute_pool("INSERT INTO gc_t (id, n) VALUES (1, 4)", Vec::new(), pool)
+        .await
+        .unwrap();
+    put(
+        &dir,
+        "0002_twice",
+        &v2(
+            "0002_twice",
+            &["0001_t"],
+            json!([{"op": "add_column", "v": 1, "table": "gc_t", "column": double,
+                    "allow": [{"code": "MV2-W001", "reason": "test"}]}]),
+        ),
+    );
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    let got: Vec<(i32,)> = raw_query_pool("SELECT twice FROM gc_t", Vec::new(), pool)
+        .await
+        .unwrap();
+    assert_eq!(got, [(8,)], "{b:?}");
+    put(
+        &dir,
+        "0003_gone",
+        &v2(
+            "0003_gone",
+            &["0002_twice"],
+            json!([{"op": "drop_column", "v": 1, "table": "gc_t", "column": "twice",
+                    "was": double, "restore": "archive"}]),
+        ),
+    );
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(columns(pool, "gc_t").await, ["id", "n"], "{b:?}");
+    let archive = format::archive_name(("project", "0003_gone"), "gc_t", "twice");
+    assert!(columns(pool, &archive).await.is_empty(), "{b:?}");
+    downgrade(pool, &dir, 1, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    let got: Vec<(i32,)> = raw_query_pool("SELECT twice FROM gc_t", Vec::new(), pool)
+        .await
+        .unwrap();
+    assert_eq!(got, [(8,)], "{b:?}");
+}
+
+/// `testing::at` runs a step of a registry file and of an every-database
+/// file, with the tables its chain has.
+async fn the_testing_helper_runs_a_step_of_each_target(b: B) {
+    for target in ["registry", "every_database"] {
+        let Some(db) = fresh(b).await else { return };
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("migrations");
+        let mut users = st_users();
+        users["table"]["scope"] = json!(target);
+        for (id, parents, op) in [
+            ("0001_users", &[][..], users),
+            (
+                "0002_step",
+                &["0001_users"],
+                rust_op("greet_v1", json!("rust")),
+            ),
+        ] {
+            let mut f = vs(id, parents, json!([op]));
+            f["target"] = json!(target);
+            put(&dir, id, &f);
+        }
+        let t = testing::at(&db.pool, &dir, "steps", "greet_v1")
+            .await
+            .unwrap_or_else(|e| panic!("{b:?} {target}: {e}"));
+        raw_execute_pool(
+            "INSERT INTO st_user (name) VALUES ('a')",
+            Vec::new(),
+            t.pool(),
+        )
+        .await
+        .unwrap();
+        t.assert_resume_equals_full()
+            .await
+            .unwrap_or_else(|e| panic!("{b:?} {target}: {e}"));
+    }
+}
+
+/// Drift is looked for in the tables of every chain the database runs.
+async fn drift_covers_every_chain_of_the_database(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = author_only();
+    let mut every = v2(
+        "0002_marks",
+        &[],
+        json!([{"op": "create_table", "v": 1, "table": {"name": "dr_marks", "scope": "every_database",
+            "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]),
+    );
+    every["target"] = json!("every_database");
+    put(&dir, "0002_marks", &every);
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let project = load::load_project(&dir).unwrap();
+    let drift = || async {
+        cli::drift_report(pool, &project, RunAs::Single)
+            .await
+            .unwrap()
+            .expect("applied")
+            .found
+    };
+    assert_eq!(drift().await, [] as [String; 0], "{b:?}");
+    raw_execute_pool(
+        "ALTER TABLE dr_marks ADD COLUMN stray INTEGER",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    let found = drift().await;
+    assert!(
+        found.len() == 1 && found[0].contains("dr_marks") && found[0].contains("stray"),
+        "{b:?}: {found:?}"
+    );
+}
+
+/// MySQL lets a unique key and a foreign key share a name: the key's own
+/// columns are not the foreign key's.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn a_unique_key_named_like_a_foreign_key_is_not_its_columns() {
+    let Some(db) = fresh(B::My).await else { return };
+    let run = |sql: &'static str| raw_execute_pool(sql, Vec::new(), &db.pool);
+    run("CREATE TABLE sn_parent (id BIGINT PRIMARY KEY)")
+        .await
+        .unwrap();
+    run(
+        "CREATE TABLE sn_child (id BIGINT PRIMARY KEY, code BIGINT, parent_id BIGINT, \
+         CONSTRAINT sn_same UNIQUE KEY (parent_id, code), \
+         CONSTRAINT sn_same FOREIGN KEY (parent_id) REFERENCES sn_parent (id))",
+    )
+    .await
+    .unwrap();
+    let live = catalog::read_table(&db.pool, "sn_child")
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap();
+    assert_eq!(live.fks.len(), 1);
+    assert_eq!(live.fks[0].columns, ["parent_id"]);
+}
+
+/// Deletes row 1 of `ud_wide`, keeping it for undo.
+#[crate::data_step(app = "steps", id = "drop_wide_v1")]
+impl DropWideV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        let t = ctx.table("ud_wide")?;
+        let gone = t
+            .query()
+            .filter_eq("id", SqlValue::I64(1))
+            .fetch(ctx)
+            .await?;
+        ctx.undo()?.delete("ud_wide", "id", &gone[0]).await?;
+        t.query()
+            .filter_eq("id", SqlValue::I64(1))
+            .delete(ctx)
+            .await?;
+        Ok(batch.done())
+    }
+}
+
+/// Undo puts a deleted row back as it was: the generated column is computed
+/// again, the sealed cell keeps its bytes.
+async fn undo_restores_generated_and_sealed_columns(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let create = json!({"op": "create_table", "v": 1, "table": {"name": "ud_wide",
+        "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+            {"column": "n", "ty": "i32", "nullable": false},
+            {"column": "twice", "ty": "i32", "nullable": false, "generated_as": "n * 2"},
+            {"column": "secret", "ty": "string", "nullable": true, "sealed": true}]}});
+    put(&dir, "0001_ud", &vs("0001_ud", &[], json!([create])));
+    migrate(pool, &dir, &opts()).await.unwrap();
+    raw_execute_pool(
+        "INSERT INTO ud_wide (id, n, secret) VALUES (1, 4, 'sealed-bytes')",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    let op = json!({"op": "data_rust", "v": 1, "id": "drop_wide_v1",
+        "tables": {"write": ["ud_wide"]}, "undo": true, "down": {"noop": "undo restores it"}});
+    put(
+        &dir,
+        "0002_drop",
+        &vs("0002_drop", &["0001_ud"], json!([op])),
+    );
+    migrate(pool, &dir, &opts()).await.unwrap();
+    assert_eq!(count(pool, "SELECT COUNT(*) FROM ud_wide").await, 0);
+    downgrade(pool, &dir, 1, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    let back = "SELECT COUNT(*) FROM ud_wide WHERE id = 1 AND n = 4 AND twice = 8 \
+                AND secret = 'sealed-bytes'";
+    assert_eq!(count(pool, back).await, 1);
+}
+
+/// Writes key 50 with `insert_ignore`.
+#[crate::data_step(app = "steps", id = "explicit_ignore_v1")]
+impl ExplicitIgnoreV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        let t = ctx.table("st_user")?.reset_sequence();
+        t.insert_ignore(ctx, &[("id", SqlValue::I64(50))]).await?;
+        Ok(batch.done())
+    }
+}
+
+/// Writes key 60 with `upsert`.
+#[crate::data_step(app = "steps", id = "explicit_upsert_v1")]
+impl ExplicitUpsertV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        let t = ctx.table("st_user")?.reset_sequence();
+        let row = [("id", 60_i64.into()), ("name", "sixty".into())];
+        t.upsert(ctx, &["id"], &row).await?;
+        Ok(batch.done())
+    }
+}
+
+fn st_write(id: &str) -> Value {
+    json!({"op": "data_rust", "v": 1, "id": id, "tables": {"write": ["st_user"]},
+        "down": {"noop": "t"}, "allow": [{"code": "MV2-E028", "reason": "test"}]})
+}
+
+/// After an explicit key the app's next insert takes the one after it, also
+/// when `insert_ignore` or `upsert` wrote it.
+async fn every_insert_moves_the_sequence(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = st_project(pool, json!([st_write("explicit_ignore_v1")])).await;
+    let upsert = vs(
+        "0003_upsert",
+        &["0002_step"],
+        json!([st_write("explicit_upsert_v1")]),
+    );
+    for (file, key) in [("0002_step", 50), ("0003_upsert", 60)] {
+        if file == "0003_upsert" {
+            put(&dir, file, &upsert);
+        }
+        migrate(pool, &dir, &opts()).await.unwrap();
+        raw_execute_pool(
+            "INSERT INTO st_user (name) VALUES ('app')",
+            Vec::new(),
+            pool,
+        )
+        .await
+        .unwrap();
+        let next = format!(
+            "SELECT COUNT(*) FROM st_user WHERE name = 'app' AND id = {}",
+            key + 1
+        );
+        assert_eq!(count(pool, &next).await, 1, "{b:?}: {file}");
+    }
+}
+
+/// Tries a value past `max_length` through each writer; every one refuses it
+/// before the statement, so the unit is still good.
+#[crate::data_step(app = "steps", id = "too_long_v1")]
+impl TooLongV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        let t = ctx.table("st_user")?;
+        let long = || SqlValue::from("x".repeat(21));
+        let refused = [
+            t.insert(ctx, &[("name", long())]).await.is_err(),
+            t.insert_many(ctx, &[vec![("name", long())]]).await.is_err(),
+            t.query().update(ctx, &[("name", long())]).await.is_err(),
+        ];
+        if refused != [true; 3] {
+            return Err(StepError::Message(format!("written: {refused:?}")));
+        }
+        Ok(batch.done())
+    }
+}
+
+/// The historical writers check a field's limits like the app's own.
+async fn a_step_refuses_a_value_past_its_limit(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let (_root, dir) = st_project(&db.pool, json!([st_write("too_long_v1")])).await;
+    migrate(&db.pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+}
+
+/// Copies one user per batch, and goes on after a failed read.
+#[cfg(feature = "postgres")]
+#[crate::data_step(app = "steps", id = "slow_read_v1")]
+impl SlowReadV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        if ctx.table("ed_user")?.query().fetch(ctx).await.is_err() {
+            return Ok(batch.done());
+        }
+        MoveAddressV1::up(ctx, batch).await
+    }
+}
+
+/// A read a lock holds past the timeout is retried, like a write, also when
+/// the step swallows the error.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_read_blocked_by_a_lock_is_retried() {
+    bounded(async {
+        let Some(db) = fresh(B::Pg).await else { return };
+        let pool = &db.pool;
+        let (_root, dir) = ed_project(pool, &[1, 2, 3]).await;
+        example_d(&dir, 1);
+        fs::remove_file(dir.join("0004_contract.json")).unwrap();
+        let path = dir.join("0003_backfill.json");
+        let mut f: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        f["operations"][0]["id"] = json!("slow_read_v1");
+        f["operations"][0]["batch"]["sleep_ms"] = json!(300);
+        put(&dir, "0003_backfill", &f);
+        let url = db.url.clone();
+        let holder = tokio::spawn(async move {
+            let hp = Pool::connect(&url).await.unwrap();
+            for _ in 0..500 {
+                if batch_events(&hp, "0003_backfill").await >= 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let mut hconn = hp.acquire().await.unwrap();
+            let mut htx = hconn.begin().await.unwrap();
+            sql::raw_execute_tx("LOCK TABLE ed_user", Vec::new(), &mut htx)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            htx.rollback().await.unwrap();
+            drop(hconn);
+            hp.close().await;
+        });
+        let opts = opts();
+        let run = migrate(pool, &dir, &opts);
+        let rep = migrate::with_table_lock_timeout(lock_secs(1), run).await;
+        holder.await.unwrap();
+        rep.unwrap();
+        assert_eq!(count(pool, "SELECT COUNT(*) FROM ed_address").await, 3);
+    })
+    .await;
+}
+
+/// The catalog finds a table in a schema whose name has capitals.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_schema_name_with_capitals_is_read_as_written() {
+    bounded(async {
+        let Some(db) = fresh(B::Pg).await else { return };
+        let pool = &db.pool;
+        for sql in [
+            "CREATE SCHEMA \"MyApp\"",
+            "CREATE TABLE \"MyApp\".cs_t (id bigint PRIMARY KEY)",
+        ] {
+            raw_execute_pool(sql, Vec::new(), pool).await.unwrap();
+        }
+        let at = TableRef {
+            table: "cs_t".into(),
+            schema: Some("MyApp".into()),
+        };
+        assert!(catalog::read_table(pool, at).await.unwrap().is_some());
+        let taken = catalog::taken_in(pool, "MyApp", &["cs_t".to_owned()]).await;
+        assert!(!taken.unwrap().is_empty());
+    })
+    .await;
+}
+
+/// A database that does not answer is a failed run, not a refusal.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_catalog_read_on_a_dead_database_is_a_failure() {
+    let pool: Pool = sql::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_secs(2))
+        .connect_lazy("postgres://u:p@127.0.0.1:1/none")
+        .unwrap()
+        .into();
+    let e = catalog::read_table(&pool, "any").await.expect_err("dead");
+    let e = migrate::MigrateError::from(e);
+    assert_eq!(MigrateExit::of(&e).code(), 1, "{e}");
+    assert!(e.to_string().contains("catalog read"), "{e}");
 }

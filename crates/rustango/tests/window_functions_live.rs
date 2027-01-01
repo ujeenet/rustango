@@ -5,11 +5,12 @@
 //!
 //! Skips silently when `DATABASE_URL` is unset.
 
+use rustango::core::aggregates::max;
 use std::sync::OnceLock;
 
 use rustango::core::window::{dense_rank, lag, rank, row_number};
 use rustango::core::SqlValue;
-use rustango::sql::fetch_aggregate_on;
+use rustango::sql::{fetch_aggregate_on, PgPool};
 use rustango::sql::{sqlx, Auto};
 use rustango::Model;
 use tokio::sync::Mutex;
@@ -31,16 +32,16 @@ pub struct User {
     pub score: i64,
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn fresh(pool: &rustango::sql::PgPool) {
+async fn fresh(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "wfl_user" CASCADE"#)
         .execute(pool)
         .await
@@ -93,7 +94,6 @@ async fn rank_by_score_within_each_tenant() {
     // make this work with `fetch_aggregate_on`, group by every column
     // we want to project (PG accepts the equivalent of "GROUP BY
     // ALL" via the trivial group on the PK).
-    use rustango::core::aggregates::max;
     let q = User::objects()
         .aggregate()
         .group_by("id")
@@ -143,7 +143,6 @@ async fn dense_rank_does_not_skip_on_ties() {
         .await
         .unwrap();
 
-    use rustango::core::aggregates::max;
     let q = User::objects()
         .aggregate()
         .group_by("id")
@@ -199,7 +198,6 @@ async fn row_number_returns_sequential_index() {
     };
     fresh(&pool).await;
 
-    use rustango::core::aggregates::max;
     let q = User::objects()
         .aggregate()
         .group_by("id")
@@ -239,7 +237,6 @@ async fn lag_returns_prior_row_value_with_default_on_edge() {
     };
     fresh(&pool).await;
 
-    use rustango::core::aggregates::max;
     let q = User::objects()
         .aggregate()
         .group_by("id")
@@ -269,7 +266,7 @@ async fn lag_returns_prior_row_value_with_default_on_edge() {
     cleanup(&pool).await;
 }
 
-async fn cleanup(pool: &rustango::sql::PgPool) {
+async fn cleanup(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "wfl_user" CASCADE"#)
         .execute(pool)
         .await

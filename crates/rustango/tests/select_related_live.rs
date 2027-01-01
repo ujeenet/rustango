@@ -8,7 +8,7 @@
 use std::sync::OnceLock;
 
 use rustango::core::Column as _;
-use rustango::sql::{sqlx, Auto, ForeignKey};
+use rustango::sql::{sqlx, Auto, ForeignKey, PgPool};
 use rustango::Model;
 use tokio::sync::Mutex;
 
@@ -40,16 +40,16 @@ fn lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn setup(pool: &rustango::sql::PgPool) {
+async fn setup(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "rustango_sr_post" CASCADE"#)
         .execute(pool)
         .await

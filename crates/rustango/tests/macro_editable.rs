@@ -12,6 +12,8 @@
 //! any backend.
 
 use rustango::core::{FieldSchema, Model};
+#[cfg(feature = "forms")]
+use rustango::forms::ModelForm;
 use rustango::migrate::ddl::create_table_sql_with_dialect;
 use rustango::sql::Postgres;
 use rustango_macros::Model;
@@ -85,13 +87,12 @@ fn model_form_refuses_a_listed_non_editable_field() {
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
-    let form =
-        rustango::forms::ModelForm::new(Post::SCHEMA, data).fields(&["title", "computed_score"]);
+    let form = ModelForm::new(Post::SCHEMA, data).fields(&["title", "computed_score"]);
     let errors = form.validate();
     let msg = errors.get("computed_score").join(" ");
     assert!(msg.contains("editable = false"), "{msg}");
     assert!(!form.is_valid());
-    let fine = rustango::forms::ModelForm::new(
+    let fine = ModelForm::new(
         Post::SCHEMA,
         [("title".to_owned(), "t".to_owned())].into_iter().collect(),
     )

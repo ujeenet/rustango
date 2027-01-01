@@ -30,6 +30,7 @@
 //! (`- example: <name>`) or a literal `working-directory:`.
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 fn repo_root() -> PathBuf {
@@ -49,7 +50,7 @@ fn repo_root() -> PathBuf {
 fn severed_examples(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     for base in ["crates/rustango/examples", "examples"] {
-        let Ok(entries) = std::fs::read_dir(root.join(base)) else {
+        let Ok(entries) = fs::read_dir(root.join(base)) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -69,7 +70,7 @@ fn severed_examples(root: &Path) -> Vec<String> {
 fn every_severed_example_is_compiled_by_some_job() {
     let root = repo_root();
     let yaml =
-        std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
+        fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
 
     // Drop manifest-path rows and comments: naming a crate in
     // `deny-examples`/`lockfiles`, or mentioning it in prose, is not
@@ -109,8 +110,8 @@ fn every_severed_example_is_compiled_by_some_job() {
     );
 }
 
-/// The manifests a job's `matrix.manifest` lists.
-fn matrix_manifests(yaml: &str, job: &str) -> BTreeSet<String> {
+/// The manifests a job lists, one per line, in a matrix or an `env:` block.
+fn listed_manifests(yaml: &str, job: &str) -> BTreeSet<String> {
     let header = format!("\n  {job}:\n");
     let start = yaml
         .find(&header)
@@ -119,23 +120,22 @@ fn matrix_manifests(yaml: &str, job: &str) -> BTreeSet<String> {
     yaml[start..]
         .lines()
         .take_while(|l| !l.starts_with("  ") || l.starts_with("   ") || l.trim().is_empty())
-        .skip_while(|l| l.trim() != "manifest:")
-        .skip(1)
-        .map_while(|l| l.trim().strip_prefix("- "))
-        .map(|m| m.trim().to_owned())
+        .map(|l| l.trim().trim_start_matches("- "))
+        .filter(|l| l.ends_with("Cargo.toml") && !l.contains([' ', '#']))
+        .map(str::to_owned)
         .collect()
 }
 
 /// `deny-examples` scans, and `lockfiles` resolves, every severed
 /// example's manifest; `lockfiles` also the workspace root's.
 ///
-/// Both matrices are hand lists, so a new example crate went unscanned
+/// Both are hand lists, so a new example crate went unscanned
 /// and its lockfile unchecked until someone remembered.
 #[test]
 fn every_example_manifest_is_scanned_and_resolved() {
     let root = repo_root();
     let yaml =
-        std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
+        fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
     let examples: BTreeSet<String> = severed_examples(&root)
         .into_iter()
         .map(|dir| format!("{dir}/Cargo.toml"))
@@ -145,12 +145,12 @@ fn every_example_manifest_is_scanned_and_resolved() {
     let mut with_root = examples.clone();
     with_root.insert("Cargo.toml".to_owned());
     for (job, want) in [("deny-examples", &examples), ("lockfiles", &with_root)] {
-        let got = matrix_manifests(&yaml, job);
+        let got = listed_manifests(&yaml, job);
         let missing: Vec<_> = want.difference(&got).collect();
         let stale: Vec<_> = got.difference(want).collect();
         assert!(
             missing.is_empty() && stale.is_empty(),
-            "`{job}`'s `matrix.manifest` does not match the example crates on disk.\n\
+            "`{job}`'s manifest list does not match the example crates on disk.\n\
              missing: {missing:?}\nno such crate: {stale:?}"
         );
     }

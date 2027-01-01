@@ -18,6 +18,10 @@
 bind                  = "0.0.0.0:8080"
 request_timeout_secs  = 30
 shutdown_timeout_secs = 20
+# "per-core" gives each CPU core its own part of the server and of the
+# database pool. It needs handlers that never block, and a `pool_max_size` of
+# at least 2 x (cores + 1). Not on Windows. "shared" (the default) switches back.
+# runtime               = "per-core"
 
 [security]
 headers_preset    = "strict"

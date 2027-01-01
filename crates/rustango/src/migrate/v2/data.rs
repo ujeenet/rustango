@@ -2,9 +2,9 @@
 //! binds, and the step context with its poisoned-unit rule (5.4).
 
 use super::format::{Bind, DataDown, Footprint, Op, PerBackend, RustDown};
-use super::render::dialect;
+use super::render::{dialect, Place};
 use super::state::{Backend, State};
-use super::{Code, LoadError};
+use super::{step, Code, LoadError};
 use crate::core::SqlValue;
 
 fn fp_err(at: impl Into<String>, msg: impl Into<String>) -> LoadError {
@@ -113,7 +113,7 @@ pub(crate) fn check_op(state: &State, op: &Op, at: &str) -> Result<(), LoadError
                     tables,
                     binds.len(),
                     range,
-                    super::render::Place::Logical,
+                    Place::Logical,
                     &format!("{at}/{key}"),
                 )?;
             }
@@ -205,16 +205,7 @@ pub(crate) fn resolve(
     binds: usize,
     at: &str,
 ) -> Result<String, LoadError> {
-    resolve_with(
-        sql,
-        b,
-        state,
-        fp,
-        binds,
-        None,
-        super::render::Place::Logical,
-        at,
-    )
+    resolve_with(sql, b, state, fp, binds, None, Place::Logical, at)
 }
 
 /// The column a batched op ranges over, quoted for `b`.
@@ -234,7 +225,7 @@ pub(crate) fn resolve_with(
     fp: &Footprint,
     binds: usize,
     range: RangeKey<'_>,
-    place: super::render::Place<'_>,
+    place: Place<'_>,
     at: &str,
 ) -> Result<String, LoadError> {
     let d = dialect(b);
@@ -390,7 +381,7 @@ pub(crate) fn misses(file: &super::format::File, b: Backend, reverse_plan: bool)
         } = &env.op
         {
             let at = format!("{}:{} op {i} (`{id}`)", file.app, file.id);
-            let found = super::step::registered(&file.app, id);
+            let found = step::registered(&file.app, id);
             let miss = if reverse_plan && !*reverse {
                 match down {
                     RustDown::Noop(_) => None,
@@ -489,7 +480,7 @@ fn not_registered(at: &str, app: &str, id: &str, down: bool) -> String {
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "this binary".into());
-    let near = super::step::near(app, id);
+    let near = step::near(app, id);
     let what = if down { " with a `down`" } else { "" };
     let hint = if near.is_empty() {
         String::new()

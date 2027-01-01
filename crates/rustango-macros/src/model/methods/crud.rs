@@ -3,6 +3,7 @@
 
 use crate::model::methods::delete::BulkRuns;
 use crate::model::methods::ModelCtx;
+use crate::util::parse::ident_name;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 
@@ -12,6 +13,7 @@ pub(crate) fn emit_pk_reads(cx: &ModelCtx, pk_ident: &syn::Ident, runs: &BulkRun
     let BulkRuns {
         bulk_update_run, ..
     } = runs;
+    let pk_name = ident_name(pk_ident);
     let other_field_clones = fields
         .column_entries
         .iter()
@@ -42,7 +44,7 @@ pub(crate) fn emit_pk_reads(cx: &ModelCtx, pk_ident: &syn::Ident, runs: &BulkRun
             let _rows: ::std::vec::Vec<Self> =
                 #root::__rt::query::QuerySet::<Self>::default()
                     .without_global_scopes()
-                    .filter(::core::stringify!(#pk_ident), _pk_val)
+                    .filter(#pk_name, _pk_val)
                     .limit(1)
                     .fetch(pool)
                     .await?;
@@ -66,7 +68,7 @@ pub(crate) fn emit_pk_reads(cx: &ModelCtx, pk_ident: &syn::Ident, runs: &BulkRun
                 ::core::clone::Clone::clone(&self.#pk_ident),
             );
             #root::__rt::sql::model_shortcuts::increment_one_pool::<Self>(
-                ::core::stringify!(#pk_ident),
+                #pk_name,
                 _pk_val,
                 col,
                 by,
@@ -98,7 +100,8 @@ pub(crate) fn emit_pk_reads(cx: &ModelCtx, pk_ident: &syn::Ident, runs: &BulkRun
                 #root::__rt::query::QuerySet::<Self>::default().where_key(pk),
                 move |_pool: #root::__rt::sql::Pool| async move {
                     let mut _new = fallback();
-                    Self::save(&mut _new, &_pool).await?;
+                    // A row that names its own key is new too: `save` would UPDATE.
+                    Self::insert(&mut _new, &_pool).await?;
                     ::core::result::Result::Ok(_new)
                 },
                 pool,

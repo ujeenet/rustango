@@ -9,7 +9,7 @@
 
 use rustango::auth::permissions::auto_create_permissions;
 use rustango::sql::{sqlx, Pool};
-use rustango::Model;
+use rustango::{testkit, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(
@@ -56,7 +56,7 @@ fn schema_carries_extra_permission_tuples() {
 #[tokio::test]
 async fn auto_create_permissions_seeds_extra_codenames() {
     let pool = fresh_pool().await;
-    rustango::testkit::migrate_framework(&pool).await.unwrap();
+    testkit::migrate_framework(&pool).await.unwrap();
     auto_create_permissions(&pool).await.unwrap();
 
     // Verify the extra codenames landed under the model's table.
@@ -84,7 +84,7 @@ async fn auto_create_permissions_seeds_extra_codenames() {
 #[tokio::test]
 async fn idempotent_re_seed_doesnt_duplicate_extras() {
     let pool = fresh_pool().await;
-    rustango::testkit::migrate_framework(&pool).await.unwrap();
+    testkit::migrate_framework(&pool).await.unwrap();
     auto_create_permissions(&pool).await.unwrap();
     // Second call should be a no-op via the existing ON CONFLICT DO NOTHING
     // tail in the INSERT — both extras + CRUD codenames stay at one row each.
@@ -102,7 +102,7 @@ async fn idempotent_re_seed_doesnt_duplicate_extras() {
 #[tokio::test]
 async fn plain_model_seeds_only_crud_codenames() {
     let pool = fresh_pool().await;
-    rustango::testkit::migrate_framework(&pool).await.unwrap();
+    testkit::migrate_framework(&pool).await.unwrap();
     auto_create_permissions(&pool).await.unwrap();
     let sq = pool.as_sqlite().expect("sqlite pool");
     let count: (i64,) = sqlx::query_as(

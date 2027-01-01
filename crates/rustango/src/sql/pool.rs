@@ -28,13 +28,32 @@
 //! tracing::info!(name = dialect.name(), "started against backend");
 //! ```
 
+#[cfg(any(feature = "jobs-postgres", feature = "tenancy", feature = "sse"))]
+use super::ExecError;
+#[cfg(feature = "sqlite")]
+use super::{sqlite, sqlite_memstatus, SqlitePool, SqlitePoolOptions};
+#[cfg(feature = "mysql")]
+use super::{MySqlPool, MySqlPoolOptions};
+#[cfg(feature = "postgres")]
+use super::{PgPool, PgPoolOptions};
+use std::any::Any;
+#[cfg(test)]
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::hash::Hasher;
+#[cfg(any(feature = "jobs-postgres", feature = "tenancy", feature = "sse"))]
+use std::io;
+use std::str::FromStr;
+use std::sync::atomic::AtomicUsize;
+use std::sync::{atomic, Arc, OnceLock, PoisonError, RwLock, Weak};
 use std::time::Duration;
+use std::{env, fmt};
 
 use crate::env::{database_url_from_env, EnvError};
 
 use super::connect_diagnosis::{ConnectDiagnosis, ConnectFault};
 use super::db_pool::DbPoolOptions;
-use super::Dialect;
+use super::{Dialect, DialectKind};
 
 /// Why a connect attempt failed, before it becomes whichever error
 /// type the caller asked for.
@@ -74,6 +93,19 @@ pub enum PoolError {
     Env(#[from] EnvError),
 }
 
+/// The backend a database URL's scheme names, in any case; `None` for a
+/// scheme [`Pool::connect`] refuses.
+pub(crate) fn scheme_kind(url: &str) -> Option<DialectKind> {
+    // SQLite is written both `sqlite:./path.db` and `sqlite://…`, so the
+    // scheme ends at the first colon.
+    match url.split(':').next()?.to_ascii_lowercase().as_str() {
+        "postgres" | "postgresql" => Some(DialectKind::Postgres),
+        "mysql" => Some(DialectKind::Mysql),
+        "sqlite" => Some(DialectKind::Sqlite),
+        _ => None,
+    }
+}
+
 /// An empty scheme has nothing to quote.
 fn scheme_problem(scheme: &str) -> String {
     if scheme.is_empty() {
@@ -106,12 +138,12 @@ impl PoolError {
 #[non_exhaustive]
 pub enum Pool {
     #[cfg(feature = "postgres")]
-    Postgres(super::PgPool),
+    Postgres(PgPool),
     #[cfg(feature = "mysql")]
-    Mysql(super::MySqlPool),
+    Mysql(MySqlPool),
     /// SQLite, either file-backed or `:memory:`.
     #[cfg(feature = "sqlite")]
-    Sqlite(super::SqlitePool),
+    Sqlite(SqlitePool),
 }
 
 /// Identity of a pool: the address of the pool state its clones share.
@@ -123,7 +155,7 @@ pub(crate) struct PoolId(Pool);
 #[cfg(test)]
 thread_local! {
     /// [`PoolId::of`] calls on this thread, so a test can pin a path to none.
-    pub(crate) static POOL_IDS_TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static POOL_IDS_TAKEN: Cell<usize> = const { Cell::new(0) };
 }
 
 impl PoolId {
@@ -294,28 +326,28 @@ pub(crate) fn checkout_check<DB: sqlx::Database>(
 }
 
 /// Most time one step of the framework's own bookkeeping may take.
-#[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
+#[cfg(any(feature = "jobs-postgres", feature = "tenancy", feature = "sse"))]
 pub(crate) const STEP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `step` for [`STEP_TIMEOUT`] past the wait for a connection: a database that
 /// went silent with its connections open never answers.
-#[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
+#[cfg(any(feature = "jobs-postgres", feature = "tenancy", feature = "sse"))]
 pub(crate) async fn within<T>(
     pool: &Pool,
     step: impl std::future::Future<Output = T>,
-) -> Result<T, super::ExecError> {
+) -> Result<T, ExecError> {
     let limit = pool.acquire_timeout().saturating_add(STEP_TIMEOUT);
     tokio::time::timeout(limit, step).await.map_err(|_| {
         let late = format!("the database did not answer in {limit:?}");
-        let late = std::io::Error::new(std::io::ErrorKind::TimedOut, late);
-        super::ExecError::Driver(sqlx::Error::Io(late))
+        let late = io::Error::new(io::ErrorKind::TimedOut, late);
+        ExecError::Driver(sqlx::Error::Io(late))
     })
 }
 
 impl Pool {
     /// The longest a caller waits for a connection.
-    #[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
-    pub(crate) fn acquire_timeout(&self) -> std::time::Duration {
+    #[cfg(any(feature = "jobs-postgres", feature = "tenancy", feature = "sse"))]
+    pub(crate) fn acquire_timeout(&self) -> Duration {
         match self {
             #[cfg(feature = "postgres")]
             Self::Postgres(p) => p.options().get_acquire_timeout(),
@@ -337,14 +369,11 @@ impl Pool {
     ///   but its feature was off at build time.
     /// - [`PoolError::Connect`] when sqlx cannot reach the database.
     pub async fn connect(url: &str) -> Result<Self, PoolError> {
-        // SQLite is written both `sqlite:./path.db` and
-        // `sqlite://…`, so read the scheme up to the first colon.
-        let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
-        match scheme.as_str() {
-            "postgres" | "postgresql" => Self::connect_postgres_inner(url).await,
-            "mysql" => Self::connect_mysql_inner(url).await,
-            "sqlite" => Self::connect_sqlite_inner(url).await,
-            _ => Err(PoolError::unsupported_scheme(url)),
+        match scheme_kind(url) {
+            Some(DialectKind::Postgres) => Self::connect_postgres_inner(url).await,
+            Some(DialectKind::Mysql) => Self::connect_mysql_inner(url).await,
+            Some(DialectKind::Sqlite) => Self::connect_sqlite_inner(url).await,
+            None => Err(PoolError::unsupported_scheme(url)),
         }
     }
 
@@ -411,7 +440,7 @@ impl Pool {
         match scheme.as_str() {
             #[cfg(feature = "postgres")]
             "postgres" | "postgresql" => {
-                let pool = super::PgPoolOptions::new()
+                let pool = PgPoolOptions::new()
                     .acquire_timeout(timeout)
                     .connect(url)
                     .await
@@ -426,7 +455,7 @@ impl Pool {
             #[cfg(feature = "mysql")]
             "mysql" => {
                 let diagnose = |e: sqlx::Error| ConnectFail::Driver(ConnectDiagnosis::of(url, &e));
-                let pool = super::MySqlPoolOptions::new()
+                let pool = MySqlPoolOptions::new()
                     .acquire_timeout(timeout)
                     .connect_with(mysql_connect_options(url).map_err(diagnose)?)
                     .await
@@ -442,7 +471,7 @@ impl Pool {
             "sqlite" => {
                 let opts = sqlite_connect_options(url)
                     .map_err(|e| ConnectFail::Driver(ConnectDiagnosis::of(url, &e)))?;
-                let pool = super::SqlitePoolOptions::new()
+                let pool = SqlitePoolOptions::new()
                     .acquire_timeout(timeout)
                     .connect_with(opts)
                     .await
@@ -480,7 +509,7 @@ impl Pool {
             "postgres" | "postgresql" => {
                 let opts =
                     admin_pg_options(url, database).map_err(|e| ConnectDiagnosis::of(url, &e))?;
-                let pool = super::PgPoolOptions::new()
+                let pool = PgPoolOptions::new()
                     .max_connections(1)
                     .acquire_timeout(timeout)
                     .connect_with(opts)
@@ -493,7 +522,7 @@ impl Pool {
                 let opts = admin_mysql_options(url, database)
                     .map_err(|e| ConnectDiagnosis::of(url, &e))?;
                 let setup = super::mysql::MySql.admin_session_sql();
-                let pool = super::MySqlPoolOptions::new()
+                let pool = MySqlPoolOptions::new()
                     .max_connections(1)
                     .acquire_timeout(timeout)
                     .after_connect(move |conn| {
@@ -535,7 +564,7 @@ impl Pool {
             #[cfg(feature = "postgres")]
             Self::Postgres(p) => {
                 let opts = (*p.connect_options()).clone();
-                let pool = super::PgPoolOptions::new()
+                let pool = PgPoolOptions::new()
                     .max_connections(1)
                     .acquire_timeout(timeout)
                     .connect_with(opts.username(user).password(password))
@@ -545,7 +574,7 @@ impl Pool {
             #[cfg(feature = "mysql")]
             Self::Mysql(p) => {
                 let opts = (*p.connect_options()).clone();
-                let pool = super::MySqlPoolOptions::new()
+                let pool = MySqlPoolOptions::new()
                     .max_connections(1)
                     .acquire_timeout(timeout)
                     .connect_with(opts.username(user).password(password))
@@ -569,7 +598,7 @@ impl Pool {
             #[cfg(feature = "postgres")]
             Self::Postgres(p) => {
                 let opts = (*p.connect_options()).clone();
-                let pool = super::PgPoolOptions::new()
+                let pool = PgPoolOptions::new()
                     .max_connections(1)
                     .acquire_timeout(timeout)
                     .connect_lazy_with(opts.host(host).port(port));
@@ -578,7 +607,7 @@ impl Pool {
             #[cfg(feature = "mysql")]
             Self::Mysql(p) => {
                 let opts = (*p.connect_options()).clone();
-                let pool = super::MySqlPoolOptions::new()
+                let pool = MySqlPoolOptions::new()
                     .max_connections(1)
                     .acquire_timeout(timeout)
                     .connect_lazy_with(opts.host(host).port(port));
@@ -672,7 +701,20 @@ impl Pool {
             #[cfg(feature = "mysql")]
             Pool::Mysql(_) => super::mysql::DIALECT,
             #[cfg(feature = "sqlite")]
-            Pool::Sqlite(_) => super::sqlite::DIALECT,
+            Pool::Sqlite(_) => sqlite::DIALECT,
+        }
+    }
+
+    /// [`DbPool::too_small_for`](super::DbPool::too_small_for) of the pool inside.
+    #[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
+    pub(crate) fn too_small_for(&self, cores: usize) -> Option<(usize, usize)> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => p.too_small_for(cores),
+            #[cfg(feature = "mysql")]
+            Pool::Mysql(p) => p.too_small_for(cores),
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => p.too_small_for(cores),
         }
     }
 
@@ -720,7 +762,7 @@ impl Pool {
     /// cache wants. Cheap enough for a hot path.
     #[must_use]
     pub fn scope_key(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
+        use std::hash::Hash;
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.backend_name().hash(&mut h);
         match self {
@@ -752,7 +794,7 @@ impl Pool {
     /// What tells this pool's schema apart within its database, the same
     /// in every process: the connect options and the tagged schema.
     #[cfg(all(feature = "postgres", feature = "sse"))]
-    pub(crate) fn pg_schema_scope(pg: &super::PgPool) -> String {
+    pub(crate) fn pg_schema_scope(pg: &PgPool) -> String {
         let o = pg.connect_options();
         let options = o.get_options().unwrap_or_default();
         // A `search_path` option already tells the schema apart: the tag part
@@ -770,7 +812,7 @@ impl Pool {
     /// that derefs to `&mut sqlx::PgConnection`. `None` on any other backend.
     #[must_use]
     #[cfg(feature = "postgres")]
-    pub fn as_postgres(&self) -> Option<&super::PgPool> {
+    pub fn as_postgres(&self) -> Option<&PgPool> {
         match self {
             Pool::Postgres(p) => Some(p),
             #[cfg(feature = "mysql")]
@@ -783,7 +825,7 @@ impl Pool {
     /// Borrow as a `MySqlPool`. [`Self::as_postgres`] for MySQL.
     #[must_use]
     #[cfg(feature = "mysql")]
-    pub fn as_mysql(&self) -> Option<&super::MySqlPool> {
+    pub fn as_mysql(&self) -> Option<&MySqlPool> {
         match self {
             #[cfg(feature = "postgres")]
             Pool::Postgres(_) => None,
@@ -796,7 +838,7 @@ impl Pool {
     /// Borrow as a `SqlitePool`. [`Self::as_postgres`] for SQLite.
     #[must_use]
     #[cfg(feature = "sqlite")]
-    pub fn as_sqlite(&self) -> Option<&super::SqlitePool> {
+    pub fn as_sqlite(&self) -> Option<&SqlitePool> {
         match self {
             #[cfg(feature = "postgres")]
             Pool::Postgres(_) => None,
@@ -825,8 +867,8 @@ impl Pool {
     /// # Errors
     /// As [`Self::connect`].
     #[cfg(feature = "postgres")]
-    pub async fn connect_postgres(url: &str) -> Result<super::PgPool, PoolError> {
-        tuned(super::PgPoolOptions::new())
+    pub async fn connect_postgres(url: &str) -> Result<PgPool, PoolError> {
+        tuned(PgPoolOptions::new())
             .connect(url)
             .await
             .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))
@@ -838,8 +880,8 @@ impl Pool {
     /// # Errors
     /// As [`Self::connect`].
     #[cfg(feature = "postgres")]
-    pub fn connect_postgres_lazy(url: &str) -> Result<super::PgPool, PoolError> {
-        tuned(super::PgPoolOptions::new())
+    pub fn connect_postgres_lazy(url: &str) -> Result<PgPool, PoolError> {
+        tuned(PgPoolOptions::new())
             .connect_lazy(url)
             .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))
     }
@@ -849,9 +891,9 @@ impl Pool {
     /// # Errors
     /// As [`Self::connect`].
     #[cfg(feature = "mysql")]
-    pub async fn connect_mysql(url: &str) -> Result<super::MySqlPool, PoolError> {
+    pub async fn connect_mysql(url: &str) -> Result<MySqlPool, PoolError> {
         let diagnose = |e: sqlx::Error| PoolError::Connect(ConnectDiagnosis::of(url, &e));
-        tuned(super::MySqlPoolOptions::new())
+        tuned(MySqlPoolOptions::new())
             .connect_with(mysql_connect_options(url).map_err(diagnose)?)
             .await
             .map_err(diagnose)
@@ -862,10 +904,10 @@ impl Pool {
     /// # Errors
     /// As [`Self::connect`].
     #[cfg(feature = "mysql")]
-    pub fn connect_mysql_lazy(url: &str) -> Result<super::MySqlPool, PoolError> {
+    pub fn connect_mysql_lazy(url: &str) -> Result<MySqlPool, PoolError> {
         let opts = mysql_connect_options(url)
             .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))?;
-        Ok(tuned(super::MySqlPoolOptions::new()).connect_lazy_with(opts))
+        Ok(tuned(MySqlPoolOptions::new()).connect_lazy_with(opts))
     }
 
     /// Connect to SQLite. This also applies the framework's pragmas
@@ -875,10 +917,10 @@ impl Pool {
     /// # Errors
     /// As [`Self::connect`].
     #[cfg(feature = "sqlite")]
-    pub async fn connect_sqlite(url: &str) -> Result<super::SqlitePool, PoolError> {
+    pub async fn connect_sqlite(url: &str) -> Result<SqlitePool, PoolError> {
         let opts = sqlite_connect_options(url)
             .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))?;
-        tuned(super::SqlitePoolOptions::new())
+        tuned(SqlitePoolOptions::new())
             .connect_with(opts)
             .await
             .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))
@@ -889,10 +931,10 @@ impl Pool {
     /// # Errors
     /// As [`Self::connect`].
     #[cfg(feature = "sqlite")]
-    pub fn connect_sqlite_lazy(url: &str) -> Result<super::SqlitePool, PoolError> {
+    pub fn connect_sqlite_lazy(url: &str) -> Result<SqlitePool, PoolError> {
         let opts = sqlite_connect_options(url)
             .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))?;
-        Ok(tuned(super::SqlitePoolOptions::new()).connect_lazy_with(opts))
+        Ok(tuned(SqlitePoolOptions::new()).connect_lazy_with(opts))
     }
 
     // ---- internal connect helpers ----
@@ -1081,8 +1123,7 @@ impl SqliteCheckpoint {
 }
 
 /// SQLite's `synchronous` pragma: how often a commit waits for `fsync`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SqliteSynchronous {
     /// Never fsync: an OS crash or power cut can corrupt the database.
@@ -1095,7 +1136,17 @@ pub enum SqliteSynchronous {
     Extra,
 }
 
-impl std::str::FromStr for SqliteSynchronous {
+/// Read as the environment variable is, in any letter case.
+impl<'de> serde::Deserialize<'de> for SqliteSynchronous {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let s = String::deserialize(d)?;
+        let known = &["off", "normal", "full", "extra"];
+        s.parse().map_err(|()| D::Error::unknown_variant(&s, known))
+    }
+}
+
+impl FromStr for SqliteSynchronous {
     type Err = ();
     fn from_str(s: &str) -> Result<Self, ()> {
         match s.trim().to_ascii_lowercase().as_str() {
@@ -1120,13 +1171,13 @@ impl From<SqliteSynchronous> for sqlx::sqlite::SqliteSynchronous {
     }
 }
 
-static TUNING: std::sync::OnceLock<PoolTuning> = std::sync::OnceLock::new();
+static TUNING: OnceLock<PoolTuning> = OnceLock::new();
 
 /// Pools opened before anything called [`configure_pools`].
 ///
 /// They ran on env-only tuning, and the count is the only way the
 /// operator who configured `[database]` finds out.
-static POOLS_BEFORE_CONFIG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static POOLS_BEFORE_CONFIG: AtomicUsize = AtomicUsize::new(0);
 
 /// Install the pool tuning for this process. **The first call
 /// wins**, so a library cannot retune an application's pools.
@@ -1143,9 +1194,9 @@ pub fn configure_pools(from_settings: PoolTuning) -> bool {
     let installed = TUNING.set(merged).is_ok();
     #[cfg(feature = "sqlite")]
     if installed {
-        super::sqlite_memstatus::apply_once(merged.sqlite_memory_stats);
+        sqlite_memstatus::apply_once(merged.sqlite_memory_stats);
     }
-    let missed = POOLS_BEFORE_CONFIG.load(std::sync::atomic::Ordering::Relaxed);
+    let missed = POOLS_BEFORE_CONFIG.load(atomic::Ordering::Relaxed);
     if installed && missed > 0 {
         tracing::warn!(
             target: "rustango::sql",
@@ -1169,7 +1220,7 @@ pub(crate) fn tuning() -> PoolTuning {
     match TUNING.get() {
         Some(t) => *t,
         None => {
-            POOLS_BEFORE_CONFIG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            POOLS_BEFORE_CONFIG.fetch_add(1, atomic::Ordering::Relaxed);
             merge_env_over(PoolTuning::default())
         }
     }
@@ -1215,7 +1266,7 @@ fn merge_env_over(base: PoolTuning) -> PoolTuning {
 
 /// Milliseconds, `0` for off; junk is ignored with a warning.
 fn env_checkpoint() -> Option<SqliteCheckpoint> {
-    let raw = std::env::var(SQLITE_CHECKPOINT_ENV).ok()?;
+    let raw = env::var(SQLITE_CHECKPOINT_ENV).ok()?;
     let parsed = raw.trim().parse().ok().map(SqliteCheckpoint::from_millis);
     if parsed.is_none() {
         tracing::warn!(
@@ -1228,7 +1279,7 @@ fn env_checkpoint() -> Option<SqliteCheckpoint> {
 }
 
 fn env_sqlite_synchronous() -> Option<SqliteSynchronous> {
-    let raw = std::env::var(SQLITE_SYNCHRONOUS_ENV).ok()?;
+    let raw = env::var(SQLITE_SYNCHRONOUS_ENV).ok()?;
     let parsed = raw.parse().ok();
     if parsed.is_none() {
         tracing::warn!(
@@ -1257,7 +1308,7 @@ fn nonzero<T: PartialEq + Default>(v: Option<T>, field: &str) -> Option<T> {
 
 /// A boolean from `key`, warning about and ignoring anything else.
 fn env_bool(key: &str) -> Option<bool> {
-    let raw = std::env::var(key).ok()?;
+    let raw = env::var(key).ok()?;
     let flag = crate::env::parse_flag(&raw);
     if flag.is_none() {
         tracing::warn!(
@@ -1276,8 +1327,8 @@ fn env_secs(key: &str) -> Option<Duration> {
 /// Parse a positive whole number from `key`, warning about and
 /// ignoring anything else. Zero is rejected: these are all bounds,
 /// and a bound of zero is a mistake.
-fn parse_env<T: std::str::FromStr + PartialEq + Default>(key: &str) -> Option<T> {
-    let raw = std::env::var(key).ok()?;
+fn parse_env<T: FromStr + PartialEq + Default>(key: &str) -> Option<T> {
+    let raw = env::var(key).ok()?;
     match raw.trim().parse::<T>() {
         Ok(v) if v != T::default() => Some(v),
         _ => {
@@ -1316,7 +1367,7 @@ fn without_database(url: &str) -> String {
 /// A one-connection sqlx pool on `pg`'s options and hook: sqlx opens a
 /// `PgListener` only from its own pool, which it also reconnects through.
 #[cfg(all(feature = "postgres", feature = "sse"))]
-pub(crate) fn pg_listener_pool(pg: &super::PgPool) -> sqlx::PgPool {
+pub(crate) fn pg_listener_pool(pg: &PgPool) -> sqlx::PgPool {
     let mut own = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .max_lifetime(None)
@@ -1442,7 +1493,7 @@ pub(crate) fn sqlite_connect_options(
     url: &str,
 ) -> Result<sqlx::sqlite::SqliteConnectOptions, sqlx::Error> {
     let tuning = current_tuning();
-    super::sqlite_memstatus::apply_once(tuning.sqlite_memory_stats);
+    sqlite_memstatus::apply_once(tuning.sqlite_memory_stats);
     sqlite_options_with(url, tuning.sqlite_synchronous)
 }
 
@@ -1451,7 +1502,6 @@ fn sqlite_options_with(
     url: &str,
     sync: Option<SqliteSynchronous>,
 ) -> Result<sqlx::sqlite::SqliteConnectOptions, sqlx::Error> {
-    use std::str::FromStr;
     let url_with_default = ensure_sqlite_rwc_default(url);
     let mut opts = sqlx::sqlite::SqliteConnectOptions::from_str(&url_with_default)?
         .foreign_keys(true)
@@ -1460,10 +1510,7 @@ fn sqlite_options_with(
     if wal {
         opts = opts
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-            .pragma(
-                "journal_size_limit",
-                super::sqlite::WAL_SIZE_LIMIT.to_string(),
-            );
+            .pragma("journal_size_limit", sqlite::WAL_SIZE_LIMIT.to_string());
     }
     if let Some(s) = sync.or(wal.then_some(SqliteSynchronous::Normal)) {
         opts = opts.synchronous(s.into());
@@ -1544,8 +1591,8 @@ mod pool_sqlite_rwc_default_tests {
     }
 }
 
-impl std::fmt::Debug for Pool {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Pool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             #[cfg(feature = "postgres")]
             Pool::Postgres(_) => f.write_str("Pool::Postgres(<PgPool>)"),
@@ -1558,22 +1605,22 @@ impl std::fmt::Debug for Pool {
 }
 
 #[cfg(feature = "postgres")]
-impl From<super::PgPool> for Pool {
-    fn from(p: super::PgPool) -> Self {
+impl From<PgPool> for Pool {
+    fn from(p: PgPool) -> Self {
         Pool::Postgres(p)
     }
 }
 
 #[cfg(feature = "mysql")]
-impl From<super::MySqlPool> for Pool {
-    fn from(p: super::MySqlPool) -> Self {
+impl From<MySqlPool> for Pool {
+    fn from(p: MySqlPool) -> Self {
         Pool::Mysql(p)
     }
 }
 
 #[cfg(feature = "sqlite")]
-impl From<super::SqlitePool> for Pool {
-    fn from(p: super::SqlitePool) -> Self {
+impl From<SqlitePool> for Pool {
+    fn from(p: SqlitePool) -> Self {
         Pool::Sqlite(p)
     }
 }
@@ -1992,27 +2039,23 @@ impl TenantPlace {
 /// Each tagged pool's role, keyed by the address of its shared connect
 /// options (not a pool clone, which would keep it open). The `Weak` keeps
 /// the address from reuse while its entry stands.
-type Roles =
-    std::collections::HashMap<usize, (std::sync::Weak<dyn std::any::Any + Send + Sync>, PoolRole)>;
+type Roles = HashMap<usize, (Weak<dyn Any + Send + Sync>, PoolRole)>;
 
-fn roles() -> &'static std::sync::RwLock<Roles> {
-    static ROLES: std::sync::OnceLock<std::sync::RwLock<Roles>> = std::sync::OnceLock::new();
+fn roles() -> &'static RwLock<Roles> {
+    static ROLES: OnceLock<RwLock<Roles>> = OnceLock::new();
     ROLES.get_or_init(Default::default)
 }
 
-fn options_key<T>(opts: &std::sync::Arc<T>) -> usize {
-    std::sync::Arc::as_ptr(opts).addr()
+fn options_key<T>(opts: &Arc<T>) -> usize {
+    Arc::as_ptr(opts).addr()
 }
 
 /// Record that `pool` serves `role`; a later tag of the same pool wins.
 #[cfg(feature = "tenancy")]
 pub(crate) fn tag_role<DB: sqlx::Database>(pool: &super::DbPool<DB>, role: PoolRole) {
     let opts = pool.connect_options();
-    let weak: std::sync::Weak<dyn std::any::Any + Send + Sync> =
-        std::sync::Arc::downgrade(&opts) as std::sync::Weak<_>;
-    let mut roles = roles()
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let weak: Weak<dyn Any + Send + Sync> = Arc::downgrade(&opts) as Weak<_>;
+    let mut roles = roles().write().unwrap_or_else(PoisonError::into_inner);
     roles.retain(|_, (w, _)| w.strong_count() > 0);
     roles.insert(options_key(&opts), (weak, role));
 }
@@ -2035,10 +2078,8 @@ pub(crate) fn tag_tenant_database(pool: &Pool) {
 }
 
 /// `f` of the role `opts`' pool was tagged with, under the lock: no clone.
-fn with_role_of<T, R>(opts: &std::sync::Arc<T>, f: impl FnOnce(Option<&PoolRole>) -> R) -> R {
-    let roles = roles()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+fn with_role_of<T, R>(opts: &Arc<T>, f: impl FnOnce(Option<&PoolRole>) -> R) -> R {
+    let roles = roles().read().unwrap_or_else(PoisonError::into_inner);
     f(roles.get(&options_key(opts)).map(|(_, r)| r))
 }
 
@@ -2078,27 +2119,21 @@ impl Pool {
 /// URL (~0.7 µs, 8 allocations), too dear for every [`Pool::scope_key`]. The
 /// `Weak` keeps the address from reuse while its entry stands.
 #[cfg(feature = "postgres")]
-type DialHosts =
-    std::collections::HashMap<usize, (std::sync::Weak<sqlx::postgres::PgConnectOptions>, String)>;
+type DialHosts = HashMap<usize, (Weak<sqlx::postgres::PgConnectOptions>, String)>;
 
 #[cfg(feature = "postgres")]
-fn dial_hosts() -> &'static std::sync::RwLock<DialHosts> {
-    static HOSTS: std::sync::OnceLock<std::sync::RwLock<DialHosts>> = std::sync::OnceLock::new();
+fn dial_hosts() -> &'static RwLock<DialHosts> {
+    static HOSTS: OnceLock<RwLock<DialHosts>> = OnceLock::new();
     HOSTS.get_or_init(Default::default)
 }
 
 /// Hash `opts`' [`pg_dial_host`], read once per options.
 #[cfg(feature = "postgres")]
-fn hash_pg_dial_host(
-    opts: &std::sync::Arc<sqlx::postgres::PgConnectOptions>,
-    h: &mut impl std::hash::Hasher,
-) {
+fn hash_pg_dial_host(opts: &Arc<sqlx::postgres::PgConnectOptions>, h: &mut impl Hasher) {
     use std::hash::Hash as _;
-    let key = std::sync::Arc::as_ptr(opts).addr();
+    let key = Arc::as_ptr(opts).addr();
     {
-        let hosts = dial_hosts()
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let hosts = dial_hosts().read().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, host)) = hosts.get(&key) {
             host.hash(h);
             return;
@@ -2106,11 +2141,9 @@ fn hash_pg_dial_host(
     }
     let host = pg_dial_host(opts).into_owned();
     host.hash(h);
-    let mut hosts = dial_hosts()
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut hosts = dial_hosts().write().unwrap_or_else(PoisonError::into_inner);
     hosts.retain(|_, (w, _)| w.strong_count() > 0);
-    hosts.insert(key, (std::sync::Arc::downgrade(opts), host));
+    hosts.insert(key, (Arc::downgrade(opts), host));
 }
 
 /// The host a PG pool dials: `hostaddr` when set, else `host`, as sqlx 0.8
@@ -2138,7 +2171,7 @@ pub(crate) fn pg_dial_host(o: &sqlx::postgres::PgConnectOptions) -> std::borrow:
 
 /// The schema `opts`' pool was tagged with, if it is a schema tenant's.
 #[cfg(feature = "postgres")]
-fn schema_scope(opts: &std::sync::Arc<sqlx::postgres::PgConnectOptions>) -> Option<String> {
+fn schema_scope(opts: &Arc<sqlx::postgres::PgConnectOptions>) -> Option<String> {
     with_role_of(opts, |r| match r? {
         PoolRole::Tenant(TenantPlace::Schema(s)) => Some(s.clone()),
         _ => None,
@@ -2148,6 +2181,10 @@ fn schema_scope(opts: &std::sync::Arc<sqlx::postgres::PgConnectOptions>) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "mysql")]
+    use crate::sql::MySqlPoolOptions;
+    #[cfg(all(feature = "postgres", feature = "sse", feature = "tenancy"))]
+    use crate::sql::PgPool;
 
     /// sqlx 0.9.1 keeps `hostaddr` apart from `host`; the pool dials it, so
     /// identity and server matching read it first.
@@ -2180,24 +2217,22 @@ mod tests {
         let base: sqlx::postgres::PgConnectOptions =
             "postgres://u@127.0.0.1:1/reg".parse().unwrap();
         let tenant = |schema: &str| PoolRole::Tenant(TenantPlace::Schema(schema.to_owned()));
-        let startup = crate::sql::PgPool::connect_lazy_with(
-            base.clone().options([("search_path", "\"acme\"")]),
-        );
+        let startup =
+            PgPool::connect_lazy_with(base.clone().options([("search_path", "\"acme\"")]));
         let before = Pool::pg_schema_scope(&startup);
         tag_role(&startup, tenant("acme"));
         assert_eq!(Pool::pg_schema_scope(&startup), before);
-        let set_form = crate::sql::PgPool::connect_lazy_with(base.clone());
+        let set_form = PgPool::connect_lazy_with(base.clone());
         tag_role(&set_form, tenant("acme"));
         assert_eq!(Pool::pg_schema_scope(&set_form), "|acme");
-        let db_tenant = crate::sql::PgPool::connect_lazy_with(base);
+        let db_tenant = PgPool::connect_lazy_with(base);
         tag_role(
             &db_tenant,
             PoolRole::Tenant(TenantPlace::Database("reg".into())),
         );
         assert_eq!(Pool::pg_schema_scope(&db_tenant), "|");
         // Two schema tenants on one `SET`-form base still key apart.
-        let other =
-            crate::sql::PgPool::connect_lazy_with("postgres://u@127.0.0.1:1/reg".parse().unwrap());
+        let other = PgPool::connect_lazy_with("postgres://u@127.0.0.1:1/reg".parse().unwrap());
         tag_role(&other, tenant("globex"));
         assert_ne!(
             Pool::Postgres(set_form).scope_key(),
@@ -2303,7 +2338,7 @@ mod tests {
         } else {
             "postgres://user:secret@host/db"
         };
-        let msg = Pool::connect_diagnosed(url, std::time::Duration::from_secs(1))
+        let msg = Pool::connect_diagnosed(url, Duration::from_secs(1))
             .await
             .err()
             .expect("no driver for this scheme")
@@ -2315,12 +2350,11 @@ mod tests {
     /// The detail must not echo the URL, which can carry a password.
     #[tokio::test]
     async fn a_diagnosis_for_an_unknown_scheme_does_not_echo_the_url() {
-        let msg =
-            Pool::connect_diagnosed("oracle://u:secret@h/db", std::time::Duration::from_secs(1))
-                .await
-                .err()
-                .expect("unknown scheme")
-                .to_string();
+        let msg = Pool::connect_diagnosed("oracle://u:secret@h/db", Duration::from_secs(1))
+            .await
+            .err()
+            .expect("unknown scheme")
+            .to_string();
         assert!(!msg.contains("secret"), "{msg}");
     }
 
@@ -2358,7 +2392,7 @@ mod tests {
     #[cfg(feature = "mysql")]
     #[tokio::test]
     async fn from_mysql_pool_wraps() {
-        let my = crate::sql::MySqlPoolOptions::new()
+        let my = MySqlPoolOptions::new()
             .max_connections(1)
             .connect_lazy("mysql://user:pass@localhost:1/none")
             .unwrap();
@@ -2388,7 +2422,7 @@ mod tests {
         let pool: Pool = sqlite_pool.into();
         assert_eq!(pool.backend_name(), "sqlite");
         let d = pool.dialect();
-        assert_eq!(d.kind(), crate::sql::DialectKind::Sqlite);
+        assert_eq!(d.kind(), DialectKind::Sqlite);
         assert!(d.supports_returning());
         assert_eq!(d.bool_literal(true), "1");
         assert!(pool.as_sqlite().is_some());
@@ -2402,13 +2436,13 @@ mod tests {
     #[tokio::test]
     async fn mysql_pool_dialect_is_mysql() {
         // The dialect must be MySQL's even with no server to reach.
-        let my = crate::sql::MySqlPoolOptions::new()
+        let my = MySqlPoolOptions::new()
             .max_connections(1)
             .connect_lazy("mysql://user:pass@localhost:1/none")
             .unwrap();
         let pool: Pool = my.into();
         let d = pool.dialect();
-        assert_eq!(d.kind(), crate::sql::DialectKind::Mysql);
+        assert_eq!(d.kind(), DialectKind::Mysql);
         assert_eq!(d.quote_ident("col"), "`col`");
         assert_eq!(d.placeholder(1), "?");
         assert!(!d.supports_returning());

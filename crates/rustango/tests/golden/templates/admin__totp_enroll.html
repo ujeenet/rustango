@@ -155,12 +155,13 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
       
       <div class="topbar-title">
         
-<nav class="breadcrumb" aria-label="breadcrumb">
-  <ol>
-    <li><a href="/">Admin</a></li>
-  </ol>
-</nav>
-
+        <nav class="breadcrumb" aria-label="breadcrumb">
+          <ol>
+            <li><a href="/">Admin</a></li>
+            
+          </ol>
+        </nav>
+        
         
 <h1>Two-factor authentication</h1>
 <p class="meta"><span class="badge b-neutral">Not enabled</span></p>
@@ -244,8 +245,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
       <input type="hidden" name="csrf_token" value="TOKEN">
       <label>
         Verification code
-        <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
-               pattern="[0-9]*" maxlength="8" placeholder="123456" autofocus required>
+        <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" placeholder="123456" autofocus required>
       </label>
       <button type="submit" class="btn btn-primary">Enable two-factor</button>
     </form>

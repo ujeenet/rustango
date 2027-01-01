@@ -2,6 +2,8 @@
 //! Unit tests for #[derive(Serializer)] — no database required.
 
 use rustango::api::serializer::ModelSerializer;
+use rustango::forms::FormErrors;
+use rustango::sql::Auto;
 use rustango::Serializer;
 
 // ------------------------------------------------------------------ Fixtures
@@ -10,7 +12,7 @@ use rustango::Serializer;
 #[rustango(table = "posts")]
 pub struct Post {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     pub title: String,
     pub body: String,
     pub view_count: i64,
@@ -18,7 +20,7 @@ pub struct Post {
 
 fn post(id: i64, title: &str, body: &str, views: i64) -> Post {
     Post {
-        id: rustango::sql::Auto::Set(id),
+        id: Auto::Set(id),
         title: title.to_owned(),
         body: body.to_owned(),
         view_count: views,
@@ -184,8 +186,8 @@ struct ValidatedSerializer {
 }
 
 impl ValidatedSerializer {
-    pub fn validate(&self) -> Result<(), rustango::forms::FormErrors> {
-        let mut errors = rustango::forms::FormErrors::default();
+    pub fn validate(&self) -> Result<(), FormErrors> {
+        let mut errors = FormErrors::default();
         if self.title.is_empty() {
             errors.add("title", "title cannot be empty");
         }
@@ -223,6 +225,7 @@ fn custom_validate_passes_with_title() {
 mod openapi_auto_derive {
     use super::*;
     use rustango::api::openapi::{OpenApiSchema, Schema};
+    use rustango::sql::Point;
     use serde_json::Value;
 
     fn schema_value<S: OpenApiSchema>() -> Value {
@@ -312,7 +315,7 @@ mod openapi_auto_derive {
         #[serializer(skip)]
         pub price: rust_decimal::Decimal,
         #[serializer(skip)]
-        pub location: Option<rustango::sql::Point>,
+        pub location: Option<Point>,
     }
 
     /// Decimal and Point fields compile, in the shapes serde writes.
@@ -324,7 +327,7 @@ mod openapi_auto_derive {
         let loc = &v["properties"]["location"];
         assert_eq!(loc["properties"]["x"]["type"], "number");
         assert_eq!(loc["properties"]["srid"]["type"], "integer");
-        let json = serde_json::to_value(rustango::sql::Point::new(1.0, 2.0)).unwrap();
+        let json = serde_json::to_value(Point::new(1.0, 2.0)).unwrap();
         for key in json.as_object().unwrap().keys() {
             assert!(loc["properties"][key].is_object(), "{key}: {loc}");
         }
@@ -607,6 +610,8 @@ mod declarative_validators {
     use rustango::api::serializer::ModelSerializer;
     use rustango::sql::Auto;
     use rustango::Serializer;
+    #[cfg(feature = "openapi")]
+    use serde_json::json;
 
     #[derive(rustango::Model, Clone)]
     #[rustango(table = "dv_widget")]
@@ -720,12 +725,12 @@ mod declarative_validators {
         let v = serde_json::to_value(DvPostSer::openapi_schema()).unwrap();
         assert_eq!(
             v["properties"]["status"]["enum"],
-            serde_json::json!(["draft", "live"]),
+            json!(["draft", "live"]),
             "{v}"
         );
         assert_eq!(
             v["properties"]["tag"]["enum"],
-            serde_json::json!(["a", "b", null]),
+            json!(["a", "b", null]),
             "{v}"
         );
     }
@@ -738,7 +743,7 @@ mod declarative_validators {
 #[allow(non_snake_case)]
 pub struct Kind {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     pub r#type: String,
     #[rustango(index, max_length = 64)]
     pub userName: String,
@@ -760,7 +765,7 @@ fn raw_idents_and_field_index_columns() {
     let index = &Kind::SCHEMA.indexes[0];
     assert_eq!(index.columns, &["userName"]);
     let k = Kind {
-        id: rustango::sql::Auto::Set(1),
+        id: Auto::Set(1),
         r#type: "a".into(),
         userName: "u".into(),
     };

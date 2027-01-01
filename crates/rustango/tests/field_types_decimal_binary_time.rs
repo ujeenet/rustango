@@ -4,7 +4,12 @@
 //! ORM-extractability principle: all new types live in `core/` + per-
 //! dialect emitters under `sql/`. No tenancy / admin / forms coupling.
 
+use chrono::NaiveTime;
 use rust_decimal::Decimal;
+#[cfg(feature = "forms")]
+use rustango::core::FieldSchema;
+#[cfg(feature = "forms")]
+use rustango::forms::parse_form_value;
 use std::str::FromStr;
 
 use rustango::core::{FieldType, SqlValue};
@@ -44,7 +49,7 @@ fn sql_value_from_binary() {
 
 #[test]
 fn sql_value_from_time() {
-    let t = chrono::NaiveTime::from_hms_opt(14, 30, 45).unwrap();
+    let t = NaiveTime::from_hms_opt(14, 30, 45).unwrap();
     let v: SqlValue = t.into();
     assert_eq!(v, SqlValue::Time(t));
     assert_eq!(v.field_type(), Some(FieldType::Time));
@@ -58,7 +63,7 @@ fn sql_value_display_strings() {
         SqlValue::Binary(vec![1, 2, 3, 4]).to_display_string(),
         "<binary 4 bytes>"
     );
-    let t = chrono::NaiveTime::from_hms_opt(9, 5, 0).unwrap();
+    let t = NaiveTime::from_hms_opt(9, 5, 0).unwrap();
     assert_eq!(SqlValue::Time(t).to_display_string(), "09:05:00");
 }
 
@@ -106,8 +111,6 @@ fn postgres_null_cast_decimal_binary_time() {
 #[test]
 #[cfg(feature = "forms")]
 fn form_parser_decimal() {
-    use rustango::core::FieldSchema;
-    use rustango::forms::parse_form_value;
     let f = FieldSchema::new("amount", "amount", FieldType::Decimal);
     let v = parse_form_value(&f, Some("123.45")).unwrap();
     assert!(matches!(v, SqlValue::Decimal(d) if d == Decimal::from_str("123.45").unwrap()));
@@ -119,8 +122,6 @@ fn form_parser_decimal() {
 #[test]
 #[cfg(feature = "forms")]
 fn form_parser_binary_hex() {
-    use rustango::core::FieldSchema;
-    use rustango::forms::parse_form_value;
     let f = FieldSchema::new("blob", "blob", FieldType::Binary);
     let v = parse_form_value(&f, Some("deadbeef")).unwrap();
     assert!(matches!(v, SqlValue::Binary(b) if b == vec![0xde, 0xad, 0xbe, 0xef]));
@@ -134,8 +135,6 @@ fn form_parser_binary_hex() {
 #[test]
 #[cfg(feature = "forms")]
 fn form_parser_time() {
-    use rustango::core::FieldSchema;
-    use rustango::forms::parse_form_value;
     let f = FieldSchema::new("opens_at", "opens_at", FieldType::Time);
     // Full HH:MM:SS form.
     let v = parse_form_value(&f, Some("14:30:45")).unwrap();
@@ -147,7 +146,7 @@ fn form_parser_time() {
     let SqlValue::Time(t) = v else {
         panic!("expected Time");
     };
-    assert_eq!(t, chrono::NaiveTime::from_hms_opt(9, 5, 0).unwrap());
+    assert_eq!(t, NaiveTime::from_hms_opt(9, 5, 0).unwrap());
 
     // Malformed → reject.
     assert!(parse_form_value(&f, Some("25:00:00")).is_err());

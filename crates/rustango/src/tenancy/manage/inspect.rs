@@ -8,15 +8,16 @@
 //! No new queries: `provision_store` and `crate::orm::audit` already answer
 //! these for the console pages, and these verbs render the same rows.
 
+use super::args;
+use crate::orm::audit;
 use std::io::Write;
 
-use crate::cli_args::ArgError;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::provision_store;
 use crate::tenancy::TenantDb;
 
-use super::args::{next_value, positionals};
+use super::args::{ask_required, parse, Parsed, Spec};
 
 /// Rows a page-less terminal can still scroll back through.
 const DEFAULT_LIMIT: i64 = 20;
@@ -43,21 +44,21 @@ fn one_of(raw: &str, flag: &str, allowed: &[&str]) -> Result<String, TenancyErro
     if allowed.contains(&raw) {
         return Ok(raw.to_owned());
     }
-    Err(super::args::usage_error(format!(
+    Err(args::usage_error(format!(
         "`{raw}` is not a {flag} value — try {}",
         allowed.join(", ")
     )))
 }
 
-fn parse_limit<'a, I: Iterator<Item = &'a String>>(
-    iter: &mut I,
-    flag: &str,
-) -> Result<i64, TenancyError> {
-    let raw = next_value(iter, flag)?;
-    raw.parse::<i64>()
-        .ok()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| super::args::usage_error(format!("{flag} expects a positive integer")))
+fn parse_limit(parsed: &Parsed) -> Result<i64, TenancyError> {
+    match parsed.value("--limit")? {
+        None => Ok(DEFAULT_LIMIT),
+        Some(raw) => raw
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| args::usage_error("--limit expects a positive integer".into())),
+    }
 }
 
 /// `Auto<DateTime>` is unset until the row round-trips; a run read back
@@ -83,26 +84,27 @@ pub(super) async fn list_runs<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let mut limit = DEFAULT_LIMIT;
-    let mut kind: Option<String> = None;
-    let mut state: Option<String> = None;
-    let mut iter = args.iter();
-    while let Some(flag) = iter.next() {
-        match flag.as_str() {
-            "--limit" => limit = parse_limit(&mut iter, "--limit")?,
-            // Validated, not passed through: a typo would print "(no runs)",
-            // which reads as "there are none".
-            "--kind" => kind = Some(one_of(&next_value(&mut iter, "--kind")?, "--kind", KINDS)?),
-            "--state" => {
-                state = Some(one_of(
-                    &next_value(&mut iter, "--state")?,
-                    "--state",
-                    STATES,
-                )?);
-            }
-            other => return Err(ArgError::unexpected("list-runs", other, LIST_RUNS_USAGE).into()),
-        }
-    }
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "list-runs",
+            usage: LIST_RUNS_USAGE,
+            switches: &[],
+            valued: &["--limit", "--kind", "--state"],
+            max_positionals: 0,
+        },
+    )?;
+    let limit = parse_limit(&parsed)?;
+    // Validated, not passed through: a typo would print "(no runs)",
+    // which reads as "there are none".
+    let kind = parsed
+        .value("--kind")?
+        .map(|v| one_of(v, "--kind", KINDS))
+        .transpose()?;
+    let state = parsed
+        .value("--state")?
+        .map(|v| one_of(v, "--state", STATES))
+        .transpose()?;
 
     // Filtered in the query, not on the page: filtering the newest N would
     // report "none" whenever the newest N happen to be a different kind.
@@ -147,10 +149,20 @@ pub(super) async fn show_run<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let [raw] = positionals(args, "show-run", "show-run <id>")?;
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "show-run",
+            usage: "show-run <id>",
+            switches: &[],
+            valued: &[],
+            max_positionals: 1,
+        },
+    )?;
+    let raw = ask_required(&parsed, 0, "Run id: ", "show-run <id>")?;
     let run_id = raw
         .parse::<i64>()
-        .map_err(|_| super::args::usage_error(format!("`{raw}` is not a run id")))?;
+        .map_err(|_| args::usage_error(format!("`{raw}` is not a run id")))?;
 
     let registry = pools.registry_pool();
     let run = provision_store::run_by_id(&registry, run_id)
@@ -212,32 +224,32 @@ pub(super) async fn audit_log<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let mut limit = DEFAULT_LIMIT;
-    let mut filter = crate::orm::audit::AuditFilter {
-        entity_table: None,
-        entity_pk: None,
-        operation: None,
-        source: None,
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "audit-log",
+            usage: AUDIT_LOG_USAGE,
+            switches: &[],
+            valued: &["--limit", "--table", "--pk", "--operation", "--source"],
+            max_positionals: 0,
+        },
+    )?;
+    let limit = parse_limit(&parsed)?;
+    let given = |flag| Ok::<_, TenancyError>(parsed.value(flag)?.map(str::to_owned));
+    let filter = crate::orm::audit::AuditFilter {
+        entity_table: given("--table")?,
+        entity_pk: given("--pk")?,
+        operation: given("--operation")?,
+        source: given("--source")?,
     };
-    let mut iter = args.iter();
-    while let Some(flag) = iter.next() {
-        match flag.as_str() {
-            "--limit" => limit = parse_limit(&mut iter, "--limit")?,
-            "--table" => filter.entity_table = Some(next_value(&mut iter, "--table")?),
-            "--pk" => filter.entity_pk = Some(next_value(&mut iter, "--pk")?),
-            "--operation" => filter.operation = Some(next_value(&mut iter, "--operation")?),
-            "--source" => filter.source = Some(next_value(&mut iter, "--source")?),
-            other => return Err(ArgError::unexpected("audit-log", other, AUDIT_LOG_USAGE).into()),
-        }
-    }
 
     // The registry's log, matching the console page: tenant-side rows are
     // the tenant's own history and have their own viewer.
     let registry = pools.registry_pool();
-    let total = crate::orm::audit::count(&registry, &filter)
+    let total = audit::count(&registry, &filter)
         .await
         .map_err(|e| TenancyError::Validation(e.to_string()))?;
-    let rows = crate::orm::audit::list(&registry, &filter, limit, 0)
+    let rows = audit::list(&registry, &filter, limit, 0)
         .await
         .map_err(|e| TenancyError::Validation(e.to_string()))?;
 
@@ -283,16 +295,19 @@ mod tests {
 
     #[test]
     fn a_limit_must_be_a_positive_integer() {
+        let limit = |v: &str| {
+            let spec = Spec {
+                verb: "v",
+                usage: "v",
+                switches: &[],
+                valued: &["--limit"],
+                max_positionals: 0,
+            };
+            parse_limit(&parse(&["--limit".to_owned(), v.to_owned()], &spec)?)
+        };
         for bad in ["0", "-1", "lots"] {
-            let args = vec![bad.to_owned()];
-            let mut it = args.iter();
-            assert!(
-                parse_limit(&mut it, "--limit").is_err(),
-                "`{bad}` should be refused"
-            );
+            assert!(limit(bad).is_err(), "`{bad}` should be refused");
         }
-        let args = vec!["50".to_owned()];
-        let mut it = args.iter();
-        assert_eq!(parse_limit(&mut it, "--limit").expect("ok"), 50);
+        assert_eq!(limit("50").expect("ok"), 50);
     }
 }

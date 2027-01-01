@@ -42,6 +42,7 @@
 //! clone of the context. To run work in parallel, or to keep a panic from
 //! stopping the chain, use `tokio::spawn`.
 
+use crate::sql::Pool;
 use std::any::Any;
 use std::collections::HashMap;
 use std::future::Future;
@@ -69,7 +70,7 @@ pub struct PreMigrateContext {
     /// file-based migrations. One receiver can branch on it.
     pub source: &'static str,
     /// The pool the run migrates: the tenant's for a tenant run.
-    pub pool: crate::sql::Pool,
+    pub pool: Pool,
     /// The tenant's slug; `None` for a registry or single-database run.
     pub tenant: Option<String>,
 }
@@ -77,7 +78,7 @@ pub struct PreMigrateContext {
 impl PreMigrateContext {
     /// A context for a custom runner's [`send_pre_migrate`].
     #[must_use]
-    pub fn new(source: &'static str, pool: crate::sql::Pool, tenant: Option<String>) -> Self {
+    pub fn new(source: &'static str, pool: Pool, tenant: Option<String>) -> Self {
         Self {
             source,
             pool,
@@ -95,7 +96,7 @@ pub struct PostMigrateContext {
     /// walk, which has no per-migration names.
     pub applied: Vec<String>,
     /// The pool the run migrated: the tenant's for a tenant run.
-    pub pool: crate::sql::Pool,
+    pub pool: Pool,
     /// The tenant's slug; `None` for a registry or single-database run.
     pub tenant: Option<String>,
 }
@@ -106,7 +107,7 @@ impl PostMigrateContext {
     pub fn new(
         source: &'static str,
         applied: Vec<String>,
-        pool: crate::sql::Pool,
+        pool: Pool,
         tenant: Option<String>,
     ) -> Self {
         Self {

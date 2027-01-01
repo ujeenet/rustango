@@ -3,19 +3,20 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit"))]
 
+use std::fmt;
 use std::time::Duration;
 
 use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::core::Column as _;
-use rustango::sql::{FetcherPool as _, Pool};
+use rustango::sql::{DialectKind, FetcherPool as _, Pool};
 use rustango::tenancy::manage::api::{create_tenant, CreateTenantOpts};
 use rustango::tenancy::org_edit::{apply, OrgPatch};
 use rustango::tenancy::{add_host, HostError, OrgHost, TenancyError, TenantPools};
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 
 async fn setup(pool: &Pool) {
     // Shared registry tables: create what is missing, never drop them.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
 }
@@ -62,10 +63,10 @@ async fn org(pool: &Pool, slug: &str) -> i64 {
 
 /// As [`org`], with an optional base host.
 async fn org_with_host(pool: &Pool, slug: &str, host: Option<String>) -> i64 {
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.to_owned();
         o.display_name = slug.to_owned();
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.backend_kind = BackendKind::Sqlite;
         o.database_url = Some("sqlite::memory:".into());
         o.host_pattern = host;
     });
@@ -98,7 +99,7 @@ async fn base_host(pool: &Pool, slug: &str) -> Option<String> {
     orgs.into_iter().next().and_then(|o| o.host_pattern)
 }
 
-fn refused<T: std::fmt::Debug>(r: &Result<T, TenancyError>) {
+fn refused<T: fmt::Debug>(r: &Result<T, TenancyError>) {
     assert!(
         matches!(r, Err(TenancyError::Validation(m)) if m.contains("already used")),
         "{r:?}"
@@ -154,7 +155,7 @@ async fn create_refuses_a_host_claimed_meanwhile(pool: &Pool) {
 }
 
 /// Exactly one of two results won; the other is the "taken" refusal.
-fn one_wins<T: std::fmt::Debug, E: std::fmt::Debug>(
+fn one_wins<T: fmt::Debug, E: fmt::Debug>(
     a: &Result<T, E>,
     b: &Result<T, E>,
     taken: impl Fn(&E) -> bool,
@@ -253,9 +254,9 @@ async fn two_port_claims_at_once_one_wins(pool: &Pool) {
 
 fn port_offset(pool: &Pool) -> u32 {
     match pool.dialect().kind() {
-        rustango::sql::DialectKind::Postgres => 10_000,
-        rustango::sql::DialectKind::Mysql => 20_000,
-        rustango::sql::DialectKind::Sqlite => 30_000,
+        DialectKind::Postgres => 10_000,
+        DialectKind::Mysql => 20_000,
+        DialectKind::Sqlite => 30_000,
         _ => unreachable!("unhandled variant"),
     }
 }

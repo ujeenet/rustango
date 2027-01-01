@@ -16,7 +16,7 @@ mod secrets;
 use std::time::Duration;
 
 use rustango::email::smtp::{SmtpMailer, TlsMode};
-use rustango::email::{Email, Mailer};
+use rustango::email::{Email, MailError, Mailer};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -296,10 +296,7 @@ async fn smtp_mailer_refuses_a_custom_envelope_header() {
         .body("b")
         .header("bcc", "eve@example.com");
     let err = mailer.send(&email).await.expect_err("reserved header");
-    assert!(
-        matches!(err, rustango::email::MailError::BadHeader(_)),
-        "{err}"
-    );
+    assert!(matches!(err, MailError::BadHeader(_)), "{err}");
 }
 
 /// CRLF in a custom header value cannot smuggle in another header.
@@ -317,10 +314,7 @@ async fn smtp_mailer_refuses_crlf_in_a_custom_header() {
         .body("b")
         .header("X-Tag", "a\r\nBcc: eve@example.com");
     let err = mailer.send(&email).await.expect_err("crlf header");
-    assert!(
-        matches!(err, rustango::email::MailError::BadHeader(_)),
-        "{err}"
-    );
+    assert!(matches!(err, MailError::BadHeader(_)), "{err}");
 }
 
 /// A 5xx is final, a 4xx is worth a retry.
@@ -369,9 +363,6 @@ async fn an_smtp_auth_failure_is_not_a_rejection() {
         .await
         .expect("send within timeout")
         .expect_err("auth refused");
-    assert!(
-        matches!(err, rustango::email::MailError::Transport(_)),
-        "{err}"
-    );
+    assert!(matches!(err, MailError::Transport(_)), "{err}");
     assert!(err.to_string().contains("535"), "{err}");
 }

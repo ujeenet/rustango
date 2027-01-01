@@ -14,7 +14,7 @@ use rustango::sql::{
     raw_query_pool, raw_query_rows, AtomicOptions, Auto, DialectKind, ExecError, FetcherPool as _,
     Isolation, Pool, RetryError, RetryOptions, UpdaterPool as _,
 };
-use rustango::{tri_dialect_test, Model};
+use rustango::{sql, tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "rawh_note")]
@@ -289,7 +289,7 @@ async fn lose(p: &Pool, other: &Pool) -> ExecError {
             .await
             .unwrap();
     }
-    let mut holder = rustango::sql::write_transaction(other).await.unwrap();
+    let mut holder = sql::write_transaction(other).await.unwrap();
     raw_execute_tx(touch, vec![], &mut holder).await.unwrap();
     let e = raw_execute_pool(touch, vec![], p).await.unwrap_err();
     holder.rollback().await.unwrap();
@@ -411,7 +411,7 @@ async fn an_open_block_is_never_retried_inside(pool: &Pool) {
     let outer = AtomicOptions::new()
         .isolation(Isolation::RepeatableRead)
         .deferred();
-    let r: Result<(), _> = rustango::sql::atomic_with(&p, outer, |_tx| {
+    let r: Result<(), _> = sql::atomic_with(&p, outer, |_tx| {
         Box::pin(async move {
             atomic_retry(&q, plain(), |_sp| {
                 n.fetch_add(1, Ordering::SeqCst);
@@ -428,21 +428,20 @@ async fn an_open_block_is_never_retried_inside(pool: &Pool) {
 
     // A deferred block that did nothing holds no lock.
     let (q, other, n) = (p.clone(), pool.clone(), runs.clone());
-    let r: Result<(), _> =
-        rustango::sql::atomic_with(pool, AtomicOptions::new().deferred(), |_tx| {
-            Box::pin(async move {
-                atomic_retry(&q, quick(5), |_sp| {
-                    n.fetch_add(1, Ordering::SeqCst);
-                    let (q, other) = (q.clone(), other.clone());
-                    Box::pin(async move {
-                        let third = impatient(&other).await;
-                        Err(lose(&q, &third).await)
-                    })
+    let r: Result<(), _> = sql::atomic_with(pool, AtomicOptions::new().deferred(), |_tx| {
+        Box::pin(async move {
+            atomic_retry(&q, quick(5), |_sp| {
+                n.fetch_add(1, Ordering::SeqCst);
+                let (q, other) = (q.clone(), other.clone());
+                Box::pin(async move {
+                    let third = impatient(&other).await;
+                    Err(lose(&q, &third).await)
                 })
-                .await
             })
+            .await
         })
-        .await;
+    })
+    .await;
     assert!(r.unwrap_err().is_transient());
     assert_eq!(runs.load(Ordering::SeqCst), 1, "another pool");
 }

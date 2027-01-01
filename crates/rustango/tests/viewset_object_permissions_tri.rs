@@ -4,14 +4,20 @@
 #![cfg(all(feature = "admin", feature = "tenancy"))]
 
 use axum::body::Body;
+use axum::http::request::Parts;
 use axum::http::{Request, StatusCode};
+use axum::{Extension, Router};
 use rustango::api::viewset::ViewSet;
 use rustango::auth::user::User;
 use rustango::auth::AuthenticatedUser;
-use rustango::core::{Filter, Model as _, Op, SqlValue};
-use rustango::sql::{Auto, FetcherPool as _, Pool};
-use rustango::tri_dialect_test;
+use rustango::core::{Filter, Model as _, Op, SqlValue, WhereExpr};
+use rustango::sql::{Auto, DialectKind, FetcherPool as _, Pool};
+use rustango::testkit::assertions::QueryCounter;
+use rustango::testkit::matrix;
+use rustango::{sql, testkit, tri_dialect_test};
 use serde_json::{json, Value};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 use tower::ServiceExt as _;
 
 #[derive(rustango::Model, Debug, Clone)]
@@ -82,13 +88,13 @@ pub struct Card {
 fn title(row: Option<&Value>) -> &str {
     row.and_then(|r| r["title"].as_str()).unwrap_or("")
 }
-fn view(_: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+fn view(_: &Parts, row: Option<&Value>) -> bool {
     !title(row).starts_with("hidden")
 }
-fn change(_: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+fn change(_: &Parts, row: Option<&Value>) -> bool {
     !title(row).starts_with("locked")
 }
-fn delete(_: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+fn delete(_: &Parts, row: Option<&Value>) -> bool {
     !title(row).starts_with("keep")
 }
 rustango::register_object_permission!("vop_doc", "view", view);
@@ -96,7 +102,7 @@ rustango::register_object_permission!("vop_doc", "change", change);
 rustango::register_object_permission!("vop_doc", "delete", delete);
 rustango::register_object_permission!("vop_soft", "delete", delete);
 
-fn owner_one(_: &axum::http::request::Parts) -> Vec<Filter> {
+fn owner_one(_: &Parts) -> Vec<Filter> {
     vec![Filter::new("owner_id", Op::Eq, SqlValue::I64(1))]
 }
 rustango::register_queryset_scope!("vop_scoped", owner_one);
@@ -124,44 +130,39 @@ pub struct Comment {
 }
 rustango::register_queryset_scope!("vop_comment", owner_one);
 
-static FLIPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-fn flip(_: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+static FLIPPED: AtomicBool = AtomicBool::new(false);
+fn flip(_: &Parts, row: Option<&Value>) -> bool {
     use std::sync::atomic::Ordering;
     title(row) != "flip" || !FLIPPED.swap(true, Ordering::SeqCst)
 }
 rustango::register_object_permission!("vop_flip", "view", flip);
 
-fn not_secret(_: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+fn not_secret(_: &Parts, row: Option<&Value>) -> bool {
     row.is_none_or(|r| r["name"] != "secret")
 }
 rustango::register_object_permission!("vop_label", "view", not_secret);
 
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
-    rustango::testkit::matrix::fresh_table::<Doc>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Soft>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Flip>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Owned>(pool).await;
+    matrix::fresh_table::<Doc>(pool).await;
+    matrix::fresh_table::<Soft>(pool).await;
+    matrix::fresh_table::<Flip>(pool).await;
+    matrix::fresh_table::<Owned>(pool).await;
     // The FK owners go first so their target can be dropped.
-    rustango::testkit::matrix::drop_table(pool, "vop_card").await;
-    rustango::testkit::matrix::drop_table(pool, "vop_scoped").await;
-    rustango::testkit::matrix::drop_table(pool, "vop_comment").await;
-    rustango::testkit::matrix::fresh_table::<Topic>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Comment>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Label>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Card>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Scoped>(pool).await;
+    matrix::drop_table(pool, "vop_card").await;
+    matrix::drop_table(pool, "vop_scoped").await;
+    matrix::drop_table(pool, "vop_comment").await;
+    matrix::fresh_table::<Topic>(pool).await;
+    matrix::fresh_table::<Comment>(pool).await;
+    matrix::fresh_table::<Label>(pool).await;
+    matrix::fresh_table::<Card>(pool).await;
+    matrix::fresh_table::<Scoped>(pool).await;
 }
 
-async fn send(
-    app: &axum::Router,
-    method: &str,
-    uri: &str,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
+async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
     let mut req = Request::builder().method(method).uri(uri);
     let body = match body {
         Some(b) => {
@@ -203,7 +204,7 @@ fn titles_of(body: &Value) -> Vec<String> {
         .collect()
 }
 
-fn doc_app(pool: &Pool, vs: impl FnOnce(ViewSet) -> ViewSet) -> axum::Router {
+fn doc_app(pool: &Pool, vs: impl FnOnce(ViewSet) -> ViewSet) -> Router {
     vs(ViewSet::for_model(Doc::SCHEMA, &["id", "title"]).allow_anonymous())
         .router("/docs", pool.clone())
 }
@@ -515,10 +516,10 @@ async fn a_bulk_create_reads_each_fk_target_once(pool: &Pool) {
     };
     let count = |body| {
         let app = app.clone();
-        rustango::testkit::assertions::QueryCounter::scope(async move {
+        QueryCounter::scope(async move {
             let (status, body) = send(&app, "POST", "/scoped", body).await;
             assert_eq!(status, StatusCode::CREATED, "{body}");
-            rustango::testkit::assertions::QueryCounter::current()
+            QueryCounter::current()
         })
     };
     let unlinked = count(bulk([None; 4])).await;
@@ -535,7 +536,7 @@ async fn a_bulk_create_reads_each_fk_target_once(pool: &Pool) {
 /// does not skip this framework rule. The agent case needs a tenant route; it
 /// lives in `viewset_object_permissions_tenancy_sqlite_live`.
 async fn a_superuser_row_needs_an_api_superuser(pool: &Pool) {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = format!("vop{}", std::process::id());
     u.is_superuser = true;
     u.insert(pool).await.expect("seed");
@@ -555,7 +556,7 @@ async fn a_superuser_row_needs_an_api_superuser(pool: &Pool) {
     for skip in [false, true] {
         let app = vs(skip)
             .router("/users", pool.clone())
-            .layer(axum::Extension(member.clone()));
+            .layer(Extension(member.clone()));
         assert_eq!(
             send(&app, "PATCH", &uri, patch()).await.0,
             StatusCode::FORBIDDEN,
@@ -569,7 +570,7 @@ async fn a_superuser_row_needs_an_api_superuser(pool: &Pool) {
     }
     let app = vs(false)
         .router("/users", pool.clone())
-        .layer(axum::Extension(superuser));
+        .layer(Extension(superuser));
     let (status, body) = send(&app, "PATCH", &uri, patch()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
@@ -647,8 +648,8 @@ pub struct Owned {
 fn owner_seven(
     _: &std::collections::HashMap<String, String>,
     _: &'static rustango::core::ModelSchema,
-) -> Vec<rustango::core::WhereExpr> {
-    vec![rustango::core::WhereExpr::Predicate(Filter::new(
+) -> Vec<WhereExpr> {
+    vec![WhereExpr::Predicate(Filter::new(
         "owner_id",
         Op::Eq,
         SqlValue::I64(7),
@@ -658,17 +659,23 @@ fn owner_seven(
 /// A rule checked at COMMIT answers as one checked by the INSERT does.
 /// Only PG has such a unique rule.
 async fn a_duplicate_found_at_commit_is_a_409(pool: &Pool) {
-    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() != DialectKind::Postgres {
         return;
     }
     let rule = "ALTER TABLE vop_doc ADD UNIQUE (title) DEFERRABLE INITIALLY DEFERRED";
-    rustango::sql::raw_execute_pool(rule, vec![], pool)
+    sql::raw_execute_pool(rule, vec![], pool)
         .await
         .expect("deferred rule");
     docs(pool, &["taken"]).await;
     let app = doc_app(pool, |v| v);
-    let (status, body) = send(&app, "POST", "/docs", Some(json!({ "title": "taken" }))).await;
+    let taken = json!({ "title": "taken" });
+    let (status, body) = send(&app, "POST", "/docs", Some(taken.clone())).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let bulk = json!([{ "title": "free" }, taken]);
+    let (bulk, _) = send(&app, "POST", "/docs", Some(bulk)).await;
+    let other = docs(pool, &["other"]).await[0];
+    let (update, _) = send(&app, "PATCH", &format!("/docs/{other}"), Some(taken)).await;
+    assert_eq!([bulk, update], [StatusCode::CONFLICT; 2], "bulk, update");
 }
 
 /// A create the "view" hook would hide is refused and rolled back; one only a
@@ -735,29 +742,28 @@ async fn a_hidden_row_is_404_before_its_fk_check(pool: &Pool) {
 /// A concurrent edit is judged after it lands: the hooks read the row
 /// locked in the write's transaction. SQLite already serializes writers.
 async fn a_concurrent_edit_is_judged_after_it_lands(pool: &Pool) {
-    use rustango::core::{Assignment, UpdateQuery, WhereExpr};
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    use rustango::core::Assignment;
+    use rustango::core::UpdateQuery;
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return;
     }
     let ids = docs(pool, &["open-1", "open-2"]).await;
     let app = doc_app(pool, |v| v);
     for (id, title, method) in [(ids[0], "locked-1", "PATCH"), (ids[1], "keep-2", "DELETE")] {
-        let mut tx = rustango::sql::write_transaction(pool).await.expect("tx");
+        let mut tx = sql::write_transaction(pool).await.expect("tx");
         let edit = UpdateQuery::new(
             Doc::SCHEMA,
             vec![Assignment::new("title", SqlValue::from(title))],
             WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
         );
-        rustango::sql::update_tx(&edit, &mut tx)
-            .await
-            .expect("edit");
+        sql::update_tx(&edit, &mut tx).await.expect("edit");
         let app = app.clone();
         let uri = format!("/docs/{id}");
         let call = tokio::spawn(async move {
             let body = (method == "PATCH").then(|| json!({ "title": "x" }));
             send(&app, method, &uri, body).await.0
         });
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
         tx.commit().await.expect("commit");
         assert_eq!(call.await.unwrap(), StatusCode::FORBIDDEN, "{method}");
     }
@@ -779,7 +785,7 @@ async fn a_pending_body_holds_no_lock(pool: &Pool) {
         .body(body)
         .unwrap();
     let call = tokio::spawn(doc_app(pool, |v| v).oneshot(req));
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
     let mut doc = Doc::objects()
         .filter("id", id)
         .fetch(pool)
@@ -787,7 +793,7 @@ async fn a_pending_body_holds_no_lock(pool: &Pool) {
         .unwrap()
         .remove(0);
     doc.title = "open-other".into();
-    let saved = tokio::time::timeout(std::time::Duration::from_secs(3), doc.save(pool)).await;
+    let saved = tokio::time::timeout(Duration::from_secs(3), doc.save(pool)).await;
     assert!(
         matches!(saved, Ok(Ok(_))),
         "a pending body held the write lock: {saved:?}"

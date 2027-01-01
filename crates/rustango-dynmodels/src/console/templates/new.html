@@ -7,9 +7,7 @@
 {# Enter in a field presses the first button: it must be the one that saves. #}
 <button type="submit" name="_save" value="1" class="sr-only" tabindex="-1" aria-hidden="true">Create table</button>
 <style nonce="{{ nonce }}">
-@supports selector(:has(*)) { .dyn-line:not(:has(option[value=link]:checked)) .only-link { display: none; } }
-@supports selector(:has(*)) { .dyn-line:not(:has(option[value=text]:checked, option[value=long_text]:checked)) .only-text:has(textarea:placeholder-shown) { display: none; } }
-.only-text textarea { min-height: 0; field-sizing: content; }
+{% include "line_rules.html" %}.only-text textarea { min-height: 0; field-sizing: content; }
 </style>
 <div class="record-main">
 <fieldset class="form-fieldset">
@@ -35,12 +33,7 @@
   {% endfor %}
   <div class="card-body"><button type="submit" name="_add_line" value="1" class="btn btn-secondary btn-sm" formnovalidate>Add a column</button></div>
 </fieldset>
-{% if sharing %}
-<fieldset class="form-fieldset">
-  <legend>Who may see and edit this</legend>
-  {% include "sharing.html" %}
-</fieldset>
-{% endif %}
+{% include "sharing_box.html" %}
 </div>
 <div class="action-row form-submit-row savebar">
   <a class="btn btn-ghost" href="{{ base }}">Cancel</a>

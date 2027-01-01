@@ -6,6 +6,7 @@
 //! the point fire once across every process.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{env, fs};
 
 /// The point and the count to pause at, `<point>:<n>`.
 pub(crate) const PAUSE: &str = "RUSTANGO_MV2_PAUSE";
@@ -35,7 +36,7 @@ pub(crate) async fn reached(point: Point) {
     let n = match point {
         Point::MidBatch => MID_BATCH.fetch_add(1, Ordering::SeqCst),
     };
-    let (Ok(spec), Ok(file)) = (std::env::var(PAUSE), std::env::var(PAUSE_FILE)) else {
+    let (Ok(spec), Ok(file)) = (env::var(PAUSE), env::var(PAUSE_FILE)) else {
         return;
     };
     if spec != format!("{}:{n}", point.name()) {
@@ -53,8 +54,8 @@ pub(crate) async fn reached(point: Point) {
     // Written whole, then renamed: the harness never reads half a pid.
     let tmp = format!("{file}.tmp");
     let marker = std::path::Path::new(&file);
-    if std::fs::write(&tmp, std::process::id().to_string())
-        .and_then(|()| std::fs::rename(&tmp, marker))
+    if fs::write(&tmp, std::process::id().to_string())
+        .and_then(|()| fs::rename(&tmp, marker))
         .is_err()
     {
         return;

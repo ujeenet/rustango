@@ -1,5 +1,8 @@
 //! The built-in `manage` verbs, and the hint for a mistyped one.
 
+use crate::migrate;
+use crate::migrate::MigrateError;
+
 /// The verbs a single-database project dispatches: `Cli` and `manage::migrate`.
 /// Includes verbs this build's features drop.
 pub(crate) const SINGLE_DB_VERBS: &[&str] = &[
@@ -85,12 +88,8 @@ pub(crate) const ENGINE_V1_VERBS: &[&str] = &[
 ///
 /// # Errors
 /// [`crate::migrate::MigrateError::EngineV2`] or `MixedEngine`.
-pub(crate) fn require_v1_for(
-    args: &[String],
-    dir: &std::path::Path,
-) -> Result<(), crate::migrate::MigrateError> {
-    use crate::migrate::MigrateError;
-    crate::migrate::require_v1_project(dir).map_err(|e| match e {
+pub(crate) fn require_v1_for(args: &[String], dir: &std::path::Path) -> Result<(), MigrateError> {
+    migrate::require_v1_project(dir).map_err(|e| match e {
         MigrateError::EngineV2 { origin, .. } => MigrateError::EngineV2 {
             origin,
             instead: v2_instead(args),
@@ -101,7 +100,7 @@ pub(crate) fn require_v1_for(
 
 /// The `dbmigrate` command for engine v1 `args`, as the refusal prints it.
 fn v2_instead(args: &[String]) -> String {
-    let dbm = crate::migrate::DBMIGRATE;
+    let dbm = migrate::DBMIGRATE;
     let rest = args.get(1..).unwrap_or_default();
     let has = |f: &str| rest.iter().any(|a| a == f);
     // The first positional, skipping the values of `--tenant` and `--fake`.
@@ -330,6 +329,44 @@ mod tests {
     fn no_verb_is_in_both_lists() {
         for v in TENANCY_VERBS {
             assert!(!SINGLE_DB_VERBS.contains(v), "{v}");
+        }
+    }
+
+    /// A tenancy project prints only its own help, and runs these verbs too.
+    #[cfg(feature = "tenancy")]
+    #[test]
+    fn the_tenancy_help_names_every_verb_it_runs() {
+        // Another name of a listed verb, or for a single-database admin only.
+        const LEFT_OUT: &[&str] = &[
+            "runserver",
+            "help",
+            "--help",
+            "-h",
+            "status",
+            "create-admin",
+            "set-admin-active",
+            "reset-admin-totp",
+            "create-admin-role",
+            "grant-admin-role",
+            "revoke-admin-role",
+            "list-admin-roles",
+        ];
+        let project = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        crate::tenancy::manage::write_help(&mut out, &project.path().join("migrations")).unwrap();
+        let help = String::from_utf8(out).unwrap();
+        for verb in SINGLE_DB_VERBS.iter().filter(|v| !LEFT_OUT.contains(v)) {
+            let gated = match *verb {
+                "clear-cache" | "clearsessions" | "createcachetable" | "create-cache-table" => {
+                    cfg!(feature = "cache")
+                }
+                "createeventstable" => cfg!(feature = "sse"),
+                "reseal-jobs" => cfg!(all(feature = "jobs-postgres", feature = "_aead")),
+                // Engine v2 only; the project here is on v1.
+                "dbmigrate" => false,
+                _ => true,
+            };
+            assert!(!gated || help.contains(verb), "`{verb}` is not in the help");
         }
     }
 

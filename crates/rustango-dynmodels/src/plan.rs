@@ -4,6 +4,7 @@ use super::check::invalid;
 use super::formula::DynResult;
 use super::spec::{DynCheck, DynColumn, DynIndex, DynModelSpec};
 use super::{DynIdent, DynModelError, DynType};
+use std::fmt;
 
 /// One step of a change. A rename is never guessed from a drop and an add.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -70,8 +71,8 @@ impl DynStep {
     }
 }
 
-impl std::fmt::Display for DynStep {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for DynStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CreateTable => f.write_str("create the table"),
             Self::DropTable => f.write_str("drop the table"),

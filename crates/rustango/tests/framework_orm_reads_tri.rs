@@ -10,9 +10,10 @@
 ))]
 
 use rustango::prelude::*;
+use serde_json::json;
 use std::sync::Arc;
 
-use rustango::auth::permissions::{assign_role, create_role, user_roles_qs};
+use rustango::auth::permissions::{assign_role, create_role, user_roles_qs, UserId};
 use rustango::media::{MediaManager, MediaTag, SaveOpts};
 use rustango::notifications::{
     notify, Notifiable, Notification, NotificationContext, NotificationDispatch,
@@ -20,7 +21,7 @@ use rustango::notifications::{
 use rustango::orm::audit::{self, AuditFilter, AuditLog, AuditOp, AuditSource, PendingEntry};
 use rustango::sql::Pool;
 use rustango::storage::{InMemoryStorage, StorageRegistry};
-use rustango::{tri_dialect_test, Model};
+use rustango::{testkit, tri_dialect_test, Model};
 
 const T_A: &str = "ormb1_a";
 const T_B: &str = "ormb1_b";
@@ -41,7 +42,7 @@ pub struct Notif {
 
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
     rustango::testkit::matrix::fresh_table::<Notif>(pool).await;
@@ -63,13 +64,7 @@ fn unique(prefix: &str) -> String {
 async fn emit(pool: &Pool, table: &'static str, pk: &str, op: AuditOp, source: AuditSource) {
     audit::emit_one(
         pool,
-        &PendingEntry::new(
-            table,
-            pk.into(),
-            op,
-            source,
-            serde_json::json!({ "pk": pk }),
-        ),
+        &PendingEntry::new(table, pk.into(), op, source, json!({ "pk": pk })),
     )
     .await
     .expect("emit");
@@ -93,7 +88,7 @@ async fn audit_list_orders_pages_and_filters(pool: &Pool) {
     let all = audit::list(pool, &table_filter(T_A), 10, 0).await.unwrap();
     let ops: Vec<&str> = all.iter().map(|e| e.operation.as_str()).collect();
     assert_eq!(ops, ["update", "create"], "newest first");
-    assert_eq!(all[0].changes, serde_json::json!({ "pk": "1" }));
+    assert_eq!(all[0].changes, json!({ "pk": "1" }));
 
     let page2 = audit::list(pool, &table_filter(T_A), 1, 1).await.unwrap();
     assert_eq!(page2.len(), 1);
@@ -130,7 +125,7 @@ async fn audit_facets_count_and_order(pool: &Pool) {
 }
 
 async fn user_with_roles(pool: &Pool, names: &[&str]) -> i64 {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = unique("ormb1u");
     u.insert(pool).await.expect("user");
     let uid = *u.id.get().expect("pk");
@@ -138,7 +133,7 @@ async fn user_with_roles(pool: &Pool, names: &[&str]) -> i64 {
         let role = create_role(&unique(n), "", pool).await.expect("role");
         assign_role(
             rustango::auth::permissions::Grantor::System,
-            rustango::auth::permissions::UserId::new(uid),
+            UserId::new(uid),
             role,
             pool,
         )
@@ -152,9 +147,7 @@ async fn user_with_roles(pool: &Pool, names: &[&str]) -> i64 {
 async fn user_roles_are_the_users_own_by_name(pool: &Pool) {
     let uid = user_with_roles(pool, &["zeta", "alpha", "mid"]).await;
     let other = user_with_roles(pool, &["other"]).await;
-    let roles = user_roles_qs(rustango::auth::permissions::UserId::new(uid), pool)
-        .await
-        .unwrap();
+    let roles = user_roles_qs(UserId::new(uid), pool).await.unwrap();
     let names: Vec<&str> = roles.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names.len(), 3);
     assert!(
@@ -163,18 +156,13 @@ async fn user_roles_are_the_users_own_by_name(pool: &Pool) {
             && names[2].starts_with("zeta")
     );
     assert_eq!(
-        user_roles_qs(rustango::auth::permissions::UserId::new(other), pool)
-            .await
-            .unwrap()
-            .len(),
+        user_roles_qs(UserId::new(other), pool).await.unwrap().len(),
         1
     );
-    assert!(
-        user_roles_qs(rustango::auth::permissions::UserId::new(i64::MAX), pool)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(user_roles_qs(UserId::new(i64::MAX), pool)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 fn manager(pool: &Pool) -> MediaManager {
@@ -206,7 +194,7 @@ async fn media_tags_round_trip(pool: &Pool) {
                 .with_key_prefix("t/".into())
                 .with_uploaded_by_id(None)
                 .with_collection_id(None)
-                .with_metadata(serde_json::json!({})),
+                .with_metadata(json!({})),
         )
         .await
         .expect("save");
@@ -247,7 +235,7 @@ struct Ping;
 impl Notification<Recipient> for Ping {
     fn build(&self, _: &Recipient) -> NotificationDispatch {
         NotificationDispatch {
-            database: Some(serde_json::json!({ "hello": "world" })),
+            database: Some(json!({ "hello": "world" })),
             ..NotificationDispatch::none()
         }
     }
@@ -261,7 +249,7 @@ async fn database_channel_inserts_a_row(pool: &Pool) {
     let rows = Notif::objects().fetch(pool).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].notifiable_id, 42);
-    assert_eq!(rows[0].data, serde_json::json!({ "hello": "world" }));
+    assert_eq!(rows[0].data, json!({ "hello": "world" }));
     // A table that does not exist fails the channel, not the call.
     let bad = NotificationContext::new().with_database(pool.clone(), "ormb1_no_such_table");
     assert!(!notify(&Recipient, &Ping, &bad).await.no_failures());

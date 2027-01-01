@@ -7,6 +7,7 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::response::Response;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -108,13 +109,13 @@ async fn boot() -> Booted {
     }
 }
 
-async fn body_of(resp: axum::response::Response) -> String {
+async fn body_of(resp: Response) -> String {
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
 impl Booted {
-    async fn post(&self, uri: &str) -> axum::response::Response {
+    async fn post(&self, uri: &str) -> Response {
         self.app
             .clone()
             .oneshot(
@@ -132,7 +133,7 @@ impl Booted {
             .unwrap()
     }
 
-    async fn get(&self, uri: &str) -> axum::response::Response {
+    async fn get(&self, uri: &str) -> Response {
         self.app
             .clone()
             .oneshot(
@@ -147,7 +148,7 @@ impl Booted {
     }
 
     /// The run a migrate POST redirected to.
-    fn run_id(resp: &axum::response::Response) -> i64 {
+    fn run_id(resp: &Response) -> i64 {
         resp.headers()
             .get("location")
             .expect("a run to watch")

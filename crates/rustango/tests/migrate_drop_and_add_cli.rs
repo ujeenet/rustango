@@ -4,6 +4,7 @@
 
 #![cfg(feature = "sqlite")]
 
+use std::fs;
 use std::path::Path;
 
 use rustango::core::{ModelEntry, ModelScope};
@@ -51,7 +52,7 @@ fn tenancy() -> bool {
 
 /// Prior files that hold every model, `dacli_post` still with `subtitle`.
 fn prior(dir: &Path, scoped: bool) {
-    std::fs::create_dir_all(dir).unwrap();
+    fs::create_dir_all(dir).unwrap();
     if scoped {
         for (model, file) in [
             (ModelScope::Registry, MigrationScope::Registry),
@@ -105,7 +106,7 @@ async fn cli_default_path_takes_drop_and_add() {
 async fn cli_scope_path_takes_drop_and_add() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let snap = before_rename(SchemaSnapshot::from_registry_for_scope(ModelScope::Tenant));
     make_migrations_scoped_with(
         &dir,
@@ -123,7 +124,7 @@ async fn cli_scope_path_takes_drop_and_add() {
 async fn cli_app_path_takes_drop_and_add() {
     let root = tempfile::tempdir().unwrap();
     let app_dir = root.path().join("dacli").join("migrations");
-    std::fs::create_dir_all(&app_dir).unwrap();
+    fs::create_dir_all(&app_dir).unwrap();
     let snap = before_rename(SchemaSnapshot::from_registry_for_app("dacli"));
     make_migrations_from_with(&app_dir, &snap, None, DropAndAdd::Refuse).expect("prior");
     refused_then_written(&root.path().join("migrations"), &["--app", "dacli"]).await;
@@ -141,7 +142,7 @@ fn every_with_entry_point_passes_drops() {
         .expect("make_migrations_with");
 
     let dir = root.path().join("scoped");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let snap = before_rename(SchemaSnapshot::from_registry_for_scope(ModelScope::Tenant));
     make_migrations_scoped_with(
         &dir,
@@ -159,7 +160,7 @@ fn every_with_entry_point_passes_drops() {
         .expect("make_migrations_for_scope_with");
 
     let app_dir = root.path().join("dacli").join("migrations");
-    std::fs::create_dir_all(&app_dir).unwrap();
+    fs::create_dir_all(&app_dir).unwrap();
     let snap = before_rename(SchemaSnapshot::from_registry_for_app("dacli"));
     make_migrations_from_with(&app_dir, &snap, None, DropAndAdd::Refuse).expect("prior");
     make_migrations_for_app_with(root.path(), "dacli", None, DropAndAdd::Refuse)

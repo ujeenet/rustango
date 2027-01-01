@@ -9,8 +9,9 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::Model as _;
+use rustango::core::SqlValue;
 use rustango::sql::Pool;
-use rustango::Model;
+use rustango::{sql, Model};
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -34,7 +35,7 @@ async fn build_pool() -> Pool {
         "title"        TEXT NOT NULL,
         "published_at" TEXT NOT NULL
     )"#;
-    rustango::sql::raw_execute_pool(ddl, Vec::new(), &pool)
+    sql::raw_execute_pool(ddl, Vec::new(), &pool)
         .await
         .expect("create");
     // Seed three rows across two distinct years + months.
@@ -43,12 +44,9 @@ async fn build_pool() -> Pool {
         ("Spring", "2025-03-10T09:00:00Z"),
         ("Fall", "2025-11-15T18:00:00Z"),
     ] {
-        rustango::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             r#"INSERT INTO "dh_post" ("title", "published_at") VALUES (?, ?)"#,
-            vec![
-                rustango::core::SqlValue::String(title.into()),
-                rustango::core::SqlValue::String(ts.into()),
-            ],
+            vec![SqlValue::String(title.into()), SqlValue::String(ts.into())],
             &pool,
         )
         .await

@@ -3,6 +3,25 @@
 All notable changes to `rustango-dynmodels`. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The crate has its own version number.
 
+## [Unreleased]
+
+## [0.1.2] — 2026-12-31
+
+It needs rustango 0.99.5.
+
+### Fixed
+
+- The import page shows your own recent files, a superuser sees all, and dropping an index or a rule asks first.
+- A CSV export also defuses a cell that starts with a wide `＝`, `＋`, `－` or `＠`.
+- A write that sets the soft-delete mark returns the row. Before, the row was saved and the write answered with an error.
+- A change to a table keeps a label that was set while the change ran.
+- A table that a newer version of the app points at cannot be dropped or renamed by an older one.
+- A formula that ends after `round(` or another function's `(` gets an error message. Before, the request panicked.
+- SQLite: an insert into a column that was dropped meanwhile reports a changed table.
+- A busy or lost database answers `503` with `Retry-After`, not `500`.
+- Enter in a text field saves the form, or looks at the file again. Before, it pressed the first button.
+- Import: the upload time says it is UTC, and file sizes are rounded.
+
 ## [0.1.1] — 2026-12-25
 
 ### Fixed

@@ -11,6 +11,9 @@
     feature = "testkit"
 ))]
 
+use chrono::Utc;
+use rustango::testkit::matrix;
+use std::env;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -19,7 +22,7 @@ use rustango::jobs::pg::PgJobQueue;
 use rustango::jobs::{Job, JobDeadLetter, JobError, JobQueue, JobRegistry, JobSink, PayloadCodec};
 use rustango::sql::sqlx::types::Json;
 use rustango::sql::Pool;
-use rustango::tri_dialect_test;
+use rustango::{sql, tri_dialect_test};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -92,12 +95,12 @@ fn ran(token: &str) -> bool {
 }
 
 fn use_key(current: &str, previous: Option<&str>) {
-    std::env::set_var("RUSTANGO_SECRET_KEY", current);
+    env::set_var("RUSTANGO_SECRET_KEY", current);
     match previous {
-        Some(p) => std::env::set_var(PREVIOUS, p),
-        None => std::env::remove_var(PREVIOUS),
+        Some(p) => env::set_var(PREVIOUS, p),
+        None => env::remove_var(PREVIOUS),
     }
-    std::env::remove_var("RUSTANGO_ENV");
+    env::remove_var("RUSTANGO_ENV");
 }
 
 fn fresh_records() {
@@ -131,7 +134,7 @@ async fn wait_until(f: impl Fn() -> bool) -> bool {
 
 async fn payloads(pool: &Pool, table: &str) -> Vec<Value> {
     let sql = format!("SELECT payload FROM {table} ORDER BY id");
-    let rows: Vec<(Json<Value>,)> = rustango::sql::raw_query_pool(&sql, vec![], pool)
+    let rows: Vec<(Json<Value>,)> = sql::raw_query_pool(&sql, vec![], pool)
         .await
         .expect("read payloads");
     rows.into_iter().map(|(p,)| p.0).collect()
@@ -144,7 +147,7 @@ fn assert_sealed(v: &Value) {
 }
 
 async fn exec(pool: &Pool, sql: &str, binds: Vec<SqlValue>) {
-    rustango::sql::raw_execute_pool(sql, binds, pool)
+    sql::raw_execute_pool(sql, binds, pool)
         .await
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
@@ -163,8 +166,8 @@ async fn manage(pool: &Pool, args: &[&str]) -> Result<String, String> {
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, "rustango_jobs").await;
-    rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
+    matrix::drop_table(pool, "rustango_jobs").await;
+    matrix::drop_table(pool, "rustango_jobs_failed").await;
     PgJobQueue::ensure_table(pool).await.expect("job tables");
     fresh_records();
     use_key(NEW_KEY, None);
@@ -257,7 +260,7 @@ async fn a_plain_row_waits_for_an_older_release(pool: &Pool) {
     record_runs(&new).await;
     new.start().await;
     let read = || async {
-        let rows: Vec<(i32, Option<String>)> = rustango::sql::raw_query_pool(
+        let rows: Vec<(i32, Option<String>)> = sql::raw_query_pool(
             "SELECT attempt, last_error FROM rustango_jobs",
             vec![],
             pool,
@@ -284,9 +287,7 @@ async fn a_plain_row_waits_for_an_older_release(pool: &Pool) {
     exec(
         pool,
         &format!("UPDATE rustango_jobs SET run_at = {}", d.placeholder(1)),
-        vec![SqlValue::DateTime(
-            chrono::Utc::now() - chrono::Duration::hours(1),
-        )],
+        vec![SqlValue::DateTime(Utc::now() - chrono::Duration::hours(1))],
     )
     .await;
     let old = queue(pool);
@@ -361,12 +362,12 @@ async fn reseal_jobs_moves_rows_to_the_new_key(pool: &Pool) {
 /// No key, or a short one on prod, refuses the dispatch: nothing is stored.
 async fn no_key_or_a_short_prod_key_refuses_dispatch(pool: &Pool) {
     let q = PgJobQueue::with_workers(pool.clone(), 0).allow_unregistered_dispatch();
-    std::env::set_var("RUSTANGO_ENV", "prod");
-    std::env::remove_var("RUSTANGO_SECRET_KEY");
+    env::set_var("RUSTANGO_ENV", "prod");
+    env::remove_var("RUSTANGO_SECRET_KEY");
     let none = q.dispatch(&reset("none")).await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", "too-short");
+    env::set_var("RUSTANGO_SECRET_KEY", "too-short");
     let short = q.dispatch(&reset("short")).await;
-    std::env::set_var("RUSTANGO_ENV", "dev");
+    env::set_var("RUSTANGO_ENV", "dev");
     let dev = q.dispatch(&reset("dev")).await;
     use_key(NEW_KEY, None);
     assert!(
@@ -416,7 +417,7 @@ async fn a_worker_without_the_key_leaves_the_row(pool: &Pool) {
     k1.start().await;
     let read = || async {
         let rows: Vec<(Option<String>,)> =
-            rustango::sql::raw_query_pool("SELECT last_error FROM rustango_jobs", vec![], pool)
+            sql::raw_query_pool("SELECT last_error FROM rustango_jobs", vec![], pool)
                 .await
                 .unwrap();
         rows
@@ -440,9 +441,7 @@ async fn a_worker_without_the_key_leaves_the_row(pool: &Pool) {
     exec(
         pool,
         &format!("UPDATE rustango_jobs SET run_at = {}", d.placeholder(1)),
-        vec![SqlValue::DateTime(
-            chrono::Utc::now() - chrono::Duration::hours(1),
-        )],
+        vec![SqlValue::DateTime(Utc::now() - chrono::Duration::hours(1))],
     )
     .await;
     use_key(NEW_KEY, None);
@@ -464,7 +463,7 @@ async fn reseal_jobs_batches_many_rows(pool: &Pool) {
     exec(
         pool,
         &format!("UPDATE rustango_jobs SET locked_at = {}", d.placeholder(1)),
-        vec![SqlValue::DateTime(chrono::Utc::now())],
+        vec![SqlValue::DateTime(Utc::now())],
     )
     .await;
     for i in 0..205 {
@@ -503,7 +502,7 @@ tri_dialect_test! {
 mod tenants {
     use super::*;
     use rustango::jobs::TenantJobs;
-    use rustango::tenancy::TenantDb;
+    use rustango::tenancy::{manage, TenantDb};
     use rustango::testkit::two_tenants::{Side, TwoTenants};
 
     fn tenant_jobs() -> TenantJobs {
@@ -542,8 +541,8 @@ mod tenants {
             vec![
                 SqlValue::String(Reset::NAME.into()),
                 SqlValue::Json(rows[0].clone()),
-                SqlValue::DateTime(chrono::Utc::now() - chrono::Duration::seconds(5)),
-                SqlValue::DateTime(chrono::Utc::now() - chrono::Duration::seconds(5)),
+                SqlValue::DateTime(Utc::now() - chrono::Duration::seconds(5)),
+                SqlValue::DateTime(Utc::now() - chrono::Duration::seconds(5)),
             ],
         )
         .await;
@@ -578,15 +577,9 @@ mod tenants {
         let dir = tempfile::tempdir().unwrap();
         let mut out = Vec::new();
         let args = ["reseal-jobs", "--apply"].map(String::from);
-        rustango::tenancy::manage::run_with_writer(
-            tt.pools(),
-            tt.registry_url(),
-            dir.path(),
-            args,
-            &mut out,
-        )
-        .await
-        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out)));
+        manage::run_with_writer(tt.pools(), tt.registry_url(), dir.path(), args, &mut out)
+            .await
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out)));
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains("reseal-jobs: 1 re-sealed"), "{out}");
         use_key(NEW_KEY, None);
@@ -600,14 +593,9 @@ mod tenants {
         let dir = tempfile::tempdir().unwrap();
         let mut out = Vec::new();
         let args = args.iter().map(|a| (*a).to_owned());
-        let res = rustango::tenancy::manage::run_with_writer(
-            tt.pools(),
-            tt.registry_url(),
-            dir.path(),
-            args,
-            &mut out,
-        )
-        .await;
+        let res =
+            manage::run_with_writer(tt.pools(), tt.registry_url(), dir.path(), args, &mut out)
+                .await;
         let out = String::from_utf8(out).unwrap();
         match res {
             Ok(()) => out,
@@ -661,6 +649,64 @@ mod tenants {
         assert!(done, "the re-sealed tenant job never ran: {out}");
     }
 
+    /// A switched-off tenant keeps its queue: its jobs move to the new key
+    /// too, or they are lost when the old key goes.
+    async fn a_switched_off_tenants_jobs_are_resealed<DB: TenantDb>(tt: &TwoTenants<DB>) {
+        use rustango::core::tenant::Org;
+        use rustango::core::Column as _;
+        use rustango::sql::UpdaterPool as _;
+        for verb in ["reseal-tenant-secrets", "reseal-jobs"] {
+            use_key(OLD_KEY, None);
+            let jobs = tenant_jobs();
+            record_runs(&jobs).await;
+            let qb = jobs.for_org(tt.org(Side::B), tt.pools()).await.unwrap();
+            qb.dispatch(&reset(verb)).await.unwrap();
+            let slug = tt.org(Side::B).slug.clone();
+            let registry = tt.pools().registry_pool();
+            let active = |on: bool| {
+                Org::objects()
+                    .where_(Org::slug.eq(slug.clone()))
+                    .update()
+                    .set_typed(Org::active.set(on))
+            };
+            active(false).execute(&registry).await.expect("switch off");
+
+            use_key(NEW_KEY, Some(OLD_KEY));
+            let check = tenancy_manage(tt, &["check", "--deploy"]).await;
+            assert!(
+                check.contains(&format!("{slug} (1)"))
+                    && check.contains("run `reseal-tenant-secrets --apply` before unsetting"),
+                "{check}"
+            );
+            let out = tenancy_manage(tt, &[verb, "--apply"]).await;
+            assert!(out.contains("1 re-sealed"), "{verb}: {out}");
+
+            active(true).execute(&registry).await.expect("switch on");
+            use_key(NEW_KEY, None);
+            let workers = jobs.start(tt.pools().clone()).await.expect("start");
+            let done = wait_until(|| ran(verb)).await;
+            workers.shutdown().await;
+            assert!(done, "the job of the switched-off tenant never ran: {out}");
+        }
+    }
+
+    /// Sealed tenant URLs need the old key too, and no job row waits for it:
+    /// `check --deploy` names the verb for as long as that key is set.
+    async fn check_names_the_reseal_verb_while_the_old_key_is_set<DB: TenantDb>(
+        tt: &TwoTenants<DB>,
+    ) {
+        use_key(NEW_KEY, Some(OLD_KEY));
+        let set = tenancy_manage(tt, &["check", "--deploy"]).await;
+        assert!(set.contains("RUSTANGO_SECRET_KEY_PREVIOUS is set"), "{set}");
+        assert!(set.contains("`reseal-tenant-secrets --apply`"), "{set}");
+        use_key(NEW_KEY, None);
+        let unset = tenancy_manage(tt, &["check", "--deploy"]).await;
+        assert!(
+            !unset.contains("RUSTANGO_SECRET_KEY_PREVIOUS is set"),
+            "{unset}"
+        );
+    }
+
     macro_rules! arm {
         ($name:ident, $db:ty, $ctor:ident) => {
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -710,5 +756,7 @@ mod tenants {
         reseal_jobs_keeps_each_tenant_binding,
         tenancy_check_warns_and_a_dry_run_writes_nothing,
         reseal_tenant_secrets_reseals_jobs,
+        a_switched_off_tenants_jobs_are_resealed,
+        check_names_the_reseal_verb_while_the_old_key_is_set,
     }
 }

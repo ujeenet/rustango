@@ -5,9 +5,11 @@
 //!
 //! Skipped silently when `DATABASE_URL` is unset.
 
+use chrono::Utc;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use rustango::sql::annotate_count_children_on;
+use rustango::sql::{annotate_count_children_on, PgPool};
 use rustango::sql::{sqlx, Auto, ForeignKey};
 use rustango::Model;
 use tokio::sync::Mutex;
@@ -31,7 +33,7 @@ pub struct Post {
     #[rustango(max_length = 200)]
     pub title: String,
     pub author: ForeignKey<Author>,
-    pub published_at: chrono::DateTime<chrono::Utc>,
+    pub published_at: chrono::DateTime<Utc>,
 }
 
 fn lock() -> &'static Mutex<()> {
@@ -39,16 +41,16 @@ fn lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn setup(pool: &rustango::sql::PgPool) {
+async fn setup(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "rustango_ob_post" CASCADE"#)
         .execute(pool)
         .await
@@ -94,7 +96,7 @@ async fn order_by_descending_published_at() {
     a.save(&pool.clone().into()).await.unwrap();
     let a_pk = a.id.get().copied().unwrap();
 
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     for (title, hours_ago) in [("oldest", 5_i64), ("middle", 3), ("newest", 1)] {
         let mut p = Post {
             id: Auto::default(),
@@ -141,7 +143,7 @@ async fn annotate_count_children_groups_per_parent() {
     let ada_pk = ada.id.get().copied().unwrap();
     let grace_pk = grace.id.get().copied().unwrap();
 
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     for (fk, _) in [(ada_pk, 0), (ada_pk, 1), (ada_pk, 2), (grace_pk, 3)] {
         let mut p = Post {
             id: Auto::default(),
@@ -161,8 +163,7 @@ async fn annotate_count_children_groups_per_parent() {
     .await
     .unwrap();
     assert_eq!(counts.len(), 3);
-    let by_name: std::collections::HashMap<&str, i64> =
-        counts.iter().map(|(a, n)| (a.name.as_str(), *n)).collect();
+    let by_name: HashMap<&str, i64> = counts.iter().map(|(a, n)| (a.name.as_str(), *n)).collect();
     assert_eq!(by_name.get("Ada"), Some(&3));
     assert_eq!(by_name.get("Grace"), Some(&1));
     assert_eq!(by_name.get("Linus"), Some(&0));
@@ -192,7 +193,7 @@ async fn annotate_count_children_on_works_against_acquired_connection() {
     };
     grace.save(&pool.clone().into()).await.unwrap();
 
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     for fk in [
         ada.id.get().copied().unwrap(),
         ada.id.get().copied().unwrap(),
@@ -216,8 +217,7 @@ async fn annotate_count_children_on_works_against_acquired_connection() {
     )
     .await
     .unwrap();
-    let by_name: std::collections::HashMap<&str, i64> =
-        counts.iter().map(|(a, n)| (a.name.as_str(), *n)).collect();
+    let by_name: HashMap<&str, i64> = counts.iter().map(|(a, n)| (a.name.as_str(), *n)).collect();
     assert_eq!(by_name.get("Ada"), Some(&2));
     assert_eq!(by_name.get("Grace"), Some(&1));
 }

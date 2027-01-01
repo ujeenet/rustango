@@ -17,7 +17,7 @@ use rustango::core::SqlValue;
 use rustango::jobs::pg::PgJobQueue;
 use rustango::jobs::{Dispatch, Job, JobCtx, JobError, JobQueue, JobRegistry, JobSink, UniqueKey};
 use rustango::sql::{raw_execute_pool, raw_query_pool, ExecError, Pool};
-use rustango::tri_dialect_test;
+use rustango::{sql, tri_dialect_test};
 use serde::{Deserialize, Serialize};
 
 async fn setup(pool: &Pool) {
@@ -88,7 +88,7 @@ fn as_exec(e: JobError) -> ExecError {
 /// One run of `clock`, on what its context gives: the pool and the queue.
 async fn tick(ctx: JobCtx, clock: Clock, fail: bool) -> Result<(), ExecError> {
     let on = ctx.pool().expect("a database queue").clone();
-    rustango::sql::atomic(&on.clone(), move |_tx| {
+    sql::atomic(&on.clone(), move |_tx| {
         Box::pin(async move {
             let mark = on.dialect().placeholder(1);
             let epoch = || vec![SqlValue::I64(clock.epoch)];
@@ -281,7 +281,7 @@ async fn a_follow_up_joins_its_jobs_block(pool: &Pool) {
                 *error.lock().unwrap() = err.to_string();
                 let before = ran.load(SeqCst);
                 let (inside, ran_inside) = (ctx.clone(), ran.clone());
-                let block = rustango::sql::atomic(ctx.pool().unwrap(), move |_tx| {
+                let block = sql::atomic(ctx.pool().unwrap(), move |_tx| {
                     Box::pin(async move {
                         let now = Dispatch::now();
                         inside.enqueue(&Child, now).await.map_err(as_exec)?;

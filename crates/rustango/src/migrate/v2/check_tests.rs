@@ -1,5 +1,7 @@
 use super::*;
+use crate::sql;
 use serde_json::{json, Value};
+use std::fs;
 
 /// Every row of the 2.6 table for `b`: `(ty, max_length, default)`.
 pub(crate) fn defaults_table(b: Backend) -> Vec<(&'static str, Option<u32>, String)> {
@@ -32,9 +34,9 @@ pub(crate) fn defaults_table(b: Backend) -> Vec<(&'static str, Option<u32>, Stri
             (
                 "datetime",
                 None,
-                format!("(strftime('{}','now'))", crate::sql::SQLITE_DATETIME_FORMAT),
+                format!("(strftime('{}','now'))", sql::SQLITE_DATETIME_FORMAT),
             ),
-            ("uuid", None, crate::sql::SQLITE_UUID_V4.to_owned()),
+            ("uuid", None, sql::SQLITE_UUID_V4.to_owned()),
             ("json", None, "'{}'".into()),
             ("json", None, "'[]'".into()),
         ],
@@ -58,8 +60,8 @@ pub(crate) fn project_with(dir: &Path, cols: &[(&str, Option<u32>, String)]) {
     let file = json!({"engine": 2, "format": 1, "id": "0001_initial", "app": "project",
         "parents": [], "target": "tenant", "operations": [{"op": "create_table", "v": 1,
         "table": {"name": "ck_defaults", "scope": "tenant", "fields": fields}}]});
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join("0001_initial.json"), file.to_string()).unwrap();
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("0001_initial.json"), file.to_string()).unwrap();
 }
 
 fn errors(f: &[Finding]) -> Vec<&Finding> {
@@ -174,7 +176,7 @@ async fn models_ahead_of_the_chain_is_a_finding() {
 async fn a_bare_reserved_name_in_a_check_fails_naming_the_backend() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let file = json!({"engine": 2, "format": 1, "id": "0001_initial", "app": "project",
         "parents": [], "target": "tenant", "operations": [{"op": "create_table", "v": 1,
         "table": {"name": "ck_r", "scope": "tenant", "fields": [
@@ -182,7 +184,7 @@ async fn a_bare_reserved_name_in_a_check_fails_naming_the_backend() {
             {"column": "rank", "ty": "i32", "nullable": true},
             {"column": "d", "ty": "date", "nullable": true}]},
         "checks": [{"name": "ck_r_rank", "expr": "rank >= 0 AND d <= CURRENT_DATE"}]}]});
-    std::fs::write(dir.join("0001_initial.json"), file.to_string()).unwrap();
+    fs::write(dir.join("0001_initial.json"), file.to_string()).unwrap();
     let found = check(&dir, &[Backend::Postgres, Backend::Mysql], None, None)
         .await
         .unwrap();
@@ -214,7 +216,7 @@ async fn a_batched_op_warns_w010_unless_allowed() {
     };
     let w010 = |found: &[Finding]| found.iter().filter(|f| f.msg.contains("MV2-W010")).count();
     let noop = json!([{"code": "MV2-E028", "reason": "test"}]);
-    std::fs::write(dir.join("0002_mark.json"), data(noop.clone()).to_string()).unwrap();
+    fs::write(dir.join("0002_mark.json"), data(noop.clone()).to_string()).unwrap();
     let found = check(&dir, &[Backend::Postgres], None, None).await.unwrap();
     assert!(errors(&found).is_empty(), "{found:#?}");
     assert_eq!(w010(&found), 1, "{found:#?}");
@@ -223,7 +225,7 @@ async fn a_batched_op_warns_w010_unless_allowed() {
         .as_array_mut()
         .unwrap()
         .push(json!({"code": "MV2-W010", "reason": "short"}));
-    std::fs::write(dir.join("0002_mark.json"), data(allowed).to_string()).unwrap();
+    fs::write(dir.join("0002_mark.json"), data(allowed).to_string()).unwrap();
     let found = check(&dir, &[Backend::Postgres], None, None).await.unwrap();
     assert_eq!(w010(&found), 0, "{found:#?}");
 }
@@ -234,10 +236,10 @@ async fn a_batched_op_warns_w010_unless_allowed() {
 async fn the_same_table_in_two_databases_checks() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     for (app, db) in [("analytics", "one"), ("audit", "two")] {
         let d = tmp.path().join(app).join("migrations");
-        std::fs::create_dir_all(&d).unwrap();
+        fs::create_dir_all(&d).unwrap();
         let file = json!({"engine": 2, "format": 1, "id": "0001_events", "app": app,
             "parents": [], "target": "database", "database": db, "operations": [
             {"op": "create_table", "v": 1, "table": {"name": "events", "scope": "database",
@@ -245,7 +247,7 @@ async fn the_same_table_in_two_databases_checks() {
                         {"column": "kind", "ty": "string", "max_length": 20, "nullable": true}]}},
             {"op": "alter_column", "v": 1, "table": "events", "column": "kind",
              "changes": {"default": {"from": null, "to": "'x'"}}}]});
-        std::fs::write(d.join("0001_events.json"), file.to_string()).unwrap();
+        fs::write(d.join("0001_events.json"), file.to_string()).unwrap();
     }
     let found = check(&dir, &[Backend::Sqlite], None, None)
         .await
@@ -254,4 +256,19 @@ async fn the_same_table_in_two_databases_checks() {
         found.iter().all(|f| f.severity != Severity::Error),
         "{found:?}"
     );
+}
+
+/// Every plain number is known offline, also with a sign or an exponent.
+#[tokio::test]
+async fn a_plain_number_default_is_not_a_finding() {
+    let cols: Vec<_> = ["+1", ".5", "1e5", "-2.5e-3"]
+        .map(|d| ("f64", None, d.to_owned()))
+        .into();
+    for b in Backend::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        project_with(&dir, &cols);
+        let found = check(&dir, &[b], None, None).await.unwrap();
+        assert!(found.is_empty(), "{b:?}: {found:#?}");
+    }
 }

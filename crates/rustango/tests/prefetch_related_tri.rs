@@ -3,7 +3,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::core::{BulkInsertQuery, Model as _, SqlValue};
+use rustango::core::{BulkInsertQuery, Model as _, Op, SqlValue};
 use rustango::sql::{
     bulk_insert_pool, fetch_with_prefetch, fetch_with_prefetch_on, fetch_with_prefetch_related,
     fetch_with_prefetch_related_filtered, fetch_with_prefetch_related_on, transaction_pool, Auto,
@@ -276,7 +276,7 @@ async fn m2m_prefetch_runs_constant_queries(pool: &Pool) {
             let _tags: Vec<Tag> = Tag::objects()
                 .filter_op(
                     "id",
-                    rustango::core::Op::In,
+                    Op::In,
                     SqlValue::List(ids.into_iter().map(Into::into).collect()),
                 )
                 .fetch(pool)
@@ -293,7 +293,7 @@ async fn m2m_prefetch_runs_constant_queries(pool: &Pool) {
     for n in [5_i64, 20] {
         let (rows, queries) = QueryCounter::scope(async {
             let rows: Vec<(Post, Vec<Tag>)> = fetch_with_prefetch_related(
-                Post::objects().filter_op("id", rustango::core::Op::Lt, n),
+                Post::objects().filter_op("id", Op::Lt, n),
                 "tags",
                 pool,
             )
@@ -314,7 +314,7 @@ async fn m2m_empty_parents_and_childless_parents(pool: &Pool) {
     seed_posts(pool, 4).await;
     let (rows, queries) = QueryCounter::scope(async {
         let rows: Vec<(Post, Vec<Tag>)> = fetch_with_prefetch_related(
-            Post::objects().filter_op("id", rustango::core::Op::Gt, 100_i64),
+            Post::objects().filter_op("id", Op::Gt, 100_i64),
             "tags",
             pool,
         )
@@ -337,7 +337,7 @@ async fn m2m_empty_parents_and_childless_parents(pool: &Pool) {
 async fn m2m_filtered_targets_keep_their_order(pool: &Pool) {
     seed_posts(pool, 4).await;
     let tags = Tag::objects()
-        .filter_op("id", rustango::core::Op::Gt, 1_i64)
+        .filter_op("id", Op::Gt, 1_i64)
         .order_by(&[("name", true)]);
     let rows: Vec<(Post, Vec<Tag>)> = fetch_with_prefetch_related_filtered(
         Post::objects().filter("id", 3_i64),

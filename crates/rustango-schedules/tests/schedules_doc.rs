@@ -2,6 +2,7 @@
 //! README: each Rust block is code that compiles here or in `examples/app`, and
 //! the tables of times and errors say what the crate does.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -101,7 +102,7 @@ fn root() -> PathBuf {
 }
 
 fn read(path: &str) -> String {
-    std::fs::read_to_string(root().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+    fs::read_to_string(root().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
 /// The lines that count, without their indent.
@@ -249,7 +250,7 @@ fn the_example_has_the_crates_migrations() {
     let project = root().join("crates/rustango-schedules/examples/app");
     for (id, shipped) in rustango_schedules::MIGRATIONS {
         let path = project.join(format!("sched/migrations/{id}.json"));
-        let here = std::fs::read_to_string(&path).unwrap();
+        let here = fs::read_to_string(&path).unwrap();
         assert_eq!(here.trim(), shipped.trim(), "{}", path.display());
     }
 }

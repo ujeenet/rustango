@@ -1,6 +1,7 @@
 #![cfg(feature = "signals")]
 //! Unit tests for the signals dispatcher — no DB required.
 
+use rustango::sql::Auto;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -19,7 +20,7 @@ use rustango::orm::signals::{
 #[rustango(table = "sig_pre_save_models")]
 pub struct PreSaveSig {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     pub name: String,
 }
 
@@ -27,7 +28,7 @@ pub struct PreSaveSig {
 #[rustango(table = "sig_post_save_models")]
 pub struct PostSaveSig {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     pub name: String,
 }
 
@@ -35,46 +36,46 @@ pub struct PostSaveSig {
 #[rustango(table = "sig_pre_delete_models")]
 pub struct PreDeleteSig {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
 }
 
 #[derive(rustango::Model, Clone)]
 #[rustango(table = "sig_post_delete_models")]
 pub struct PostDeleteSig {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
 }
 
 #[derive(rustango::Model, Clone)]
 #[rustango(table = "sig_disconnect_models")]
 pub struct DisconnectSig {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
 }
 
 #[derive(rustango::Model, Clone)]
 #[rustango(table = "sig_isolated_models")]
 pub struct IsolatedSig {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
 }
 
 #[derive(rustango::Model, Clone)]
 #[rustango(table = "sig_other_models")]
 pub struct OtherSig {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
 }
 
 #[derive(rustango::Model, Clone)]
 #[rustango(table = "sig_count_models")]
 pub struct CountSig {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
 }
 
-fn instance<T: rustango::core::Model>() -> rustango::sql::Auto<i64> {
-    rustango::sql::Auto::Set(1)
+fn instance<T: rustango::core::Model>() -> Auto<i64> {
+    Auto::Set(1)
 }
 
 // Serialize all tests against the global registry by holding a mutex across

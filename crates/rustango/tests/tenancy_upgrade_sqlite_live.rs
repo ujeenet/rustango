@@ -4,13 +4,13 @@
 //! SQLite only: `tenancy::upgrade` tests the reads on every database.
 
 use rustango::core::tenant::{BackendKind, Org};
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::{sqlx, Pool, SqlitePool};
 use rustango::tenancy::TenantPools;
 
 struct Site {
     dir: tempfile::TempDir,
     url: String,
-    raw: rustango::sql::SqlitePool,
+    raw: SqlitePool,
 }
 
 impl Site {
@@ -18,7 +18,7 @@ impl Site {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
-        let raw = rustango::sql::SqlitePool::connect(&url).await.unwrap();
+        let raw = SqlitePool::connect(&url).await.unwrap();
         std::fs::create_dir_all(dir.path().join("migrations")).unwrap();
         let site = Self { dir, url, raw };
         site.run(&["dbmigrate", "apply"]).await.expect("registry");

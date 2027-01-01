@@ -1,5 +1,6 @@
 //! `Array<T>`: typed PostgreSQL array column; see [`Array`](crate::sql::Array).
 
+use crate::core::SqlValue;
 use std::ops::{Deref, DerefMut};
 
 /// Typed PostgreSQL array column.
@@ -124,21 +125,21 @@ where
 // single-parameter `SqlValue::Array` (which the PG bind path lowers to a
 // typed array; the MySQL / SQLite bind paths reject it — PG-only).
 
-impl From<Array<String>> for crate::core::SqlValue {
+impl From<Array<String>> for SqlValue {
     fn from(a: Array<String>) -> Self {
-        crate::core::SqlValue::Array(a.0.into_iter().map(crate::core::SqlValue::String).collect())
+        SqlValue::Array(a.0.into_iter().map(SqlValue::String).collect())
     }
 }
 
-impl From<Array<i32>> for crate::core::SqlValue {
+impl From<Array<i32>> for SqlValue {
     fn from(a: Array<i32>) -> Self {
-        crate::core::SqlValue::Array(a.0.into_iter().map(crate::core::SqlValue::I32).collect())
+        SqlValue::Array(a.0.into_iter().map(SqlValue::I32).collect())
     }
 }
 
-impl From<Array<i64>> for crate::core::SqlValue {
+impl From<Array<i64>> for SqlValue {
     fn from(a: Array<i64>) -> Self {
-        crate::core::SqlValue::Array(a.0.into_iter().map(crate::core::SqlValue::I64).collect())
+        SqlValue::Array(a.0.into_iter().map(SqlValue::I64).collect())
     }
 }
 
@@ -235,11 +236,11 @@ mod tests {
 
     #[test]
     fn into_sqlvalue_array_string() {
-        let v: crate::core::SqlValue = Array(vec!["a".to_owned(), "b".to_owned()]).into();
+        let v: SqlValue = Array(vec!["a".to_owned(), "b".to_owned()]).into();
         match v {
-            crate::core::SqlValue::Array(items) => {
+            SqlValue::Array(items) => {
                 assert_eq!(items.len(), 2);
-                assert!(matches!(items[0], crate::core::SqlValue::String(_)));
+                assert!(matches!(items[0], SqlValue::String(_)));
             }
             _ => panic!("expected SqlValue::Array"),
         }
@@ -247,11 +248,11 @@ mod tests {
 
     #[test]
     fn into_sqlvalue_array_ints() {
-        let v: crate::core::SqlValue = Array(vec![1i32, 2, 3]).into();
+        let v: SqlValue = Array(vec![1i32, 2, 3]).into();
         match v {
-            crate::core::SqlValue::Array(items) => {
+            SqlValue::Array(items) => {
                 assert_eq!(items.len(), 3);
-                assert!(matches!(items[0], crate::core::SqlValue::I32(1)));
+                assert!(matches!(items[0], SqlValue::I32(1)));
             }
             _ => panic!("expected SqlValue::Array"),
         }

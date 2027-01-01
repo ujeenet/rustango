@@ -9,8 +9,8 @@ use rustango::core::window::{
     max_over, min_over, ntile, rank, row_number, sum_over,
 };
 use rustango::core::{
-    AggregateExpr, AggregateQuery, Expr, FrameBoundary, FrameKind, Model as _, SqlValue, WhereExpr,
-    WindowFrame,
+    AggregateExpr, AggregateQuery, Expr, Filter, FrameBoundary, FrameKind, Model as _, Op,
+    QueryError, SqlValue, WhereExpr, WindowFrame,
 };
 use rustango::sql::{Dialect, MySql, Postgres, Sqlite};
 use rustango::Model;
@@ -260,7 +260,8 @@ fn sqlite_uses_double_quotes_for_window_columns() {
 /// patterns.
 #[test]
 fn window_as_expr_emits_when_force_constructed_but_db_will_reject() {
-    use rustango::core::{Assignment, Filter, Op, UpdateQuery};
+    use rustango::core::Assignment;
+    use rustango::core::UpdateQuery;
     let expr: Expr = row_number().order_by(&[("score", true)]).into();
     let q = UpdateQuery::new(
         User::SCHEMA,
@@ -304,7 +305,6 @@ fn multi_partition_and_multi_order_emit_in_chain_order() {
 /// path, while `annotate()` lowers to `AggregateExpr::Window`.
 #[test]
 fn partition_by_typo_inside_annotate_is_caught_at_compile_time() {
-    use rustango::core::QueryError;
     let err = User::objects()
         .aggregate()
         .annotate("w", row_number().partition_by("nope_col").into())
@@ -318,7 +318,6 @@ fn partition_by_typo_inside_annotate_is_caught_at_compile_time() {
 
 #[test]
 fn order_by_typo_inside_annotate_is_caught_at_compile_time() {
-    use rustango::core::QueryError;
     let err = User::objects()
         .aggregate()
         .annotate(
@@ -338,7 +337,6 @@ fn order_by_typo_inside_annotate_is_caught_at_compile_time() {
 
 #[test]
 fn lag_column_arg_typo_inside_annotate_is_caught_at_compile_time() {
-    use rustango::core::QueryError;
     let err = User::objects()
         .aggregate()
         .annotate(
@@ -362,7 +360,6 @@ fn lag_column_arg_typo_inside_annotate_is_caught_at_compile_time() {
 /// Window should still surface here.)
 #[test]
 fn coalesced_window_partition_typo_still_caught() {
-    use rustango::core::QueryError;
     // Build the AggregateExpr directly — there's no `aggregates::*`
     // builder for "Coalesced { Window }" today (Coalesced is a
     // wrapper on the flat builder; this combo lands later).
@@ -436,8 +433,9 @@ fn last_value_with_unbounded_following_frame_emits_full_form() {
 /// `"Filtered(Window)"` everywhere.
 #[test]
 fn filtered_window_rejection_msg_consistent_across_dialects() {
-    use rustango::core::{Filter, Op, WindowExpr, WindowFn};
-    use rustango::sql::{MySql, SqlError, Sqlite};
+    use rustango::core::WindowExpr;
+    use rustango::core::WindowFn;
+    use rustango::sql::SqlError;
     let f = AggregateExpr::Filtered {
         inner: Box::new(AggregateExpr::Window(Box::new(WindowExpr::new(
             WindowFn::RowNumber,

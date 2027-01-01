@@ -60,6 +60,7 @@
 use super::expr::Expr;
 use super::query::{Op, WhereExpr};
 use super::SqlValue;
+use std::fmt;
 
 /// Shorthand for [`Expr::AliasedColumn`]. The alias is either a join's
 /// alias (the second argument to `.join(...)`) or the outer model's
@@ -109,15 +110,15 @@ impl std::ops::Deref for JoinedLabel {
     }
 }
 
-impl std::fmt::Display for JoinedLabel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for JoinedLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
 
-impl std::fmt::Debug for JoinedLabel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(self.as_str(), f)
+impl fmt::Debug for JoinedLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
     }
 }
 

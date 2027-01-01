@@ -12,6 +12,7 @@
     feature = "testkit"
 ))]
 
+use rustango::sql::Pool;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,18 +52,14 @@ async fn nothing_is_silent() {
     assert!(Arc::ptr_eq(&mailer, &email::observed(mailer.clone())));
 
     // A worker without a server says it, and two servers after it do not again.
-    let pool = rustango::sql::Pool::connect("sqlite::memory:")
-        .await
-        .unwrap();
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
     let worker = DatabaseJobQueue::new(pool);
     worker.start().await;
     worker.shutdown().await;
     let warning = "call `rustango_telemetry::init()` first in `main`";
     assert_eq!(said.contents().matches(warning).count(), 1);
     for _ in 0..2 {
-        let pool = rustango::sql::Pool::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let app = rustango::server::AppBuilder::from_pool(pool);
         let serve = app.serve("127.0.0.1:0");
         let _ = tokio::time::timeout(Duration::from_millis(300), serve).await;

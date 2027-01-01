@@ -18,6 +18,12 @@ impl FillLiteral {
     /// one of `backends`.
     pub(crate) fn parse(fill: &str, c: &ColumnDef, backends: &[Backend]) -> Result<Self, String> {
         let lit = Self::typed(fill, c)?;
+        if c.ty == "uuid" && backends.contains(&Backend::Sqlite) {
+            return Err(format!(
+                "SQLite keeps a uuid as its 16 bytes and would not read `{}` back",
+                fill.trim()
+            ));
+        }
         // MySQL adds a column with an expression default by copying the table.
         if backends.contains(&Backend::Mysql) {
             let text = lit.on(c).default_text().unwrap_or_default();
@@ -213,5 +219,14 @@ mod tests {
             // PostgreSQL alone adds it as metadata.
             assert!(FillLiteral::parse(f, &col(ty, None), &[Backend::Postgres]).is_ok());
         }
+    }
+
+    #[test]
+    fn a_uuid_fill_is_refused_where_uuids_are_bytes() {
+        let id = "'0190a0a0-0000-7000-8000-000000000001'";
+        let p = |b: &[Backend]| FillLiteral::parse(id, &col("uuid", None), b);
+        assert!(p(&[Backend::Postgres]).is_ok());
+        let e = p(&[Backend::Postgres, Backend::Sqlite]).unwrap_err();
+        assert!(e.contains("16 bytes"), "{e}");
     }
 }

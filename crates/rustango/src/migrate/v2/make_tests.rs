@@ -1,5 +1,11 @@
+use super::super::{adopt, load, squash};
 use super::*;
+use crate::core::{FieldSchema, ModelSchema};
+use crate::migrate::make;
+#[cfg(feature = "tenancy")]
+use crate::sql::schema_alias::test_rule;
 use serde_json::json;
+use std::fs;
 
 fn field(name: &str, ty: &str, extra: Value) -> Value {
     let mut f =
@@ -42,7 +48,7 @@ fn opts() -> MakeOptions {
 }
 
 fn ops_of(path: &Path) -> Vec<String> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let v: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     v["operations"]
         .as_array()
         .unwrap()
@@ -58,12 +64,12 @@ fn generating_twice_gives_identical_bytes() {
     let m = models(json!({"min": 0, "max": 9}));
     let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
     assert!(made.path.ends_with("0001_initial.json"), "{:?}", made.path);
-    let first = std::fs::read(&made.path).unwrap();
+    let first = fs::read(&made.path).unwrap();
     // The chain now matches the models.
     assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
-    std::fs::remove_file(&made.path).unwrap();
+    fs::remove_file(&made.path).unwrap();
     let again = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
-    assert_eq!(std::fs::read(&again.path).unwrap(), first);
+    assert_eq!(fs::read(&again.path).unwrap(), first);
     // The uncovered FK got its index inside create_table, so it replays.
     let text = String::from_utf8(first).unwrap();
     assert!(text.contains("\"mk_book_author_id_idx\""), "{text}");
@@ -80,7 +86,7 @@ fn min_and_max_lower_to_add_check() {
         .unwrap()
         .unwrap();
     assert_eq!(ops_of(&made.path), ["add_check"]);
-    let text = std::fs::read_to_string(&made.path).unwrap();
+    let text = fs::read_to_string(&made.path).unwrap();
     let file: Value = serde_json::from_str(&text).unwrap();
     let op = &file["operations"][0];
     assert_eq!(
@@ -132,7 +138,7 @@ fn a_default_with_two_spellings_is_refused_naming_the_backends() {
         ..MakeOptions::default()
     };
     let made = make(&dir, &dir, &m, &one).unwrap().unwrap();
-    let text = std::fs::read_to_string(&made.path).unwrap();
+    let text = fs::read_to_string(&made.path).unwrap();
     assert!(text.contains("strftime"), "{text}");
 }
 
@@ -188,14 +194,14 @@ fn a_narrowing_alter_warns_and_is_a_contract_op() {
     m.tables[0].fields[3].ty = "i16".into();
     let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
     assert_eq!(warns(&made), 2, "{:?}", made.lines);
-    let text = std::fs::read_to_string(&made.path).unwrap();
+    let text = fs::read_to_string(&made.path).unwrap();
     assert!(text.contains("\"phase\": \"contract\""), "{text}");
     // Widening back is neither.
     let mut m = models(json!({}));
     m.tables[0].fields[1].max_length = Some(80);
     let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
     assert_eq!(warns(&made), 0, "{:?}", made.lines);
-    let text = std::fs::read_to_string(&made.path).unwrap();
+    let text = fs::read_to_string(&made.path).unwrap();
     assert!(!text.contains("\"phase\": \"contract\""), "{text}");
 }
 
@@ -220,7 +226,7 @@ fn a_decimal_size_change_is_an_alter_column() {
         .unwrap()
         .unwrap();
     assert_eq!(ops_of(&made.path), ["alter_column"]);
-    let file: Value = serde_json::from_str(&std::fs::read_to_string(&made.path).unwrap()).unwrap();
+    let file: Value = serde_json::from_str(&fs::read_to_string(&made.path).unwrap()).unwrap();
     assert_eq!(
         file["operations"][0]["changes"]["ty"],
         json!({"from": "decimal(10,2)", "to": "decimal(12,3)"})
@@ -232,7 +238,7 @@ fn a_v1_project_is_refused_with_the_adopt_pointer() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
     let m = models(json!({}));
-    crate::migrate::make::make_migrations_from(&dir, &m, None).unwrap();
+    make::make_migrations_from(&dir, &m, None).unwrap();
     let e = make(&dir, &dir, &m, &opts()).unwrap_err();
     assert_eq!(e.code, Code::Engine, "{e}");
     assert!(e.msg.contains("manage dbmigrate adopt"), "{e}");
@@ -242,14 +248,16 @@ fn a_v1_project_is_refused_with_the_adopt_pointer() {
 /// chain then matches the models.
 #[test]
 fn adopt_keeps_a_table_in_another_database() {
+    #[cfg(feature = "tenancy")]
+    let _norule = test_rule::LOCK.blocking_lock();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
     let m: SchemaSnapshot = serde_json::from_value(json!({"tables": [
         {"name": "mk_far", "model": "MkFar", "fields": [id()], "schema": "warehouse"},
     ]}))
     .unwrap();
-    crate::migrate::make::make_migrations_from(&dir, &m, None).unwrap();
-    let report = super::super::adopt::adopt(&dir, Backend::Postgres).unwrap();
+    make::make_migrations_from(&dir, &m, None).unwrap();
+    let report = adopt::adopt(&dir, Backend::Postgres).unwrap();
     let cp = report
         .written
         .iter()
@@ -275,8 +283,8 @@ fn after_adopt_the_models_match() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("migrations");
         let m = models(json!({"min": 0, "max": 9}));
-        crate::migrate::make::make_migrations_from(&dir, &m, None).unwrap();
-        super::super::adopt::adopt(&dir, b).unwrap();
+        make::make_migrations_from(&dir, &m, None).unwrap();
+        adopt::adopt(&dir, b).unwrap();
         let one = MakeOptions {
             backends: vec![b],
             ..MakeOptions::default()
@@ -312,8 +320,8 @@ fn users_and_note(also: Option<&str>, fk_ty: &str) -> SchemaSnapshot {
 fn adopted_framework_fks(b: Backend, tenancy: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
-    crate::migrate::make::make_migrations_from(&dir, &users_and_note(None, "i64"), None).unwrap();
-    super::super::adopt::adopt(&dir, b).unwrap();
+    make::make_migrations_from(&dir, &users_and_note(None, "i64"), None).unwrap();
+    adopt::adopt(&dir, b).unwrap();
     let one = MakeOptions {
         backends: vec![b],
         tenancy,
@@ -462,18 +470,18 @@ fn make_data_rust_writes_the_op_the_stub_and_the_mod_line() {
         "{:?}",
         made.path
     );
-    let op = &serde_json::from_str::<Value>(&std::fs::read_to_string(&made.path).unwrap()).unwrap()
+    let op = &serde_json::from_str::<Value>(&fs::read_to_string(&made.path).unwrap()).unwrap()
         ["operations"][0];
     assert_eq!(op["op"], "data_rust");
     assert_eq!(op["id"], "fill_rank_v1");
     assert_eq!(op["tables"]["write"], json!(["mk_author.rank"]));
-    let stub = std::fs::read_to_string(tmp.path().join("src/data_steps/fill_rank.rs")).unwrap();
+    let stub = fs::read_to_string(tmp.path().join("src/data_steps/fill_rank.rs")).unwrap();
     assert!(stub.contains("#[rustango::data_step(app = \"project\", id = \"fill_rank_v1\")]"));
     assert!(stub.contains("impl FillRank"), "{stub}");
     assert!(stub.contains("testing::at_url"), "{stub}");
-    let mods = std::fs::read_to_string(tmp.path().join("src/data_steps/mod.rs")).unwrap();
+    let mods = fs::read_to_string(tmp.path().join("src/data_steps/mod.rs")).unwrap();
     assert_eq!(mods, "pub mod fill_rank;\n");
-    super::super::load::load_project(&dir).unwrap();
+    load::load_project(&dir).unwrap();
     // A footprint table not in state is refused, and nothing is written.
     let e = make_data_rust(&dir, &dir, "nope", &["ghost".to_owned()], &[]).unwrap_err();
     assert_eq!(e.code, Code::Footprint, "{e}");
@@ -510,6 +518,7 @@ fn a_tenant_fk_to_a_registry_model_is_refused_under_tenancy() {
 #[cfg(feature = "tenancy")]
 mod scope_split {
     use super::*;
+    use crate::migrate::v2::load;
 
     /// A registry-scoped model for the tenancy split.
     #[allow(dead_code)]
@@ -531,7 +540,7 @@ mod scope_split {
     }
 
     fn target_of(path: &Path) -> String {
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         v["target"].as_str().unwrap().to_owned()
     }
 
@@ -554,10 +563,10 @@ mod scope_split {
         let (reg, ten) = (&made.written[0], &made.written[1]);
         assert_eq!(target_of(reg), "registry");
         assert_eq!(target_of(ten), "tenant");
-        let reg_text = std::fs::read_to_string(reg).unwrap();
+        let reg_text = fs::read_to_string(reg).unwrap();
         assert!(reg_text.contains("\"mk_plan\"") && reg_text.contains("\"registry\""));
         assert!(!reg_text.contains("mk_author"), "{reg_text}");
-        let ten_text = std::fs::read_to_string(ten).unwrap();
+        let ten_text = fs::read_to_string(ten).unwrap();
         assert!(!ten_text.contains("mk_plan"), "{ten_text}");
         // The chains match the models, with or without the flag.
         assert!(make(&dir, &dir, &m, &tenancy).unwrap().is_none());
@@ -580,11 +589,9 @@ mod scope_split {
             [dir.join("0004_add_column_mk_author_bio.json")]
         );
         assert_eq!(target_of(&made.path), "tenant");
-        let state = crate::migrate::v2::load::replay(
-            &crate::migrate::v2::load::load_project(&dir).unwrap(),
-        )
-        .unwrap()
-        .states;
+        let state = load::replay(&load::load_project(&dir).unwrap())
+            .unwrap()
+            .states;
         assert!(state[&Target::Registry].tables.contains_key("mk_plan"));
         assert!(!state[&Target::Tenant].tables.contains_key("mk_plan"));
     }
@@ -599,9 +606,7 @@ mod scope_split {
             .unwrap();
         assert_eq!(made.written, [dir.join("0001_initial.json")]);
         assert_eq!(target_of(&made.path), "tenant");
-        assert!(std::fs::read_to_string(&made.path)
-            .unwrap()
-            .contains("mk_plan"));
+        assert!(fs::read_to_string(&made.path).unwrap().contains("mk_plan"));
     }
 
     /// A registry model whose table the tenant chain already has is refused,
@@ -646,10 +651,9 @@ fn contract_ops_split_into_their_own_file() {
             ..opts()
         };
         let made = make(&dir, &dir, &m, &o).unwrap().unwrap();
-        let read = |p: &Path| -> Value {
-            serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
-        };
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        let read =
+            |p: &Path| -> Value { serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap() };
+        let mut files: Vec<PathBuf> = fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().path())
             .collect();
@@ -665,7 +669,7 @@ fn contract_ops_split_into_their_own_file() {
             assert_eq!(files.len(), 2, "{files:?}");
             assert_eq!(read(&made.path)["phase"], "contract");
         }
-        super::super::load::load_project(&dir).unwrap();
+        load::load_project(&dir).unwrap();
         assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
     }
 }
@@ -683,7 +687,7 @@ fn portable_model_defaults_are_typed() {
             field("prefs", "json", json!({"nullable": false, "default": "'{}'"}))]}]}))
     .unwrap();
     let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(&made.path).unwrap()).unwrap();
+    let v: Value = serde_json::from_str(&fs::read_to_string(&made.path).unwrap()).unwrap();
     let fields = v["operations"][0]["table"]["fields"].as_array().unwrap();
     let pd = |c: &str| {
         fields
@@ -711,7 +715,7 @@ fn a_partial_index_is_skipped_where_it_cannot_be_built() {
     )
     .unwrap();
     let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(&made.path).unwrap()).unwrap();
+    let v: Value = serde_json::from_str(&fs::read_to_string(&made.path).unwrap()).unwrap();
     let ix = v["operations"]
         .as_array()
         .unwrap()
@@ -721,16 +725,16 @@ fn a_partial_index_is_skipped_where_it_cannot_be_built() {
         .unwrap();
     assert_eq!(ix["skipped_on"], json!(["mysql"]));
     super::super::render::render_project(
-        &super::super::load::load_project(&dir).unwrap(),
+        &load::load_project(&dir).unwrap(),
         Backend::Mysql,
         super::super::render::Place::Logical,
     )
     .unwrap();
     assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
     // A hand-written skip for SQLite too is still no change.
-    let mut text = std::fs::read_to_string(&made.path).unwrap();
+    let mut text = fs::read_to_string(&made.path).unwrap();
     text = text.replace("\"mysql\"\n", "\"mysql\",\n\"sqlite\"\n");
-    std::fs::write(&made.path, text).unwrap();
+    fs::write(&made.path, text).unwrap();
     assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
 }
 
@@ -746,7 +750,7 @@ fn many_to_many_junctions_are_tables() {
         "dst_col": "author_id"}]))
     .unwrap();
     make(&dir, &dir, &m, &opts()).unwrap().unwrap();
-    let state = super::super::load::replay(&super::super::load::load_project(&dir).unwrap())
+    let state = load::replay(&load::load_project(&dir).unwrap())
         .unwrap()
         .states
         .remove(&Target::Tenant)
@@ -891,7 +895,7 @@ fn removed_tables_drop_in_fk_order() {
     let made = make(&dir, &dir, &with(vec![keep]), &opts())
         .unwrap_or_else(|e| panic!("{e}"))
         .unwrap();
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(&made.path).unwrap()).unwrap();
+    let v: Value = serde_json::from_str(&fs::read_to_string(&made.path).unwrap()).unwrap();
     let drops: Vec<&str> = v["operations"]
         .as_array()
         .unwrap()
@@ -927,7 +931,7 @@ fn a_junction_to_another_apps_table() {
     make(&dir, &blog, &post, &opts())
         .unwrap_or_else(|e| panic!("{e}"))
         .unwrap();
-    let state = super::super::load::replay(&super::super::load::load_project(&dir).unwrap())
+    let state = load::replay(&load::load_project(&dir).unwrap())
         .unwrap()
         .states
         .remove(&Target::Tenant)
@@ -1007,7 +1011,7 @@ fn a_hand_written_rename_table_matches_the_models() {
         .unwrap()
         .unwrap();
     let parent = first.path.file_stem().unwrap().to_str().unwrap().to_owned();
-    std::fs::write(
+    fs::write(
         dir.join("0002_rename.json"),
         serde_json::to_string_pretty(&json!({"engine": 2, "format": 1, "id": "0002_rename",
             "app": "project", "target": "tenant", "parents": [parent], "operations": [
@@ -1051,13 +1055,13 @@ fn plain_make_leaves_another_apps_tables_alone() {
 }
 
 /// The owner of `mk_taggables`, a `generic_m2m` pivot to `mk_gtag`.
-const MK_GPOST: &crate::core::ModelSchema = &{
-    const FIELDS: &[crate::core::FieldSchema] = &[{
-        let mut f = crate::core::FieldSchema::new("id", "id", crate::core::FieldType::I64);
+const MK_GPOST: &ModelSchema = &{
+    const FIELDS: &[FieldSchema] = &[{
+        let mut f = FieldSchema::new("id", "id", crate::core::FieldType::I64);
         f.primary_key = true;
         f
     }];
-    let mut s = crate::core::ModelSchema::new("MkGpost", "mk_gpost");
+    let mut s = ModelSchema::new("MkGpost", "mk_gpost");
     s.fields = FIELDS;
     s
 };
@@ -1082,9 +1086,9 @@ fn a_generic_m2m_pivot_is_made_with_its_owner() {
         serde_json::from_value(json!({"tables": t})).unwrap()
     };
     let made = make(&dir, &dir, &tables(true), &opts()).unwrap().unwrap();
-    let text = std::fs::read_to_string(&made.path).unwrap();
+    let text = fs::read_to_string(&made.path).unwrap();
     assert!(text.contains("\"mk_taggables\""), "{text}");
-    let state = super::super::load::replay(&super::super::load::load_project(&dir).unwrap())
+    let state = load::replay(&load::load_project(&dir).unwrap())
         .unwrap()
         .states
         .remove(&Target::Tenant)
@@ -1099,7 +1103,7 @@ fn a_generic_m2m_pivot_is_made_with_its_owner() {
     );
     assert!(make(&dir, &dir, &tables(true), &opts()).unwrap().is_none());
     let made = make(&dir, &dir, &tables(false), &opts()).unwrap().unwrap();
-    let text = std::fs::read_to_string(&made.path).unwrap();
+    let text = fs::read_to_string(&made.path).unwrap();
     assert!(text.contains("\"mk_taggables\""), "{text}");
     assert!(ops_of(&made.path).iter().all(|o| o == "drop_table"));
 }
@@ -1125,7 +1129,7 @@ fn placed(far: Option<&str>, near: Option<&str>, gone: bool) -> SchemaSnapshot {
 }
 
 fn read_json(p: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
 }
 
 /// Every file `paths` names is format 1 and every op in it (nested too) v 1.
@@ -1154,6 +1158,8 @@ fn assert_format_1(paths: &[PathBuf]) {
 /// placed table keeps the schema in `was` (both v 2, file format 2).
 #[test]
 fn placed_models_write_their_schema_and_moves() {
+    #[cfg(feature = "tenancy")]
+    let _norule = test_rule::LOCK.blocking_lock();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
     let first = placed(Some("data_warehouse"), None, true);
@@ -1211,7 +1217,7 @@ fn placed_models_write_their_schema_and_moves() {
         json!({"op": "move_table", "v": 2, "table": "mk_near", "from": "data_warehouse",
                "to": null})
     );
-    super::super::load::load_project(&dir).unwrap();
+    load::load_project(&dir).unwrap();
 }
 
 /// make, `--data-rust`, merge, squash and adopt over models with no
@@ -1224,9 +1230,7 @@ fn writers_stamp_format_1_without_a_schema() {
         .unwrap()
         .unwrap();
     let rust = make_data_rust(&dir, &dir, "fill_rank", &["mk_author".to_owned()], &[]).unwrap();
-    let squashed =
-        super::super::squash::squash(&dir, &dir, "project", "0001_initial", "0002_fill_rank")
-            .unwrap();
+    let squashed = squash::squash(&dir, &dir, "project", "0001_initial", "0002_fill_rank").unwrap();
     assert_format_1(&[one.path, rust.path, squashed]);
 
     // Two leaves, merged.
@@ -1240,7 +1244,7 @@ fn writers_stamp_format_1_without_a_schema() {
             "target": "tenant", "parents": ["0001_initial"], "operations": [
                 {"op": "add_column", "v": 1, "table": table,
                  "column": {"column": "note", "ty": "string", "nullable": true}}]});
-        std::fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
+        fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
     }
     let merged = super::super::merge::merge(&dir, &dir).unwrap();
     assert_format_1(&[base.path, merged]);
@@ -1248,14 +1252,16 @@ fn writers_stamp_format_1_without_a_schema() {
     // An engine v1 chain, adopted.
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
-    crate::migrate::make::make_migrations_from(&dir, &models(json!({})), None).unwrap();
-    let report = super::super::adopt::adopt(&dir, Backend::Postgres).unwrap();
+    make::make_migrations_from(&dir, &models(json!({})), None).unwrap();
+    let report = adopt::adopt(&dir, Backend::Postgres).unwrap();
     assert_format_1(&report.written);
 }
 
 /// A squash checkpoint over placed tables keeps each `schema`: format 2.
 #[test]
 fn a_squash_keeps_the_schema_in_a_format_2_checkpoint() {
+    #[cfg(feature = "tenancy")]
+    let _norule = test_rule::LOCK.blocking_lock();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
     let m = placed(Some("data_warehouse"), None, false);
@@ -1263,7 +1269,7 @@ fn a_squash_keeps_the_schema_in_a_format_2_checkpoint() {
     let m = placed(Some("data_warehouse"), Some("data_warehouse"), false);
     let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
     let to = made.path.file_stem().unwrap().to_str().unwrap();
-    let path = super::super::squash::squash(&dir, &dir, "project", "0001_initial", to).unwrap();
+    let path = squash::squash(&dir, &dir, "project", "0001_initial", to).unwrap();
     let v = read_json(&path);
     assert_eq!(v["format"], 2, "{v:#}");
     for t in ["mk_far", "mk_near"] {
@@ -1278,7 +1284,8 @@ fn a_squash_keeps_the_schema_in_a_format_2_checkpoint() {
 #[cfg(feature = "tenancy")]
 #[tokio::test]
 async fn make_refuses_what_the_schema_alias_rule_cannot_serve() {
-    use crate::sql::schema_alias::{test_rule, NoTenant, SchemaAliasRule};
+    use crate::sql::schema_alias::NoTenant;
+    use crate::sql::schema_alias::SchemaAliasRule;
     let rule = SchemaAliasRule::new(
         r"(?P<p>t_[a-z]+)",
         NoTenant::Logical,
@@ -1323,7 +1330,7 @@ async fn make_refuses_what_the_schema_alias_rule_cannot_serve() {
 #[cfg(feature = "tenancy")]
 #[tokio::test]
 async fn make_under_tenancy_refuses_a_placed_model_without_a_rule() {
-    let _norule = crate::sql::schema_alias::test_rule::LOCK.lock().await;
+    let _norule = test_rule::LOCK.lock().await;
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
     let m = placed(Some("data_warehouse"), None, false);
@@ -1349,13 +1356,13 @@ fn the_0_95_placed_fixture_replays() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/formats/v0.95.0/v2");
     let tmp = tempfile::tempdir().unwrap();
     let chain = tmp.path().join("migrations");
-    std::fs::create_dir_all(&chain).unwrap();
+    fs::create_dir_all(&chain).unwrap();
     for f in ["0001_initial.json", "0002_moved.json"] {
-        std::fs::copy(dir.join(f), chain.join(f)).unwrap();
+        fs::copy(dir.join(f), chain.join(f)).unwrap();
     }
     for d in [&dir, &chain] {
-        let project = super::super::load::load_project(d).unwrap();
-        let mut states = super::super::load::replay(&project).unwrap().states;
+        let project = load::load_project(d).unwrap();
+        let mut states = load::replay(&project).unwrap().states;
         let st = states.remove(&Target::Tenant).unwrap();
         let schema = |t: &str| st.tables[t].schema.clone();
         assert_eq!(
@@ -1396,7 +1403,7 @@ fn a_citext_column_writes_its_extension() {
         .iter()
         .find(|p| p.ends_with("0002_citext.json"))
         .unwrap_or_else(|| panic!("{made:?}"));
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(ext).unwrap()).unwrap();
+    let v: Value = serde_json::from_str(&fs::read_to_string(ext).unwrap()).unwrap();
     assert_eq!(v["target"], "every_database");
     assert_eq!(
         v["operations"],
@@ -1412,11 +1419,11 @@ fn a_citext_column_writes_its_extension() {
 fn a_registry_extension_does_not_cover_every_database() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let reg = json!({"engine": 2, "format": 1, "id": "0001_ext", "app": "project",
         "target": "registry", "parents": [], "operations": [{"op": "create_extension", "v": 1,
         "name": "citext", "skipped_on": ["mysql", "sqlite"]}]});
-    std::fs::write(dir.join("0001_ext.json"), reg.to_string()).unwrap();
+    fs::write(dir.join("0001_ext.json"), reg.to_string()).unwrap();
     let m: SchemaSnapshot = serde_json::from_value(json!({"tables": [
         {"name": "mk_ci2", "model": "MkCi2", "fields": [id(),
             field("email", "string", json!({"max_length": 100, "case_insensitive": true}))]}]}))
@@ -1477,7 +1484,7 @@ fn with_pages(ty: &str, extra: Value) -> (tempfile::TempDir, PathBuf, SchemaSnap
 }
 
 fn files_in(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
@@ -1509,7 +1516,7 @@ fn a_fill_stays_a_default_until_the_contract_file() {
             "changes": {"default": {"from": "7", "to": null}}}]),
         "{contract}"
     );
-    super::super::load::load_project(&dir).unwrap();
+    load::load_project(&dir).unwrap();
     assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
 }
 
@@ -1634,7 +1641,7 @@ fn a_fill_on_a_nullable_or_defaulted_column_is_one_file() {
                 json!({"from": "7", "to": to}),
                 "{file}"
             );
-            super::super::load::load_project(&dir).unwrap();
+            load::load_project(&dir).unwrap();
             assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
         }
     }
@@ -1735,4 +1742,108 @@ fn opts_for_check(o: &MakeOptions) -> MakeOptions {
         backends: o.backends.clone(),
         ..opts()
     }
+}
+
+/// A generated column on an existing table needs no fill, and takes none.
+#[test]
+fn a_generated_column_takes_no_fill() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    make(&dir, &dir, &models(json!({})), &opts())
+        .unwrap()
+        .unwrap();
+    let mut m = models(json!({}));
+    let extra: FieldSnapshot = serde_json::from_value(field(
+        "twice",
+        "i32",
+        json!({"nullable": false, "generated_as": "id * 2"}),
+    ))
+    .unwrap();
+    m.tables[1].fields.push(extra);
+    let mut o = opts();
+    o.fills.insert("mk_book.twice".into(), "0".into());
+    let e = make(&dir, &dir, &m, &o).unwrap_err();
+    assert_eq!(e.code, Code::Fill, "{e}");
+    assert!(e.to_string().contains("generated column"), "{e}");
+    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_some());
+}
+
+/// A partial index does not serve an FK, as replay says: `make` writes one
+/// that does.
+#[test]
+fn a_partial_index_does_not_cover_an_fk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let mut m = models(json!({}));
+    m.indexes = serde_json::from_value(json!([{"name": "mk_book_some", "table": "mk_book",
+        "columns": ["author_id"], "unique": false, "method": "btree",
+        "where_clause": "author_id > 10"}]))
+    .unwrap();
+    make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    let p = load::load_project(&dir).unwrap();
+    let book = &load::replay(&p).unwrap().states[&Target::Tenant].tables["mk_book"];
+    assert!(
+        book.indexes
+            .iter()
+            .any(|i| i.name == "mk_book_author_id_idx"),
+        "{book:?}"
+    );
+}
+
+/// A table a `state_only` op makes belongs to the app that wrote the file:
+/// another app's `make` leaves it alone.
+#[test]
+fn a_nested_create_table_is_owned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    fs::create_dir_all(&dir).unwrap();
+    let nested = |op: Value| {
+        json!({"engine": 2, "format": 1, "id": "0001_n", "app": "project", "target": "tenant",
+            "parents": [], "operations": [op]})
+    };
+    let create = json!({"op": "create_table", "v": 1, "table": {"name": "mk_nested",
+        "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}});
+    for op in [
+        json!({"op": "state_only", "v": 1, "reason": "made by hand", "ops": [create]}),
+        json!({"op": "raw_sql", "v": 1, "id": "by_hand", "up": {"any": "SELECT 1"},
+            "state": [create]}),
+    ] {
+        fs::write(dir.join("0001_n.json"), nested(op).to_string()).unwrap();
+        let p = load::load_project(&dir).unwrap();
+        let owned = load::owned_tables(&p.files).unwrap();
+        assert!(owned.contains("mk_nested"), "{owned:?}");
+    }
+}
+
+/// A stub that is there already is refused before the migration file is
+/// written, and a registry file's number is taken too.
+#[test]
+fn make_data_rust_writes_all_or_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("src/migrations");
+    make(&dir, &dir, &models(json!({})), &opts())
+        .unwrap()
+        .unwrap();
+    let reg = json!({"engine": 2, "format": 1, "id": "0002_reg", "app": "project",
+        "target": "registry", "parents": [], "operations": [{"op": "create_table", "v": 1,
+        "table": {"name": "mk_reg", "scope": "registry", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]});
+    fs::write(dir.join("0002_reg.json"), reg.to_string()).unwrap();
+    let read = ["mk_author".to_owned()];
+    let steps = tmp.path().join("src/data_steps");
+    fs::create_dir_all(&steps).unwrap();
+    fs::write(steps.join("fill_rank.rs"), "// mine").unwrap();
+    make_data_rust(&dir, &dir, "fill_rank", &read, &[]).unwrap_err();
+    assert!(!dir.join("0003_fill_rank.json").exists());
+    assert_eq!(
+        fs::read_to_string(steps.join("fill_rank.rs")).unwrap(),
+        "// mine"
+    );
+    let made = make_data_rust(&dir, &dir, "fill_name", &read, &[]).unwrap();
+    assert!(
+        made.path.ends_with("0003_fill_name.json"),
+        "{:?}",
+        made.path
+    );
 }

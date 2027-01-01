@@ -5,8 +5,10 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use chrono::NaiveDate;
 use rustango::core::{Model as _, SelectQuery, SqlValue};
 use rustango::sql::{select_rows_as_json, Auto, ForeignKey, Pool};
+use rustango::testkit::matrix;
 use rustango::{tri_dialect_test, Model};
 use serde_json::Value;
 
@@ -32,7 +34,7 @@ pub struct Order {
     #[rustango(max_length = 32)]
     pub note: Option<String>,
     pub weight: Option<f64>,
-    pub due: Option<chrono::NaiveDate>,
+    pub due: Option<NaiveDate>,
 }
 
 const NULLABLE: [&str; 6] = [
@@ -45,9 +47,9 @@ const NULLABLE: [&str; 6] = [
 ];
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Order::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Picker>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Order>(pool).await;
+    matrix::drop_table(pool, Order::SCHEMA.table).await;
+    matrix::fresh_table::<Picker>(pool).await;
+    matrix::fresh_table::<Order>(pool).await;
 }
 
 /// Inserts an all-NULL order and a fully set one, in that order.
@@ -76,7 +78,7 @@ async fn seed(pool: &Pool) {
         rush: Some(true),
         note: Some("n".into()),
         weight: Some(1.5),
-        due: chrono::NaiveDate::from_ymd_opt(2026, 9, 28),
+        due: NaiveDate::from_ymd_opt(2026, 9, 28),
     };
     full.insert(pool).await.expect("insert full order");
 }

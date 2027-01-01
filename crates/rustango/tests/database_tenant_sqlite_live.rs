@@ -13,6 +13,10 @@
 
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 
+use axum::http::request::Parts;
+use axum::middleware::Next;
+use rustango::sql::{Auto, Pool};
+use rustango::tenancy::session::SessionSecret;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -20,11 +24,11 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
-use axum::Router;
+use axum::{body, middleware, Router};
 use rustango::core::tenant::Org;
 use rustango::sql::sqlx::{self, Row};
 use rustango::tenancy::extractors::{Tenant, TenantContext};
-use rustango::tenancy::{ChainResolver, OrgResolver, TenantPools};
+use rustango::tenancy::{ChainResolver, OrgResolver, TenancyError, TenantPools};
 
 /// Pools on an in-memory registry the resolvers here never read.
 fn pools() -> TenantPools<sqlx::Sqlite> {
@@ -42,18 +46,14 @@ struct FixedResolver(Org);
 
 #[async_trait::async_trait]
 impl OrgResolver for FixedResolver {
-    async fn resolve(
-        &self,
-        _parts: &axum::http::request::Parts,
-        _registry: &rustango::sql::Pool,
-    ) -> Result<Option<Org>, rustango::tenancy::TenancyError> {
+    async fn resolve(&self, _parts: &Parts, _registry: &Pool) -> Result<Option<Org>, TenancyError> {
         Ok(Some(self.0.clone()))
     }
 }
 
 fn fake_sqlite_org() -> Org {
     rustango::testkit::org_with(|o| {
-        o.id = rustango::sql::Auto::default();
+        o.id = Auto::default();
         o.slug = "acme".into();
         o.display_name = "Acme".into();
         o.storage_mode = rustango::core::tenant::StorageMode::Database;
@@ -87,26 +87,19 @@ async fn full_request_path_through_extractor() {
     let ctx = Arc::new(TenantContext::new(
         pools,
         resolver,
-        rustango::tenancy::session::SessionSecret::from_bytes(
-            b"test_tenant_session_secret_32by!".to_vec(),
-        ),
-        rustango::tenancy::session::SessionSecret::from_bytes(
-            b"test_oper_session_secret____32b!".to_vec(),
-        ),
+        SessionSecret::from_bytes(b"test_tenant_session_secret_32by!".to_vec()),
+        SessionSecret::from_bytes(b"test_oper_session_secret____32b!".to_vec()),
     ));
 
-    let app: Router =
-        Router::new()
-            .route("/whoami", get(handler))
-            .layer(axum::middleware::from_fn(
-                move |mut req: Request, next: axum::middleware::Next| {
-                    let ctx = ctx.clone();
-                    async move {
-                        req.extensions_mut().insert(ctx);
-                        next.run(req).await
-                    }
-                },
-            ));
+    let app: Router = Router::new()
+        .route("/whoami", get(handler))
+        .layer(middleware::from_fn(move |mut req: Request, next: Next| {
+            let ctx = ctx.clone();
+            async move {
+                req.extensions_mut().insert(ctx);
+                next.run(req).await
+            }
+        }));
 
     let req = Request::builder()
         .uri("/whoami")
@@ -114,7 +107,7 @@ async fn full_request_path_through_extractor() {
         .expect("build req");
     let resp = app.oneshot(req).await.expect("oneshot");
     assert_eq!(resp.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+    let body = body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .expect("body");
     let text = std::str::from_utf8(&body).expect("utf8");
@@ -127,11 +120,7 @@ struct HeaderResolver;
 
 #[async_trait::async_trait]
 impl OrgResolver for HeaderResolver {
-    async fn resolve(
-        &self,
-        parts: &axum::http::request::Parts,
-        _registry: &rustango::sql::Pool,
-    ) -> Result<Option<Org>, rustango::tenancy::TenancyError> {
+    async fn resolve(&self, parts: &Parts, _registry: &Pool) -> Result<Option<Org>, TenancyError> {
         let slug = parts
             .headers
             .get("x-tenant")
@@ -150,7 +139,7 @@ impl OrgResolver for HeaderResolver {
 #[rustango(table = "dts_posts")]
 pub struct Post {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 200)]
     pub title: String,
 }
@@ -168,7 +157,7 @@ async fn orm_handler(t: rustango::tenancy::extractors::TenantScope) -> String {
         .await
         .expect("create");
     let mut post = Post {
-        id: rustango::sql::Auto::default(),
+        id: Auto::default(),
         title: "hello".into(),
     };
     post.insert(pool).await.expect("insert");
@@ -184,21 +173,18 @@ async fn orm_writes_through_the_tenant_pool_stay_in_that_tenant() {
     let ctx = Arc::new(TenantContext::new(
         pools,
         ChainResolver::new().push(HeaderResolver),
-        rustango::tenancy::session::SessionSecret::from_bytes(vec![7; 32]),
-        rustango::tenancy::session::SessionSecret::from_bytes(vec![8; 32]),
+        SessionSecret::from_bytes(vec![7; 32]),
+        SessionSecret::from_bytes(vec![8; 32]),
     ));
-    let app: Router =
-        Router::new()
-            .route("/whoami", get(orm_handler))
-            .layer(axum::middleware::from_fn(
-                move |mut req: Request, next: axum::middleware::Next| {
-                    let ctx = ctx.clone();
-                    async move {
-                        req.extensions_mut().insert(ctx);
-                        next.run(req).await
-                    }
-                },
-            ));
+    let app: Router = Router::new()
+        .route("/whoami", get(orm_handler))
+        .layer(middleware::from_fn(move |mut req: Request, next: Next| {
+            let ctx = ctx.clone();
+            async move {
+                req.extensions_mut().insert(ctx);
+                next.run(req).await
+            }
+        }));
     let mut seen = Vec::new();
     for slug in ["acme", "acme", "beta"] {
         let req = Request::builder()
@@ -208,7 +194,7 @@ async fn orm_writes_through_the_tenant_pool_stay_in_that_tenant() {
             .expect("build req");
         let resp = app.clone().oneshot(req).await.expect("oneshot");
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        let body = body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .expect("body");
         seen.push(String::from_utf8(body.to_vec()).expect("utf8"));

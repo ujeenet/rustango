@@ -13,13 +13,14 @@
 
 #![cfg(all(feature = "mysql", feature = "tenancy"))]
 
+use rustango::auth::permissions;
 use rustango::auth::permissions::{
     assign_role, clear_user_perm, create_role, get_or_create_role, grant_role_perm, has_all_perms,
     has_any_perm, has_perm, remove_role, revoke_role_perm, set_user_perm, user_permissions,
-    user_roles, UserId,
+    user_roles, Grantor, UserId,
 };
 use rustango::sql::{sqlx, Auto, Pool};
-use rustango::Model;
+use rustango::{testkit, Model};
 use tokio::sync::Mutex;
 
 /// Suite-wide lock. Every test in this file resets the shared
@@ -81,10 +82,10 @@ async fn mysql_pool_or_skip() -> Option<Pool> {
     let pool = Pool::Mysql(p);
     // rustango_users from `User::SCHEMA` (no hand-written DDL to drift);
     // roles + permissions + join tables come from `ensure_tables`.
-    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
+    testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("create rustango_users");
-    rustango::testkit::migrate_framework(&pool)
+    testkit::migrate_framework(&pool)
         .await
         .expect("ensure_tables");
     Some(pool)
@@ -121,28 +122,23 @@ async fn role_grant_flows_to_has_perm_pool_on_mysql() {
         .await
         .expect("create_role");
     grant_role_perm(
-        rustango::auth::permissions::Grantor::System,
+        Grantor::System,
         role_id,
         "perm_mysql_blog_post.change",
         &pool,
     )
     .await
     .expect("grant_role_perm");
-    assign_role(
-        rustango::auth::permissions::Grantor::System,
-        uid,
-        role_id,
-        &pool,
-    )
-    .await
-    .expect("assign_role");
+    assign_role(Grantor::System, uid, role_id, &pool)
+        .await
+        .expect("assign_role");
     let ok = has_perm(uid, "perm_mysql_blog_post.change", &pool)
         .await
         .expect("has_perm");
     assert!(ok, "user with editor role should have post.change on MySQL");
 
     revoke_role_perm(
-        rustango::auth::permissions::Grantor::System,
+        Grantor::System,
         role_id,
         "perm_mysql_blog_post.change",
         &pool,
@@ -166,23 +162,13 @@ async fn has_any_perm_and_has_all_perms_work_on_mysql() {
     let role_id = create_role("admin", "", &pool).await.expect("create_role");
     for action in ["add", "change", "delete", "view"] {
         let codename = format!("perm_mysql_blog_post.{action}");
-        grant_role_perm(
-            rustango::auth::permissions::Grantor::System,
-            role_id,
-            &codename,
-            &pool,
-        )
-        .await
-        .expect("grant_role_perm");
+        grant_role_perm(Grantor::System, role_id, &codename, &pool)
+            .await
+            .expect("grant_role_perm");
     }
-    assign_role(
-        rustango::auth::permissions::Grantor::System,
-        uid,
-        role_id,
-        &pool,
-    )
-    .await
-    .expect("assign_role");
+    assign_role(Grantor::System, uid, role_id, &pool)
+        .await
+        .expect("assign_role");
     let any = has_any_perm(
         uid,
         &["perm_mysql_blog_post.missing", "perm_mysql_blog_post.view"],
@@ -215,7 +201,7 @@ async fn user_perm_overrides_and_clear_work_via_pool_on_mysql() {
     };
     let uid = make_user(&pool, "eve_override").await;
     set_user_perm(
-        rustango::auth::permissions::Grantor::System,
+        Grantor::System,
         uid,
         "perm_mysql_blog_post.publish",
         true,
@@ -229,7 +215,7 @@ async fn user_perm_overrides_and_clear_work_via_pool_on_mysql() {
     assert!(ok);
 
     set_user_perm(
-        rustango::auth::permissions::Grantor::System,
+        Grantor::System,
         uid,
         "perm_mysql_blog_post.publish",
         false,
@@ -242,14 +228,9 @@ async fn user_perm_overrides_and_clear_work_via_pool_on_mysql() {
         .expect("has after deny");
     assert!(!denied);
 
-    clear_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        uid,
-        "perm_mysql_blog_post.publish",
-        &pool,
-    )
-    .await
-    .expect("clear_user_perm");
+    clear_user_perm(Grantor::System, uid, "perm_mysql_blog_post.publish", &pool)
+        .await
+        .expect("clear_user_perm");
     let gone = has_perm(uid, "perm_mysql_blog_post.publish", &pool)
         .await
         .expect("has after clear");
@@ -266,26 +247,21 @@ async fn user_roles_pool_and_user_permissions_pool_on_mysql() {
     let uid = make_user(&pool, "frank_multi").await;
     let r1 = create_role("role_a", "", &pool).await.expect("a");
     let r2 = create_role("role_b", "", &pool).await.expect("b");
-    assign_role(rustango::auth::permissions::Grantor::System, uid, r1, &pool)
+    assign_role(Grantor::System, uid, r1, &pool)
         .await
         .expect("assign a");
-    assign_role(rustango::auth::permissions::Grantor::System, uid, r2, &pool)
+    assign_role(Grantor::System, uid, r2, &pool)
         .await
         .expect("assign b");
 
     let roles = user_roles(uid, &pool).await.expect("user_roles");
     assert_eq!(roles.len(), 2);
 
-    grant_role_perm(
-        rustango::auth::permissions::Grantor::System,
-        r1,
-        "perm_mysql_blog_post.view",
-        &pool,
-    )
-    .await
-    .expect("grant via role");
+    grant_role_perm(Grantor::System, r1, "perm_mysql_blog_post.view", &pool)
+        .await
+        .expect("grant via role");
     set_user_perm(
-        rustango::auth::permissions::Grantor::System,
+        Grantor::System,
         uid,
         "perm_mysql_blog_post.export",
         true,
@@ -305,7 +281,7 @@ async fn user_roles_pool_and_user_permissions_pool_on_mysql() {
         ]
     );
 
-    remove_role(rustango::auth::permissions::Grantor::System, uid, r1, &pool)
+    remove_role(Grantor::System, uid, r1, &pool)
         .await
         .expect("remove a");
     let after = user_roles(uid, &pool).await.expect("after remove");
@@ -337,25 +313,15 @@ async fn typed_facade_for_model_pool_routes_through_codename_on_mysql() {
     };
     let uid = make_user(&pool, "henry_typed").await;
     let role_id = create_role("typed", "", &pool).await.expect("role");
-    let codename = rustango::auth::permissions::codename_for::<Post>("change");
+    let codename = permissions::codename_for::<Post>("change");
     assert_eq!(codename, "perm_mysql_blog_post.change");
-    grant_role_perm(
-        rustango::auth::permissions::Grantor::System,
-        role_id,
-        &codename,
-        &pool,
-    )
-    .await
-    .expect("grant");
-    assign_role(
-        rustango::auth::permissions::Grantor::System,
-        uid,
-        role_id,
-        &pool,
-    )
-    .await
-    .expect("assign");
-    let ok = rustango::auth::permissions::has_perm_for_model::<Post>(uid, "change", &pool)
+    grant_role_perm(Grantor::System, role_id, &codename, &pool)
+        .await
+        .expect("grant");
+    assign_role(Grantor::System, uid, role_id, &pool)
+        .await
+        .expect("assign");
+    let ok = permissions::has_perm_for_model::<Post>(uid, "change", &pool)
         .await
         .expect("has_perm_for_model");
     assert!(ok);

@@ -2,7 +2,9 @@
 
 use crate::core::tenant::BackendKind;
 use crate::http::url_codec::{percent_decode_path as decode, url_encode};
+use crate::sql::connect_diagnosis;
 use crate::sql::server::ServerHost;
+use std::fmt;
 
 use crate::sql::connect_diagnosis::{query_pairs, TLS_QUERY_KEYS};
 
@@ -48,15 +50,14 @@ struct Parts<'a> {
 }
 
 fn split(url: &str) -> Result<Parts<'_>, UrlProblem> {
-    let (scheme, userinfo, rest) = match crate::sql::connect_diagnosis::split_userinfo_exact(url)
-        .map_err(|_| UrlProblem::Ambiguous)?
-    {
-        Some((scheme, userinfo, rest)) => (scheme, Some(userinfo), rest),
-        None => {
-            let (scheme, rest) = url.split_once("://").ok_or(UrlProblem::NotAServer)?;
-            (scheme, None, rest)
-        }
-    };
+    let (scheme, userinfo, rest) =
+        match connect_diagnosis::split_userinfo_exact(url).map_err(|_| UrlProblem::Ambiguous)? {
+            Some((scheme, userinfo, rest)) => (scheme, Some(userinfo), rest),
+            None => {
+                let (scheme, rest) = url.split_once("://").ok_or(UrlProblem::NotAServer)?;
+                (scheme, None, rest)
+            }
+        };
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (host, after) = rest.split_at(end);
     let (path, tail) = match after.strip_prefix('/') {
@@ -140,7 +141,7 @@ impl TenantUrl {
     /// [`LoginError::BadUrl`] when `admin_url` names no host.
     pub(crate) fn on_server(admin_url: &str, db: &str) -> Result<Self, LoginError> {
         // Lenient: the admin's userinfo is dropped, only its host is kept.
-        let (scheme, rest) = match crate::sql::connect_diagnosis::split_userinfo(admin_url) {
+        let (scheme, rest) = match connect_diagnosis::split_userinfo(admin_url) {
             Some((scheme, _, rest)) => (scheme, rest),
             None => admin_url.split_once("://").ok_or(UrlProblem::NotAServer)?,
         };
@@ -209,17 +210,17 @@ impl TenantUrl {
     }
 }
 
-impl std::fmt::Debug for TenantUrl {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for TenantUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("TenantUrl")
-            .field(&crate::sql::connect_diagnosis::redact(&self.0))
+            .field(&connect_diagnosis::redact(&self.0))
             .finish()
     }
 }
 
-impl std::fmt::Display for TenantUrl {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&crate::sql::connect_diagnosis::redact(&self.0))
+impl fmt::Display for TenantUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&connect_diagnosis::redact(&self.0))
     }
 }
 
@@ -247,7 +248,7 @@ pub(crate) struct UrlParts {
 /// [`UrlParts`] of an admin URL, read leniently; empty parts are `None`.
 /// Tenant URLs go through [`TenantUrl`].
 pub(crate) fn url_parts(url: &str) -> UrlParts {
-    let (user, rest) = match crate::sql::connect_diagnosis::split_userinfo(url) {
+    let (user, rest) = match connect_diagnosis::split_userinfo(url) {
         Some((_, userinfo, rest)) => {
             let user = userinfo.split_once(':').map_or(userinfo, |(u, _)| u);
             (Some(decode(user)), rest)

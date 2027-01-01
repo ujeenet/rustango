@@ -302,7 +302,7 @@ confondues, et rappelez-vous que les *poolers* comme PgBouncer changent
 le calcul.
 PgBouncer garde un pool serveur par utilisateur, et les tenants en mode schéma se connectent avec leurs propres rôles : plafonnez donc le total avec `max_db_connections`, pas seulement avec `default_pool_size`.
 
-**Nommer le backend.** `[database] backend` accepte `"postgres"`, `"mysql"` ou `"sqlite"`. Vous en avez rarement besoin : sans lui, le backend est lu dans le schéma de l'URL. C'est une promesse, pas un interrupteur. L'URL décide toujours à quoi l'app se connecte, et `check --deploy` signale un `backend` qui la contredit. Il avertit aussi quand `backend` n'est pas `postgres` et que la feature `tenancy` est active, car les locataires en mode schéma exigent Postgres.
+**Nommer le backend.** `[database] backend` accepte `"postgres"`, `"mysql"` ou `"sqlite"`. Vous en avez rarement besoin : sans lui, le backend est lu dans le schéma de l'URL. C'est une promesse, pas un interrupteur. L'URL décide toujours à quoi l'app se connecte, et `check --deploy` signale un `backend` qui la contredit. Dans un projet tenancy, il avertit aussi quand `backend` n'est pas `postgres`, car les locataires en mode schéma exigent Postgres.
 
 ```toml
 [database]

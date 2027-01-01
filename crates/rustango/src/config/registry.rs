@@ -3,6 +3,8 @@
 //! A test walks the [`Settings`](super::Settings) type and fails when a field has no row
 //! here, so a new key needs a row. The reader a row names is not verified.
 
+use crate::server::shutdown::options;
+
 /// Who reads a key. There is no "nothing": such a key is removed and
 /// listed in [`REMOVED`], which the loader refuses.
 #[derive(Clone, Copy)]
@@ -13,6 +15,8 @@ pub(crate) enum Reader {
     App(&'static str),
     /// Only a tenancy app (`Cli::tenancy()`) reads it.
     Tenancy,
+    /// A tenancy app reads it, and the named constructor the app calls.
+    TenancyOrApp(&'static str),
 }
 
 /// One settings key.
@@ -35,6 +39,16 @@ const fn key(path: &'static str, reader: Reader) -> Key {
     }
 }
 
+/// A key whose bare variables win over the file.
+const fn env_key(path: &'static str, reader: Reader, env: &'static [&'static str]) -> Key {
+    Key {
+        path,
+        reader,
+        secret: false,
+        env,
+    }
+}
+
 const fn secret(path: &'static str, reader: Reader) -> Key {
     Key {
         path,
@@ -47,9 +61,9 @@ const fn secret(path: &'static str, reader: Reader) -> Key {
 const F: Reader = Reader::Framework;
 const TENANCY: Reader = Reader::Tenancy;
 const ADMIN: Reader = Reader::App("admin::Builder::from_settings");
-const CACHE: Reader = Reader::App("cache::from_settings_async");
+const ANY_ADMIN: Reader = Reader::TenancyOrApp("admin::Builder::from_settings");
 const JOBS: Reader = Reader::App("jobs::inmemory_from_settings");
-const MAIL: Reader = Reader::App("email::from_settings");
+const MAIL_ADMINS: Reader = Reader::App("email::mail_admins and mail_managers");
 const JWT: Reader = Reader::App("auth_routes::Config::with_jwt_settings");
 const I18N: Reader = Reader::App("i18n::Translator::from_settings");
 const MCP: Reader = Reader::App("mcp::secure_tenant_router_from_settings");
@@ -75,6 +89,7 @@ pub(crate) fn tenancy_only_routes(s: &super::RoutesSettings) -> Vec<&'static str
         ("routes.login_url", s.login_url.is_some()),
         ("routes.logout_url", s.logout_url.is_some()),
         ("routes.brand_url", s.brand_url.is_some()),
+        ("routes.account_totp_url", s.account_totp_url.is_some()),
         (
             "routes.impersonation_handoff_url",
             s.impersonation_handoff_url.is_some(),
@@ -99,6 +114,19 @@ pub(crate) fn removed(path: &str) -> Option<(&'static str, &'static str)> {
                 .is_some_and(|rest| rest.starts_with('.'))
     })
 }
+
+/// The keys that name the database piece by piece. An address in the
+/// environment replaces them all.
+pub(crate) const DATABASE_PARTS: &[&str] = &[
+    "database.driver",
+    "database.host",
+    "database.port",
+    "database.user",
+    "database.password",
+    "database.password_file",
+    "database.name",
+    "database.params",
+];
 
 /// Every key of [`Settings`](super::Settings), in section order.
 pub(crate) const KEYS: &[Key] = &[
@@ -129,75 +157,72 @@ pub(crate) const KEYS: &[Key] = &[
     key("database.sqlite_synchronous", F),
     key("database.sqlite_memory_stats", F),
     key("database.sqlite_checkpoint_ms", F),
-    key("admin.allowed_tables", ADMIN),
-    key("admin.read_only_tables", ADMIN),
-    key("admin.title", ADMIN),
-    key("admin.subtitle", ADMIN),
+    key("admin.allowed_tables", ANY_ADMIN),
+    key("admin.read_only_tables", ANY_ADMIN),
+    key("admin.title", ANY_ADMIN),
+    key("admin.subtitle", ANY_ADMIN),
     key("admin.logo_url", ADMIN),
     key("admin.theme_mode", ADMIN),
-    key("admin.url_prefix", ADMIN),
+    key("admin.url_prefix", ANY_ADMIN),
     key("admin.require_access_admin", TENANCY),
-    key("admin.session_timeout_minutes", ADMIN),
-    key("admin.docs_link", ADMIN),
-    Key {
-        path: "tenancy.apex_domain",
-        reader: F,
-        secret: false,
-        env: &["RUSTANGO_APEX_DOMAIN"],
-    },
+    key("admin.session_timeout_minutes", ANY_ADMIN),
+    key("admin.docs_link", ANY_ADMIN),
+    env_key("tenancy.apex_domain", F, &["RUSTANGO_APEX_DOMAIN"]),
     key("tenancy.schema_aliases", F),
     key("tenancy.provision", F),
-    Key {
-        path: "tenancy.sso_central_host",
-        reader: F,
-        secret: false,
-        env: &["RUSTANGO_SSO_CENTRAL_HOST"],
-    },
+    env_key(
+        "tenancy.sso_central_host",
+        F,
+        &["RUSTANGO_SSO_CENTRAL_HOST"],
+    ),
     key("tenancy.max_cached_database_pools", TENANCY),
     key("tenancy.database_pool_max_connections", TENANCY),
     key("tenancy.max_cached_scoped_pools", TENANCY),
     key("tenancy.scoped_pool_max_connections", TENANCY),
-    key("cache.backend", CACHE),
-    secret("cache.redis_url", CACHE),
-    key("cache.file_cache_dir", CACHE),
-    key("cache.file_cache_max_entries", CACHE),
-    key("cache.file_cache_max_bytes", CACHE),
-    key("cache.redis_connect_timeout_ms", CACHE),
-    key("cache.redis_command_timeout_ms", CACHE),
+    key("cache.backend", F),
+    secret("cache.redis_url", F),
+    key("cache.file_cache_dir", F),
+    key("cache.file_cache_max_entries", F),
+    key("cache.file_cache_max_bytes", F),
+    key("cache.redis_connect_timeout_ms", F),
+    key("cache.redis_command_timeout_ms", F),
     key("jobs.backend", JOBS),
     key("jobs.concurrency", JOBS),
-    Key {
-        path: "workers.probe_addr",
-        reader: F,
-        secret: false,
-        env: &["RUSTANGO_PROBE_ADDR"],
-    },
-    key("mail.backend", MAIL),
-    key("mail.smtp_host", MAIL),
-    key("mail.smtp_port", MAIL),
-    key("mail.smtp_username", MAIL),
-    secret("mail.smtp_password", MAIL),
-    key("mail.smtp_tls", MAIL),
-    key("mail.smtp_timeout_secs", MAIL),
-    key("mail.from_address", MAIL),
-    key("mail.server_email", MAIL),
-    key("mail.email_subject_prefix", MAIL),
-    key("mail.admins", MAIL),
-    key("mail.managers", MAIL),
-    key("mail.allow_recipients", MAIL),
-    key("mail.file_email_dir", MAIL),
-    Key {
-        path: "server.bind",
-        reader: F,
-        secret: false,
-        env: &["RUSTANGO_BIND"],
-    },
+    env_key("workers.probe_addr", F, &["RUSTANGO_PROBE_ADDR"]),
+    key("mail.backend", F),
+    key("mail.smtp_host", F),
+    key("mail.smtp_port", F),
+    key("mail.smtp_username", F),
+    secret("mail.smtp_password", F),
+    key("mail.smtp_tls", F),
+    key("mail.smtp_timeout_secs", F),
+    key("mail.from_address", F),
+    key("mail.server_email", MAIL_ADMINS),
+    key("mail.email_subject_prefix", MAIL_ADMINS),
+    key("mail.admins", MAIL_ADMINS),
+    key("mail.managers", MAIL_ADMINS),
+    key("mail.allow_recipients", F),
+    key("mail.file_email_dir", F),
+    env_key("server.bind", F, &["RUSTANGO_BIND"]),
     key("server.request_timeout_secs", F),
     key("server.max_body_bytes", F),
+    key("server.compression_level", F),
     key("server.shutdown_timeout_secs", F),
     key("server.migrate_on_boot", F),
     key("server.migrate_lock_timeout_secs", F),
     key("server.trusted_proxies", F),
+    env_key("server.runtime", F, &[options::RUNTIME_ENV]),
+    env_key("server.max_connections", F, &[options::MAX_CONNECTIONS_ENV]),
+    env_key(
+        "server.header_read_timeout_secs",
+        F,
+        &[options::HEADER_READ_TIMEOUT_ENV],
+    ),
+    env_key(
+        "server.keep_alive_timeout_secs",
+        F,
+        &[options::KEEP_ALIVE_TIMEOUT_ENV],
+    ),
     key("server.routes", F),
     key("auth.jwt.access_ttl_secs", JWT),
     key("auth.jwt.refresh_ttl_secs", JWT),
@@ -247,7 +272,7 @@ pub(crate) const KEYS: &[Key] = &[
     key("audit.retention_days", F),
     key("audit.redact_query_params", F),
     key("audit.redact_paths", F),
-    key("logging.level", F),
+    env_key("logging.level", F, &["RUST_LOG"]),
     key("logging.format", F),
     key("logging.color", F),
     key("logging.with_thread_ids", F),
@@ -303,6 +328,7 @@ mod tests {
     use crate::config::Settings;
     use serde::de::{self, Deserialize, IntoDeserializer, Visitor};
     use std::cell::RefCell;
+    use std::iter;
 
     /// A deserializer that walks [`Settings`]' own shape: it records each
     /// leaf path, and sets only `target` (every other `Option` is `None`).
@@ -366,16 +392,15 @@ mod tests {
 
         fn deserialize_seq<V: Visitor<'de>>(self, v: V) -> Result<V::Value, E> {
             self.leaf();
-            v.visit_seq(de::value::SeqDeserializer::<_, E>::new(
-                std::iter::empty::<()>(),
-            ))
+            v.visit_seq(de::value::SeqDeserializer::<_, E>::new(iter::empty::<()>()))
         }
 
         fn deserialize_map<V: Visitor<'de>>(self, v: V) -> Result<V::Value, E> {
             self.leaf();
-            v.visit_map(de::value::MapDeserializer::<_, E>::new(
-                std::iter::empty::<((), ())>(),
-            ))
+            v.visit_map(de::value::MapDeserializer::<_, E>::new(iter::empty::<(
+                (),
+                (),
+            )>()))
         }
 
         fn deserialize_enum<V: Visitor<'de>>(
@@ -481,6 +506,15 @@ mod tests {
         );
         assert!(stale.is_empty(), "registry rows with no field: {stale:?}");
         assert_eq!(rows.len(), fields.len(), "duplicate registry rows");
+    }
+
+    /// The start warning names each page address a single-database app ignores.
+    #[cfg(feature = "manage")]
+    #[test]
+    fn the_two_factor_page_is_a_tenancy_route() {
+        let mut routes = crate::config::RoutesSettings::default();
+        routes.account_totp_url = Some("/me/two-factor".into());
+        assert_eq!(tenancy_only_routes(&routes), ["routes.account_totp_url"]);
     }
 
     #[test]

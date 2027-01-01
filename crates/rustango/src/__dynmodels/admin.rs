@@ -19,7 +19,7 @@ use crate::auth::object_permissions::{Actor, Hooks};
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 use crate::core::UserId;
 use crate::core::{ModelSchema, SearchClause, WhereExpr};
-use crate::sql::Pool;
+use crate::sql::{ExecError, Pool};
 
 /// What a finder answers.
 pub type AdminFound<'a, T> = Pin<Box<dyn Future<Output = Result<T, AdminTableError>> + Send + 'a>>;
@@ -31,6 +31,8 @@ pub enum AdminTableError {
     Shown(String),
     /// The table is being changed: a 503 with `Retry-After`.
     Changing,
+    /// The database failed: busy or away is a 503, else as [`Self::Logged`].
+    Database(ExecError),
     /// For the log only.
     Logged(String),
 }

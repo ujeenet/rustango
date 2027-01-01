@@ -118,3 +118,43 @@ async fn add_is_atomic_on_mysql() {
     };
     assert_add_semantics(pool, "rustango_cache_add_my").await;
 }
+
+/// `add` over an expired row counts as a write, so an app that only takes keys
+/// again still sweeps the rows nobody asks for.
+async fn assert_retaken_keys_sweep(pool: Pool, table: &str) {
+    let cache = DatabaseCache::new(pool.clone(), table).purge_every(3);
+    let _ = cache.drop_table().await;
+    cache.ensure_table().await.expect("ensure_table");
+    let gone = Some(Duration::ZERO);
+    // Two writes; the third sweeps.
+    cache.add("stale", "x", gone).await.unwrap();
+    cache.add("again", "x", gone).await.unwrap();
+    for _ in 0..2 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(cache.add("again", "x", gone).await.unwrap(), "{table}");
+    }
+    let count = format!("SELECT COUNT(*) FROM {table} WHERE cache_key LIKE 'stale%'");
+    let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(&count, Vec::new(), &pool)
+        .await
+        .unwrap();
+    assert_eq!(rows[0].0, 0, "{table}: no sweep ran");
+    let _ = cache.drop_table().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn retaken_keys_sweep_on_postgres() {
+    let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
+        return;
+    };
+    assert_retaken_keys_sweep(pool, "rustango_cache_add_sweep_pg").await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn retaken_keys_sweep_on_mysql() {
+    let Some(pool) = rustango::testkit::matrix::Backend::MySql.pool().await else {
+        return;
+    };
+    assert_retaken_keys_sweep(pool, "rustango_cache_add_sweep_my").await;
+}

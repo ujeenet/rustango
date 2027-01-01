@@ -15,7 +15,11 @@
 //! them would be asserting a constant.
 
 use rustango::core::ModelScope;
+#[cfg(not(feature = "tenancy"))]
+use rustango::migrate;
 use rustango::migrate::snapshot::scope_owns_system_tables;
+#[cfg(not(feature = "tenancy"))]
+use std::fs;
 
 #[test]
 fn the_tenant_scope_always_owns_tables() {
@@ -53,10 +57,10 @@ fn with_tenancy_the_registry_scope_owns_tables() {
 #[test]
 fn no_registry_migration_is_written_without_tenancy() {
     let tmp = std::env::temp_dir().join(format!("rustango_1307_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).expect("tempdir");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).expect("tempdir");
 
-    let made = rustango::migrate::make_migrations_system(&tmp, ModelScope::Registry, None)
+    let made = migrate::make_migrations_system(&tmp, ModelScope::Registry, None)
         .expect("registry pass must not error");
     assert!(
         made.is_none(),
@@ -66,7 +70,7 @@ fn no_registry_migration_is_written_without_tenancy() {
     );
 
     let dir = tmp.join("system").join("migrations");
-    let written: Vec<String> = std::fs::read_dir(&dir)
+    let written: Vec<String> = fs::read_dir(&dir)
         .map(|rd| {
             rd.filter_map(Result::ok)
                 .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -81,14 +85,14 @@ fn no_registry_migration_is_written_without_tenancy() {
 
     // The tenant pass is the one that must still produce a file —
     // otherwise "wrote nothing" is passing for the wrong reason.
-    let tenant = rustango::migrate::make_migrations_system(&tmp, ModelScope::Tenant, None)
+    let tenant = migrate::make_migrations_system(&tmp, ModelScope::Tenant, None)
         .expect("tenant pass must not error");
     assert!(
         tenant.is_some(),
         "the tenant scope is the one that gets applied and must still emit",
     );
 
-    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = fs::remove_dir_all(&tmp);
 }
 
 /// The reason the predicate cannot read the snapshot: the snapshot is

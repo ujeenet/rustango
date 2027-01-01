@@ -2,6 +2,7 @@
 //! `name()` string: a typo there compiles, and a new backend falls through
 //! a `_` arm unnoticed. `name()` stays for logs and messages.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 const NAMES: &[&str] = &["\"postgres\"", "\"mysql\"", "\"sqlite\"", "\"mariadb\""];
@@ -11,7 +12,7 @@ fn workspace_crates() -> PathBuf {
 }
 
 fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
@@ -82,7 +83,7 @@ fn no_branch_on_a_dialect_name_string() {
         if path.ends_with(file!().rsplit('/').next().unwrap()) {
             continue;
         }
-        let src = std::fs::read_to_string(path).unwrap();
+        let src = fs::read_to_string(path).unwrap();
         for (i, line) in src.lines().enumerate() {
             if let Some(why) = name_branch(line) {
                 hits.push(format!(

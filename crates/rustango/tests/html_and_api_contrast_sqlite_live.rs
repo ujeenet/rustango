@@ -15,6 +15,7 @@
 #[path = "support/doc_snippet.rs"]
 mod doc_snippet;
 
+use axum::Router;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -25,7 +26,7 @@ use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _; // brings `Post::SCHEMA` into scope
 use rustango::sql::{Auto, Pool};
 use rustango::templates::views::{CreateView, DetailView, ListView};
-use rustango::Model;
+use rustango::{sql, Model};
 use tera::Tera;
 use tower::ServiceExt;
 
@@ -51,7 +52,7 @@ const POST_FIELDS: &[&str] = &["id", "title", "body", "status", "author_id", "pu
 /// In-memory SQLite with the `posts` table + two rows.
 async fn seeded_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE posts (
             id           INTEGER PRIMARY KEY AUTOINCREMENT,
             title        TEXT NOT NULL,
@@ -65,7 +66,7 @@ async fn seeded_pool() -> Pool {
     )
     .await
     .expect("create table");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "INSERT INTO posts (id, title, body, status, author_id, published_at) VALUES \
          (1, 'Hello Rustango', 'First post body.', 'published', 1, '2026-01-01T00:00:00Z'), \
          (2, 'Second Post',    'More words.',      'published', 1, '2026-01-02T00:00:00Z')",
@@ -107,10 +108,10 @@ fn tera() -> Arc<Tera> {
 }
 
 /// Mount the JSON API and the HTML views over the SAME pool, in one app.
-async fn app() -> axum::Router {
+async fn app() -> Router {
     let pool = seeded_pool().await;
     let tera = tera();
-    axum::Router::new()
+    Router::new()
         // The API view — JSON in, JSON out.
         .merge(
             ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
@@ -137,7 +138,7 @@ async fn app() -> axum::Router {
         )
 }
 
-async fn get(app: &axum::Router, path: &str) -> (StatusCode, String, Option<String>) {
+async fn get(app: &Router, path: &str) -> (StatusCode, String, Option<String>) {
     let resp = app
         .clone()
         .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())

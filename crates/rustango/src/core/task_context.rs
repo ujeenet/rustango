@@ -45,18 +45,31 @@
 //! it ran deferred needs its own column rather than a prefix on the
 //! token, which would break the exact-match filters that read it.
 
+#[cfg(feature = "_http_layers")]
+use crate::middleware::tenant_log;
 use crate::observe::TraceLink;
+use crate::orm::audit;
 use crate::orm::audit::{AuditSource, CapturedSource};
+#[cfg(feature = "signals")]
+use crate::orm::signals;
+use crate::sql::{schema_alias, SchemaNames};
+#[cfg(feature = "config")]
+use crate::testkit::settings;
+use chrono::FixedOffset;
+#[cfg(feature = "jobs-postgres")]
+use serde_json::Value;
+use std::future::Future;
+use tokio::task::LocalKey;
 
 tokio::task_local! {
     /// The active timezone for this request / task (`i18n::timezone`).
     /// Not set means no override: render in UTC.
-    pub(crate) static ACTIVE_TZ: chrono::FixedOffset;
+    pub(crate) static ACTIVE_TZ: FixedOffset;
 }
 
 /// The timezone override in force, or `None` when none is: "no override"
 /// is not UTC.
-pub(crate) fn active_override() -> Option<chrono::FixedOffset> {
+pub(crate) fn active_override() -> Option<FixedOffset> {
     ACTIVE_TZ.try_with(|tz| *tz).ok()
 }
 
@@ -67,8 +80,8 @@ pub(crate) fn active_override() -> Option<chrono::FixedOffset> {
 #[derive(Debug, Clone)]
 pub struct TaskContext {
     source: Option<CapturedSource>,
-    offset: Option<chrono::FixedOffset>,
-    names: Option<crate::sql::SchemaNames>,
+    offset: Option<FixedOffset>,
+    names: Option<SchemaNames>,
     /// Where a job was queued. Only the queues set it, see [`Self::with_trace`].
     #[cfg_attr(not(feature = "jobs"), allow(dead_code))]
     trace: Option<TraceLink>,
@@ -81,7 +94,7 @@ impl TaskContext {
         Self {
             source: CapturedSource::capture(),
             offset: active_override(),
-            names: crate::sql::schema_alias::ambient_names(),
+            names: schema_alias::ambient_names(),
             trace: None,
         }
     }
@@ -123,7 +136,7 @@ impl TaskContext {
     #[cfg(feature = "jobs-postgres")]
     #[must_use]
     pub(crate) fn on_pool(mut self, pool: &crate::sql::Pool) -> Self {
-        if let Some(names) = crate::sql::schema_alias::tagged_names(pool) {
+        if let Some(names) = schema_alias::tagged_names(pool) {
             self.names = Some(names);
         }
         self
@@ -132,7 +145,7 @@ impl TaskContext {
     /// The stored form for a queue whose envelope is a row; `None`
     /// when nothing was set, so the column stays NULL.
     #[cfg(feature = "jobs-postgres")]
-    pub(crate) fn to_stored(&self) -> Option<serde_json::Value> {
+    pub(crate) fn to_stored(&self) -> Option<Value> {
         let schema_tenant = self
             .names
             .as_ref()
@@ -160,7 +173,7 @@ impl TaskContext {
     /// Read back [`Self::to_stored`]. Anything unreadable gives the
     /// empty context: the job runs as `system`, never as a guess.
     #[cfg(feature = "jobs-postgres")]
-    pub(crate) fn from_stored(value: Option<serde_json::Value>) -> Self {
+    pub(crate) fn from_stored(value: Option<Value>) -> Self {
         let empty = Self {
             source: None,
             offset: None,
@@ -176,16 +189,16 @@ impl TaskContext {
             source: stored
                 .source
                 .map(|s| CapturedSource::from_parts(s.into(), stored.tenant)),
-            offset: stored.offset.and_then(chrono::FixedOffset::east_opt),
+            offset: stored.offset.and_then(FixedOffset::east_opt),
             // Resolved again under the rule the worker has now.
             names: stored
                 .schema_tenant
                 .as_deref()
-                .map(crate::sql::schema_alias::names_for_tenant),
+                .map(schema_alias::names_for_tenant),
             trace: stored
                 .trace
                 .as_ref()
-                .and_then(serde_json::Value::as_str)
+                .and_then(Value::as_str)
                 .and_then(TraceLink::new),
         }
     }
@@ -193,9 +206,9 @@ impl TaskContext {
     /// Run `fut` with this context installed.
     pub async fn install<F, T>(self, fut: F) -> T
     where
-        F: std::future::Future<Output = T>,
+        F: Future<Output = T>,
     {
-        let fut = scoped(&crate::sql::schema_alias::AMBIENT, self.names, fut);
+        let fut = scoped(&schema_alias::AMBIENT, self.names, fut);
         let fut = async move {
             match self.offset {
                 Some(offset) => ACTIVE_TZ.scope(offset, fut).await,
@@ -217,8 +230,8 @@ pub(crate) struct Inherited {
     source: Option<AuditSource>,
     source_tenant: Option<Option<String>>,
     write_tenant: Option<crate::orm::audit::WriteScope>,
-    offset: Option<chrono::FixedOffset>,
-    names: Option<crate::sql::SchemaNames>,
+    offset: Option<FixedOffset>,
+    names: Option<SchemaNames>,
     #[cfg(feature = "signals")]
     quiet: Option<bool>,
     #[cfg(feature = "_http_layers")]
@@ -228,12 +241,12 @@ pub(crate) struct Inherited {
     settings: Option<crate::config::Settings>,
 }
 
-fn grab<T: Clone + 'static>(key: &'static tokio::task::LocalKey<T>) -> Option<T> {
+fn grab<T: Clone + 'static>(key: &'static LocalKey<T>) -> Option<T> {
     key.try_with(Clone::clone).ok()
 }
 
-async fn scoped<T: 'static, F: std::future::Future>(
-    key: &'static tokio::task::LocalKey<T>,
+async fn scoped<T: 'static, F: Future>(
+    key: &'static LocalKey<T>,
     value: Option<T>,
     fut: F,
 ) -> F::Output {
@@ -244,7 +257,7 @@ async fn scoped<T: 'static, F: std::future::Future>(
 }
 
 fn sync_scoped<T: 'static, R>(
-    key: &'static tokio::task::LocalKey<T>,
+    key: &'static LocalKey<T>,
     value: Option<T>,
     f: impl FnOnce() -> R,
 ) -> R {
@@ -258,54 +271,50 @@ impl Inherited {
     /// Snapshot the running task's framework task-locals.
     pub(crate) fn capture() -> Self {
         Self {
-            source: grab(&crate::orm::audit::AUDIT_SOURCE),
-            source_tenant: grab(&crate::orm::audit::SOURCE_TENANT),
-            write_tenant: grab(&crate::orm::audit::WRITE_TENANT),
+            source: grab(&audit::AUDIT_SOURCE),
+            source_tenant: grab(&audit::SOURCE_TENANT),
+            write_tenant: grab(&audit::WRITE_TENANT),
             offset: active_override(),
             // A request's names may sit in its slot, not in `AMBIENT`.
-            names: crate::sql::schema_alias::ambient_names(),
+            names: schema_alias::ambient_names(),
             #[cfg(feature = "signals")]
-            quiet: grab(&crate::orm::signals::SUPPRESS_SIGNALS),
+            quiet: grab(&signals::SUPPRESS_SIGNALS),
             #[cfg(feature = "_http_layers")]
-            tenant_label: grab(&crate::middleware::tenant_log::TENANT),
+            tenant_label: grab(&tenant_log::TENANT),
             #[cfg(feature = "config")]
-            settings: grab(&crate::testkit::settings::OVERLAY),
+            settings: grab(&settings::OVERLAY),
         }
     }
 
     /// Run `fut` with the snapshot installed.
-    pub(crate) async fn scope<F: std::future::Future>(self, fut: F) -> F::Output {
-        let fut = scoped(&crate::orm::audit::AUDIT_SOURCE, self.source, fut);
-        let fut = scoped(&crate::orm::audit::SOURCE_TENANT, self.source_tenant, fut);
-        let fut = scoped(&crate::orm::audit::WRITE_TENANT, self.write_tenant, fut);
+    pub(crate) async fn scope<F: Future>(self, fut: F) -> F::Output {
+        let fut = scoped(&audit::AUDIT_SOURCE, self.source, fut);
+        let fut = scoped(&audit::SOURCE_TENANT, self.source_tenant, fut);
+        let fut = scoped(&audit::WRITE_TENANT, self.write_tenant, fut);
         let fut = scoped(&ACTIVE_TZ, self.offset, fut);
-        let fut = scoped(&crate::sql::schema_alias::AMBIENT, self.names, fut);
+        let fut = scoped(&schema_alias::AMBIENT, self.names, fut);
         #[cfg(feature = "signals")]
-        let fut = scoped(&crate::orm::signals::SUPPRESS_SIGNALS, self.quiet, fut);
+        let fut = scoped(&signals::SUPPRESS_SIGNALS, self.quiet, fut);
         #[cfg(feature = "_http_layers")]
-        let fut = scoped(
-            &crate::middleware::tenant_log::TENANT,
-            self.tenant_label,
-            fut,
-        );
+        let fut = scoped(&tenant_log::TENANT, self.tenant_label, fut);
         #[cfg(feature = "config")]
-        let fut = scoped(&crate::testkit::settings::OVERLAY, self.settings, fut);
+        let fut = scoped(&settings::OVERLAY, self.settings, fut);
         fut.await
     }
 
     /// [`Self::scope`] for a sync `f`.
     pub(crate) fn sync_scope<R>(self, f: impl FnOnce() -> R) -> R {
-        let f = move || sync_scoped(&crate::orm::audit::AUDIT_SOURCE, self.source, f);
-        let f = move || sync_scoped(&crate::orm::audit::SOURCE_TENANT, self.source_tenant, f);
-        let f = move || sync_scoped(&crate::orm::audit::WRITE_TENANT, self.write_tenant, f);
+        let f = move || sync_scoped(&audit::AUDIT_SOURCE, self.source, f);
+        let f = move || sync_scoped(&audit::SOURCE_TENANT, self.source_tenant, f);
+        let f = move || sync_scoped(&audit::WRITE_TENANT, self.write_tenant, f);
         let f = move || sync_scoped(&ACTIVE_TZ, self.offset, f);
-        let f = move || sync_scoped(&crate::sql::schema_alias::AMBIENT, self.names, f);
+        let f = move || sync_scoped(&schema_alias::AMBIENT, self.names, f);
         #[cfg(feature = "signals")]
-        let f = move || sync_scoped(&crate::orm::signals::SUPPRESS_SIGNALS, self.quiet, f);
+        let f = move || sync_scoped(&signals::SUPPRESS_SIGNALS, self.quiet, f);
         #[cfg(feature = "_http_layers")]
-        let f = move || sync_scoped(&crate::middleware::tenant_log::TENANT, self.tenant_label, f);
+        let f = move || sync_scoped(&tenant_log::TENANT, self.tenant_label, f);
         #[cfg(feature = "config")]
-        let f = move || sync_scoped(&crate::testkit::settings::OVERLAY, self.settings, f);
+        let f = move || sync_scoped(&settings::OVERLAY, self.settings, f);
         f()
     }
 }
@@ -324,7 +333,7 @@ struct Stored {
     schema_tenant: Option<String>,
     /// Any JSON, so a bad link costs only the link and never the source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    trace: Option<serde_json::Value>,
+    trace: Option<Value>,
 }
 
 /// Stored format: additive; an unknown kind runs the job as `system`.
@@ -365,6 +374,8 @@ impl From<StoredSource> for AuditSource {
 mod tests {
     use super::*;
     use crate::orm::audit::{current_source, with_source, AuditSource};
+    #[cfg(feature = "tenancy")]
+    use crate::orm::audit::{with_tenant_source, writing_to_tenant};
 
     /// Work nobody triggered captures nothing, and installs nothing: no
     /// invented actor, and no explicit UTC override.
@@ -397,7 +408,6 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn a_tenant_bound_source_stays_in_its_tenant() {
-        use crate::orm::audit::{with_tenant_source, writing_to_tenant};
         let ctx = with_tenant_source(AuditSource::User { id: "42".into() }, "a".into(), async {
             assert_eq!(current_source().as_token(), "user:42", "the request itself");
             TaskContext::capture()
@@ -427,7 +437,6 @@ mod tests {
     #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
     #[tokio::test]
     async fn the_source_token_names_a_user_only_to_its_tenant() {
-        use crate::orm::audit::with_tenant_source;
         let user = AuditSource::User { id: "42".into() };
         let ctx = with_tenant_source(user.clone(), "a".into(), async { TaskContext::capture() });
         let ctx = ctx.await;
@@ -444,8 +453,7 @@ mod tests {
     #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
     #[tokio::test]
     async fn stored_context_round_trips() {
-        use crate::orm::audit::{with_tenant_source, writing_to_tenant};
-        let offset = chrono::FixedOffset::east_opt(3 * 3600).unwrap();
+        let offset = FixedOffset::east_opt(3 * 3600).unwrap();
         let ctx = with_tenant_source(AuditSource::User { id: "42".into() }, "a".into(), async {
             crate::i18n::timezone::with_offset(offset, async { TaskContext::capture() }).await
         })

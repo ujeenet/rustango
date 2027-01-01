@@ -2,8 +2,14 @@
 //! started on the serving pool once it is migrated, handed to handlers
 //! as extensions, stopped after the drain.
 
+#[cfg(feature = "jobs")]
+use crate::jobs::JobsInit;
+#[cfg(all(feature = "jobs", feature = "scheduler"))]
+use crate::scheduler::Scheduler;
 use std::future::Future;
 use std::pin::Pin;
+#[cfg(feature = "jobs")]
+use std::sync::Arc;
 
 use axum::Router;
 
@@ -14,15 +20,12 @@ type Stop = Box<dyn FnOnce() -> BoxFut<()> + Send>;
 
 /// `Cli::jobs`' builder, erased over the queue type.
 #[cfg(feature = "jobs")]
-pub(crate) type BuildQueue = Box<
-    dyn FnOnce(crate::jobs::JobsInit) -> BoxFut<Result<StartedQueue, crate::jobs::JobsInitError>>
-        + Send,
->;
+pub(crate) type BuildQueue =
+    Box<dyn FnOnce(JobsInit) -> BoxFut<Result<StartedQueue, crate::jobs::JobsInitError>> + Send>;
 
 /// `Cli::scheduler`'s builder; `run-workers` and `runserver` start what it returns.
 #[cfg(all(feature = "jobs", feature = "scheduler"))]
-pub(crate) type BuildScheduler =
-    Box<dyn FnOnce(&crate::jobs::JobsInit) -> crate::scheduler::Scheduler + Send>;
+pub(crate) type BuildScheduler = Box<dyn FnOnce(&JobsInit) -> Scheduler + Send>;
 
 /// A started queue: its `Extension<Arc<Q>>` and its `shutdown`.
 #[cfg(feature = "jobs")]
@@ -36,14 +39,14 @@ pub(crate) struct StartedQueue {
 pub(crate) fn erase_queue<Q, F, Fut>(build: F) -> BuildQueue
 where
     Q: crate::jobs::JobQueue + 'static,
-    F: FnOnce(crate::jobs::JobsInit) -> Fut + Send + 'static,
+    F: FnOnce(JobsInit) -> Fut + Send + 'static,
     Fut: Future<Output = Result<Q, crate::jobs::JobsInitError>> + Send + 'static,
 {
     Box::new(move |init| {
         Box::pin(async move {
-            let queue = std::sync::Arc::new(build(init).await?);
+            let queue = Arc::new(build(init).await?);
             queue.start().await;
-            let handle = std::sync::Arc::clone(&queue);
+            let handle = Arc::clone(&queue);
             Ok(StartedQueue {
                 layer: Box::new(move |r: Router| r.layer(axum::Extension(handle))),
                 stop: Box::new(move || Box::pin(async move { queue.shutdown().await })),
@@ -84,7 +87,7 @@ impl AppServices {
     pub(crate) async fn start(self, pool: crate::sql::Pool) -> Result<RunningServices, BoxError> {
         #[cfg(feature = "jobs")]
         let init = {
-            let init = crate::jobs::JobsInit::new(pool, self.tier);
+            let init = JobsInit::new(pool, self.tier);
             #[cfg(feature = "email")]
             let init = init.with_mailer(self.mailer.clone());
             #[cfg(feature = "config")]
@@ -113,7 +116,7 @@ impl AppServices {
             stop = Some(q.stop);
         }
         #[cfg(all(feature = "jobs", feature = "scheduler"))]
-        let scheduler = scheduler.map(crate::scheduler::Scheduler::start);
+        let scheduler = scheduler.map(Scheduler::start);
         #[cfg(feature = "email")]
         if let Some(m) = self.mailer {
             layers.push(Box::new(move |r: Router| r.layer(axum::Extension(m))));

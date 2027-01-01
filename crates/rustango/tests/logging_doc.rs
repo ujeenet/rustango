@@ -11,14 +11,16 @@
 
 use rustango::config::Settings;
 use rustango::logging::{Rotation, Setup};
+use std::sync::{Mutex, OnceLock};
+use std::{env, fs};
 
 /// Suite-wide lock. The loader reads the process environment, so one test
 /// setting `RUSTANGO__LOGGING__LEVEL` is visible to every other test's
 /// `load()` — under the default parallel harness that is a real flake, not
 /// a theoretical one: it turned two of these green-alone tests red.
-fn env_lock() -> &'static std::sync::Mutex<()> {
-    static M: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    M.get_or_init(|| std::sync::Mutex::new(()))
+fn env_lock() -> &'static Mutex<()> {
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(()))
 }
 
 fn guard() -> std::sync::MutexGuard<'static, ()> {
@@ -31,8 +33,8 @@ fn guard() -> std::sync::MutexGuard<'static, ()> {
 fn load(default_toml: &str) -> (Settings, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg = dir.path().join("config");
-    std::fs::create_dir_all(&cfg).expect("create config dir");
-    std::fs::write(cfg.join("default.toml"), default_toml).expect("write default.toml");
+    fs::create_dir_all(&cfg).expect("create config dir");
+    fs::write(cfg.join("default.toml"), default_toml).expect("write default.toml");
     let settings = Settings::load_from(&cfg, "dev").expect("load settings");
     (settings, dir)
 }
@@ -129,14 +131,14 @@ fn the_documented_rotations_exist() {
 fn the_documented_env_override_reaches_the_logging_section() {
     let _g = guard();
 
-    let prior = std::env::var("RUSTANGO__LOGGING__LEVEL").ok();
-    std::env::set_var("RUSTANGO__LOGGING__LEVEL", "debug,sqlx=warn");
+    let prior = env::var("RUSTANGO__LOGGING__LEVEL").ok();
+    env::set_var("RUSTANGO__LOGGING__LEVEL", "debug,sqlx=warn");
 
     let (settings, _dir) = load("[logging]\nlevel = \"info\"\n");
 
     match prior {
-        Some(v) => std::env::set_var("RUSTANGO__LOGGING__LEVEL", v),
-        None => std::env::remove_var("RUSTANGO__LOGGING__LEVEL"),
+        Some(v) => env::set_var("RUSTANGO__LOGGING__LEVEL", v),
+        None => env::remove_var("RUSTANGO__LOGGING__LEVEL"),
     }
 
     assert_eq!(

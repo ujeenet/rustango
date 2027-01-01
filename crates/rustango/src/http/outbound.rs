@@ -11,9 +11,12 @@
 //! Apps fetching user-supplied URLs use the same guard: [`Egress::public`](crate::http::outbound::Egress::public)
 //! for HTTP, [`resolve_public`](crate::http::outbound::resolve_public) for raw sockets (connect to the returned addresses).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Once};
+use std::time::Duration;
+use std::{env, fmt};
 
 use crate::cidr::CidrRange;
 
@@ -98,10 +101,10 @@ pub(crate) enum TargetPolicy {
 
 impl TargetPolicy {
     /// The allowlist this policy checks addresses against.
-    fn allowlist(&self) -> std::borrow::Cow<'_, Allowlist> {
+    fn allowlist(&self) -> Cow<'_, Allowlist> {
         match self {
-            Self::Public(allow) => std::borrow::Cow::Borrowed(allow),
-            Self::AllowPrivate => std::borrow::Cow::Owned(Allowlist::any_address()),
+            Self::Public(allow) => Cow::Borrowed(allow),
+            Self::AllowPrivate => Cow::Owned(Allowlist::any_address()),
         }
     }
 
@@ -113,16 +116,14 @@ impl TargetPolicy {
     /// Public addresses plus the operator's [`ALLOW_ENV`] list.
     #[cfg(any(feature = "oauth2", feature = "http-client"))]
     pub(crate) fn from_env() -> Self {
-        Self::Public(Allowlist::parse(
-            &std::env::var(ALLOW_ENV).unwrap_or_default(),
-        ))
+        Self::Public(Allowlist::parse(&env::var(ALLOW_ENV).unwrap_or_default()))
     }
 
     /// Public addresses plus [`TENANT_ALLOW_ENV`]: public only when unset.
     #[cfg(any(feature = "sso", feature = "http-client"))]
     pub(crate) fn tenant_from_env() -> Self {
         Self::Public(Allowlist::parse(
-            &std::env::var(TENANT_ALLOW_ENV).unwrap_or_default(),
+            &env::var(TENANT_ALLOW_ENV).unwrap_or_default(),
         ))
     }
 }
@@ -142,8 +143,16 @@ pub enum TargetError {
     Client(String),
 }
 
-impl std::fmt::Display for TargetError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl TargetError {
+    /// Whether asking again may help.
+    #[cfg(any(feature = "http-client", feature = "webhook-delivery"))]
+    pub(crate) fn is_transient(&self) -> bool {
+        matches!(self, Self::Dns(_))
+    }
+}
+
+impl fmt::Display for TargetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid(m) => f.write_str(m),
             Self::Blocked => f.write_str("target resolves to a blocked address"),
@@ -160,7 +169,7 @@ impl std::error::Error for TargetError {}
 pub(crate) const PROXY_ENV: &str = "RUSTANGO_OUTBOUND_PROXY";
 
 fn proxy_from_env() -> Option<String> {
-    parse_proxy(std::env::var(PROXY_ENV).ok().as_deref())
+    parse_proxy(env::var(PROXY_ENV).ok().as_deref())
 }
 
 /// A [`PROXY_ENV`] value; blank means none.
@@ -236,7 +245,7 @@ fn build_client(
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .pool_max_idle_per_host(4)
-        .pool_idle_timeout(std::time::Duration::from_secs(30));
+        .pool_idle_timeout(Duration::from_secs(30));
     let builder = match (proxy, policy) {
         (Some(url), _) => {
             warn_proxied_once();
@@ -251,7 +260,7 @@ fn build_client(
 
 /// The proxy resolves targets again, so the app's check can be raced.
 fn warn_proxied_once() {
-    static WARNED: std::sync::Once = std::sync::Once::new();
+    static WARNED: Once = Once::new();
     WARNED.call_once(|| {
         tracing::warn!(
             target: "rustango::outbound",
@@ -285,11 +294,11 @@ pub struct Egress {
     client: reqwest::Client,
     proxy: Option<String>,
     /// Bounds the DNS lookup in [`Self::check`].
-    lookup: std::time::Duration,
+    lookup: Duration,
 }
 
 /// Lookup bound for the shared clients (the default connect timeout).
-const DEFAULT_LOOKUP: std::time::Duration = std::time::Duration::from_secs(10);
+const DEFAULT_LOOKUP: Duration = Duration::from_secs(10);
 
 impl Egress {
     /// The shared client for public addresses only.
@@ -337,7 +346,7 @@ impl Egress {
     pub(crate) fn rebuild(
         &self,
         builder: reqwest::ClientBuilder,
-        lookup: std::time::Duration,
+        lookup: Duration,
     ) -> Result<Self, TargetError> {
         let client = build_client(&self.policy, self.proxy.as_deref(), builder)
             .map_err(|e| TargetError::Client(crate::http::reqwest::chain(&e)))?;
@@ -469,6 +478,10 @@ async fn checked_lookup(
 }
 
 async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, TargetError> {
+    #[cfg(all(test, feature = "http-client"))]
+    if FAILING_LOOKUPS.with(|n| n.replace(n.get().saturating_sub(1))) > 0 {
+        return Err(TargetError::Dns("no answer".into()));
+    }
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
         .map_err(|e| TargetError::Dns(e.to_string()))?
@@ -477,6 +490,12 @@ async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, TargetError> {
         return Err(TargetError::Dns(format!("no addresses for {host}")));
     }
     Ok(addrs)
+}
+
+#[cfg(all(test, feature = "http-client"))]
+thread_local! {
+    /// How many of this thread's next lookups fail.
+    pub(crate) static FAILING_LOOKUPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Check a host's resolved addresses. An allowlisted host skips the
@@ -560,7 +579,9 @@ fn embedded_v4(v6: Ipv6Addr) -> Vec<Ipv4Addr> {
 }
 
 /// Loopback, private, link-local, CGNAT, multicast, unspecified and
-/// other non-public ranges. IPv4 embedded in IPv6 is checked as IPv4.
+/// other non-public ranges of the IANA registries, but documentation ones:
+/// they lead nowhere, and tests use them as public. IPv4 embedded in IPv6 is
+/// checked as IPv4.
 fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_blocked_v4(v4),
@@ -580,6 +601,9 @@ fn is_blocked_ip(ip: IpAddr) -> bool {
                 || (seg[0] & 0xfe00) == 0xfc00 // unique-local fc00::/7
                 || (seg[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
                 || (seg[0] & 0xffc0) == 0xfec0 // site-local fec0::/10
+                || seg[0] == 0x5f00 // SRv6 routing inside a network
+                || (seg[0] == 0x2001 && seg[1] < 0x200) // IETF protocols 2001::/23
+                || (seg[..3] == [0x100, 0, 0] && seg[3] < 2) // discard and dummy
         }
     }
 }
@@ -594,6 +618,7 @@ fn is_blocked_v4(ip: Ipv4Addr) -> bool {
         || ip.is_broadcast()
         || (a == 100 && (b & 0xc0) == 64) // CGNAT 100.64.0.0/10
         || (a == 192 && b == 0 && c == 0) // 192.0.0.0/24
+        || (a == 192 && b == 88 && c == 99) // old 6to4 relays 192.88.99.0/24
         || (a == 198 && (b & 0xfe) == 18) // benchmarking 198.18.0.0/15
         || a >= 240 // reserved 240.0.0.0/4
 }
@@ -601,6 +626,9 @@ fn is_blocked_v4(ip: Ipv4Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::TcpListener;
+    use tokio::sync::mpsc::UnboundedReceiver;
+    use tokio::task;
 
     #[test]
     fn check_bounds_the_dns_lookup() {
@@ -612,9 +640,9 @@ mod tests {
             .unwrap();
         let (release, held) = std::sync::mpsc::channel::<()>();
         let err = runtime.block_on(async {
-            tokio::task::spawn_blocking(move || held.recv());
+            task::spawn_blocking(move || held.recv());
             let mut egress = Egress::public().unwrap();
-            egress.lookup = std::time::Duration::from_millis(10);
+            egress.lookup = Duration::from_millis(10);
             egress.check("http://slow-resolver.invalid/").await
         });
         // Before the runtime drops: that waits for the thread.
@@ -655,6 +683,12 @@ mod tests {
             "192.0.0.8",
             "198.18.0.1",
             "240.0.0.1",
+            "192.88.99.2",
+            "5f00::1",
+            "2001:2::1",
+            "2001:1ff:ffff::1",
+            "100::1",
+            "100:0:0:1::1",
         ] {
             assert!(is_blocked_ip(ip.parse().unwrap()), "{ip} should be blocked");
         }
@@ -662,6 +696,9 @@ mod tests {
             "93.184.216.34",
             "8.8.8.8",
             "2606:4700::1111",
+            "203.0.113.7", // documentation
+            "2001:200::1",
+            "100:0:0:2::1",
             "::ffff:8.8.8.8",
             "::ffff:0:808:808",
             "2002:808:808::1",
@@ -884,9 +921,9 @@ mod tests {
     }
 
     /// A proxy that answers every request itself and reports its request line.
-    async fn fake_proxy() -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    async fn fake_proxy() -> (String, UnboundedReceiver<String>) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
@@ -920,15 +957,15 @@ mod tests {
     }
 
     /// The next request line, failing fast instead of hanging.
-    async fn next_line(lines: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> String {
-        let line = tokio::time::timeout(std::time::Duration::from_secs(3), lines.recv()).await;
+    async fn next_line(lines: &mut UnboundedReceiver<String>) -> String {
+        let line = tokio::time::timeout(Duration::from_secs(3), lines.recv()).await;
         line.expect("no request arrived").unwrap()
     }
 
     async fn get(egress: &Egress, url: &str) -> reqwest::Result<reqwest::Response> {
         let target = egress.check(url).await.unwrap();
         let req = target.request(reqwest::Method::GET);
-        req.timeout(std::time::Duration::from_secs(3)).send().await
+        req.timeout(Duration::from_secs(3)).send().await
     }
 
     /// The proxy itself may be private; targets are still checked.
@@ -1032,7 +1069,7 @@ mod tests {
             "{}::system_proxy_child",
             module_path!().trim_start_matches("rustango::")
         );
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        let mut child = std::process::Command::new(env::current_exe().unwrap());
         child
             .args(["--ignored", "--exact", name.as_str()])
             .env(CHILD_ENV, "1")
@@ -1042,7 +1079,7 @@ mod tests {
         for var in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy"] {
             child.env(var, &proxy);
         }
-        let out = tokio::task::spawn_blocking(move || child.output().unwrap())
+        let out = task::spawn_blocking(move || child.output().unwrap())
             .await
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1055,7 +1092,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "run by system_proxy_env_is_ignored"]
     async fn system_proxy_child() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if env::var_os(CHILD_ENV).is_none() {
             return;
         }
         let (server, mut lines) = fake_proxy().await;
@@ -1101,7 +1138,7 @@ mod tests {
     #[tokio::test]
     async fn pooled_client_rechecks_names_at_connect() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let accepts = Arc::new(AtomicUsize::new(0));
         let a = accepts.clone();
@@ -1124,7 +1161,7 @@ mod tests {
         };
         let req = target.request(reqwest::Method::GET);
         let err = req
-            .timeout(std::time::Duration::from_secs(3))
+            .timeout(Duration::from_secs(3))
             .send()
             .await
             .unwrap_err();

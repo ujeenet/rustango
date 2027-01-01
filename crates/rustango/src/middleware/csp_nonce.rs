@@ -43,6 +43,7 @@
 //!
 //! [`CSP_NONCE_PLACEHOLDER`]: crate::middleware::csp_nonce::CSP_NONCE_PLACEHOLDER
 
+use crate::middleware::after::After;
 use std::sync::{Arc, OnceLock};
 
 use axum::body::Body;
@@ -229,11 +230,8 @@ where
 {
     type Response = Response<Body>;
     type Error = S::Error;
-    type Future = crate::middleware::after::After<
-        tokio::task::futures::TaskLocalFuture<Nonce, S::Future>,
-        Nonce,
-        Response<Body>,
-    >;
+    type Future =
+        After<tokio::task::futures::TaskLocalFuture<Nonce, S::Future>, Nonce, Response<Body>>;
 
     fn poll_ready(
         &mut self,
@@ -255,7 +253,7 @@ where
         // In scope for the inner `call` and every poll of its future.
         let inner = CURRENT_NONCE.sync_scope(nonce.clone(), || self.inner.call(req));
         let scoped = CURRENT_NONCE.scope(nonce.clone(), inner);
-        crate::middleware::after::After::new(scoped, nonce, substitute_nonce)
+        After::new(scoped, nonce, substitute_nonce)
     }
 }
 
@@ -269,16 +267,22 @@ fn generate_nonce(byte_len: usize) -> String {
 fn substitute_nonce(nonce: Nonce, response: &mut Response<Body>) {
     use axum::http::header::{CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY_REPORT_ONLY};
     for name in [CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY_REPORT_ONLY] {
-        let Some(existing) = response.headers().get(&name) else {
+        // Every line: a browser enforces them all.
+        let axum::http::header::Entry::Occupied(mut lines) = response.headers_mut().entry(name)
+        else {
             continue;
         };
-        let Ok(s) = existing.to_str() else { continue };
-        if !s.contains(PLACEHOLDER_TOKEN) {
-            continue;
-        }
-        let replaced = s.replace(PLACEHOLDER_TOKEN, nonce.value());
-        if let Ok(hv) = HeaderValue::from_str(&replaced) {
-            response.headers_mut().insert(name, hv);
+        for line in lines.iter_mut() {
+            let replaced = line
+                .to_str()
+                .ok()
+                .filter(|s| s.contains(PLACEHOLDER_TOKEN))
+                .and_then(|s| {
+                    HeaderValue::from_str(&s.replace(PLACEHOLDER_TOKEN, nonce.value())).ok()
+                });
+            if let Some(value) = replaced {
+                *line = value;
+            }
         }
     }
 }
@@ -289,7 +293,7 @@ mod tests {
     use axum::http::header::{HeaderName, HeaderValue};
     use axum::http::Request;
     use axum::routing::get;
-    use axum::Extension;
+    use axum::{body, Extension};
     use tower::ServiceExt;
 
     #[test]
@@ -334,9 +338,7 @@ mod tests {
             .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         let body = std::str::from_utf8(&bytes).unwrap();
         // Each call generates a fresh 22-char token.
         assert_eq!(body.len(), 22);
@@ -450,9 +452,7 @@ mod tests {
             .to_str()
             .unwrap()
             .to_owned();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         let body = std::str::from_utf8(&bytes).unwrap();
         let body_nonce = body.strip_prefix("nonce=").unwrap();
         assert!(
@@ -479,9 +479,7 @@ mod tests {
             .to_str()
             .unwrap()
             .to_owned();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         let body = std::str::from_utf8(&bytes).unwrap();
         assert_eq!(body.len(), 22);
         assert_eq!(csp, format!("'nonce-{body}'"));
@@ -528,9 +526,7 @@ mod tests {
             .to_str()
             .unwrap()
             .to_owned();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         let body = std::str::from_utf8(&bytes).unwrap();
         assert_eq!(csp, format!("'nonce-{body}'"));
     }
@@ -548,11 +544,48 @@ mod tests {
                 .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
                 .await
                 .unwrap();
-            let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
-                .await
-                .unwrap();
+            let body = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
             // 8 bytes -> 11 base64url chars.
             assert_eq!(body.len(), 11, "bytes = {bytes}");
         }
+    }
+
+    /// A browser enforces every policy line, so each one gets the nonce.
+    #[tokio::test]
+    async fn every_policy_line_gets_the_nonce() {
+        use axum::http::header::CONTENT_SECURITY_POLICY as CSP;
+        async fn h(Extension(nonce): Extension<Nonce>) -> impl axum::response::IntoResponse {
+            let line = |d: &str| (CSP, format!("{d} {CSP_NONCE_PLACEHOLDER}"));
+            let lines = [
+                line("script-src"),
+                (CSP, "img-src *".into()),
+                line("style-src"),
+            ];
+            (
+                axum::response::AppendHeaders(lines),
+                nonce.value().to_owned(),
+            )
+        }
+        let app = Router::new()
+            .route("/", get(h))
+            .csp_nonce(CspNonceLayer::default());
+        let req = Request::builder().uri("/").body(Body::empty()).unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        let lines: Vec<String> = resp
+            .headers()
+            .get_all(CSP)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_owned())
+            .collect();
+        let body = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+        let nonce = std::str::from_utf8(&body).unwrap();
+        assert_eq!(
+            lines,
+            [
+                format!("script-src 'nonce-{nonce}'"),
+                "img-src *".to_owned(),
+                format!("style-src 'nonce-{nonce}'"),
+            ]
+        );
     }
 }

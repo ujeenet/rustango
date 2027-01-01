@@ -7,7 +7,7 @@
 
 use rustango::core::funcs;
 use rustango::core::{Expr, FieldType, Op, SqlValue, WhereExpr, F};
-use rustango::sql::{explain_pool, sqlx, Auto, ExplainOptions, Pool};
+use rustango::sql::{sqlx, Auto, CounterPool, Pool};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -43,8 +43,7 @@ async fn pool() -> Pool {
     Pool::Sqlite(p)
 }
 
-/// Compose a SELECT that filters by `<expr> = <expected>` and verify
-/// the row survives — proves the writer-emitted SQL is executable.
+/// The seeded row matches `<expr> = <expected>`.
 async fn assert_expr_equals(p: &Pool, e: Expr, expected: SqlValue) {
     use rustango::query::QuerySet;
     let qs = QuerySet::<Demo>::default().where_raw(WhereExpr::ExprCompare {
@@ -52,14 +51,7 @@ async fn assert_expr_equals(p: &Pool, e: Expr, expected: SqlValue) {
         op: Op::Eq,
         rhs: Expr::Literal(expected),
     });
-    let q = qs.compile().unwrap();
-    // Use explain_pool as a cheap way to assert the planner accepts the SQL.
-    // (We don't fetch rows here — the fetch path needs the demo's FromRow
-    // and the explain path proves emission is valid.)
-    let plan = explain_pool(&q, ExplainOptions::default(), p)
-        .await
-        .expect("explain SHOULD parse");
-    assert!(!plan.is_empty(), "expected non-empty plan");
+    assert_eq!(qs.count(p).await.expect("the query runs"), 1);
 }
 
 #[tokio::test]
@@ -95,6 +87,10 @@ async fn repeat_workaround_executes_on_sqlite() {
     let p = pool().await;
     let e = funcs::repeat(F("label"), 3_i64);
     assert_expr_equals(&p, e, SqlValue::String("xxx".into())).await;
+    let e = funcs::repeat(F("label"), 0_i64);
+    assert_expr_equals(&p, e, SqlValue::String(String::new())).await;
+    let e = funcs::repeat("_a", 2_i64);
+    assert_expr_equals(&p, e, SqlValue::String("_a_a".into())).await;
 }
 
 #[tokio::test]

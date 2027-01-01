@@ -5,12 +5,16 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+#[cfg(feature = "sqlite")]
+use rustango::sql::SqlitePoolOptions;
+use rustango::testkit::matrix;
 use std::future::Future;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustango::sql::{
     raw_execute_pool, raw_query_pool, run_ddl_idempotent, transaction_pool, AtomicTx,
-    CounterPool as _, ExecError, ExistsPool as _, FetcherPool as _, Pool, SqlError,
+    CounterPool as _, DialectKind, ExecError, ExistsPool as _, FetcherPool as _, Pool, SqlError,
 };
 use rustango::{tri_dialect_test, Model};
 
@@ -45,7 +49,7 @@ async fn one_conn(pool: &Pool) -> Pool {
         ),
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(p) => Pool::Sqlite(
-            rustango::sql::SqlitePoolOptions::new()
+            SqlitePoolOptions::new()
                 .max_connections(1)
                 .connect_with((*p.connect_options()).clone())
                 .await
@@ -85,7 +89,7 @@ fn bail() -> ExecError {
     ExecError::Sql(SqlError::EmptyInList)
 }
 
-fn dialect(pool: &Pool) -> rustango::sql::DialectKind {
+fn dialect(pool: &Pool) -> DialectKind {
     pool.dialect().kind()
 }
 
@@ -134,7 +138,7 @@ async fn failed_read_aborts_the_block_on_pg(pool: &Pool) {
     // Another transaction holds row 5, so a `nowait` read of it fails.
     let other = one_conn(pool).await;
     let mut held = transaction_pool(&other).await.unwrap();
-    let locks = dialect(pool) != rustango::sql::DialectKind::Sqlite;
+    let locks = dialect(pool) != DialectKind::Sqlite;
     if locks {
         Note::objects()
             .filter("id", 5_i64)
@@ -143,7 +147,7 @@ async fn failed_read_aborts_the_block_on_pg(pool: &Pool) {
             .await
             .unwrap();
     }
-    let pg = dialect(pool) == rustango::sql::DialectKind::Postgres;
+    let pg = dialect(pool) == DialectKind::Postgres;
     let res: Result<(), ExecError> = within(rustango::atomic!(&p, |tx| {
         put(tx, 1).await?;
         // Inside a nested block the failure stays there.
@@ -192,7 +196,7 @@ async fn failed_read_aborts_the_block_on_pg(pool: &Pool) {
 /// Joined writes dropped at any point, savepoint and RELEASE included,
 /// leave the block usable.
 async fn cancelled_joined_writes_leave_the_block_usable(pool: &Pool) {
-    if dialect(pool) == rustango::sql::DialectKind::Mysql {
+    if dialect(pool) == DialectKind::Mysql {
         return; // sqlx-mysql cannot recover a connection whose statement was dropped mid-reply.
     }
     let p = one_conn(pool).await;
@@ -220,7 +224,7 @@ async fn concurrent_reads_are_refused(pool: &Pool) {
         put(tx, 1).await?;
         // In-process SQLite can finish the first read before the second starts, so the
         // reads may never overlap there; the held-guard test below covers its refusal.
-        let mut seen = dialect(&p) == rustango::sql::DialectKind::Sqlite;
+        let mut seen = dialect(&p) == DialectKind::Sqlite;
         for _ in 0..50 {
             let (ra, rb) = tokio::join!(Note::objects().fetch(&a), Note::objects().count(&b));
             let refused = [ra.as_ref().err(), rb.as_ref().err()]
@@ -263,7 +267,7 @@ async fn read_with_guard_held_is_refused(pool: &Pool) {
 /// In-memory SQLite: a read after a write in the block must not wait on
 /// the block's table lock from a second connection, forever.
 async fn in_memory_sqlite_read_after_write_does_not_hang(pool: &Pool) {
-    if dialect(pool) != rustango::sql::DialectKind::Sqlite {
+    if dialect(pool) != DialectKind::Sqlite {
         return;
     }
     let q = pool.clone();
@@ -298,17 +302,17 @@ async fn raw_commit_ends_the_block_early(pool: &Pool) {
 /// MySQL commits on DDL, so DDL through the pool is refused in a block. On
 /// PG and SQLite it joins the block and rolls back with it.
 async fn mysql_ddl_via_pool_is_refused(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, "ajr_ddl_probe").await;
+    matrix::drop_table(pool, "ajr_ddl_probe").await;
     let p = one_conn(pool).await;
     let q = p.clone();
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let ddl = std::sync::Arc::clone(&seen);
+    let seen = Arc::new(Mutex::new(None));
+    let ddl = Arc::clone(&seen);
     let res: Result<(), ExecError> = within(rustango::atomic!(&p, |tx| {
         put(tx, 1).await?;
         let r = run_ddl_idempotent("CREATE TABLE ajr_ddl_probe (id INT)", &q).await;
         *ddl.lock().unwrap() = r.err().map(|e| e.to_string());
         // PG: a re-run's caught "already exists" must not abort the block.
-        if q.dialect().kind() == rustango::sql::DialectKind::Postgres {
+        if q.dialect().kind() == DialectKind::Postgres {
             run_ddl_idempotent("CREATE TABLE ajr_ddl_probe (id INT)", &q)
                 .await
                 .expect("idempotent re-run");
@@ -320,12 +324,12 @@ async fn mysql_ddl_via_pool_is_refused(pool: &Pool) {
     let ddl_err = seen.lock().unwrap().take();
     let created: Result<Vec<(i64,)>, _> =
         raw_query_pool("SELECT id FROM ajr_ddl_probe", vec![], pool).await;
-    rustango::testkit::matrix::drop_table(pool, "ajr_ddl_probe").await;
+    matrix::drop_table(pool, "ajr_ddl_probe").await;
     assert!(
         matches!(res, Err(ExecError::Sql(SqlError::EmptyInList))),
         "the block failed early: {res:?}"
     );
-    if dialect(pool) == rustango::sql::DialectKind::Mysql {
+    if dialect(pool) == DialectKind::Mysql {
         let err = ddl_err.expect("MySQL DDL in a block is refused");
         assert!(err.contains("refused inside an atomic block"), "got {err}");
     } else {
@@ -337,13 +341,13 @@ async fn mysql_ddl_via_pool_is_refused(pool: &Pool) {
 
 /// The schema helpers refuse DDL in a MySQL block too.
 async fn mysql_schema_helpers_are_refused(pool: &Pool) {
-    if dialect(pool) != rustango::sql::DialectKind::Mysql {
+    if dialect(pool) != DialectKind::Mysql {
         return;
     }
     let p = one_conn(pool).await;
     let q = p.clone();
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let err = std::sync::Arc::clone(&seen);
+    let seen = Arc::new(Mutex::new(None));
+    let err = Arc::clone(&seen);
     let res: Result<(), ExecError> = within(rustango::atomic!(&p, |tx| {
         put(tx, 1).await?;
         let r = rustango::testkit::create_tables_for::<Note>(&q).await;
@@ -360,11 +364,9 @@ async fn mysql_schema_helpers_are_refused(pool: &Pool) {
 /// Statements no transaction can hold are refused by the server.
 async fn non_transactional_statements_are_refused(pool: &Pool) {
     let sql = match dialect(pool) {
-        rustango::sql::DialectKind::Postgres => {
-            "CREATE INDEX CONCURRENTLY ajr_label_idx ON ajr_note (label)"
-        }
-        rustango::sql::DialectKind::Sqlite => "VACUUM",
-        rustango::sql::DialectKind::Mysql => return, // MySQL: every DDL is refused, see above.,
+        DialectKind::Postgres => "CREATE INDEX CONCURRENTLY ajr_label_idx ON ajr_note (label)",
+        DialectKind::Sqlite => "VACUUM",
+        DialectKind::Mysql => return, // MySQL: every DDL is refused, see above.,
         _ => unreachable!("unhandled variant"),
     };
     let p = one_conn(pool).await;
@@ -378,7 +380,7 @@ async fn non_transactional_statements_are_refused(pool: &Pool) {
     }))
     .await;
     // PG aborts the block on the failed statement; SQLite undoes only it.
-    if dialect(pool) == rustango::sql::DialectKind::Postgres {
+    if dialect(pool) == DialectKind::Postgres {
         assert!(matches!(res, Err(ExecError::AtomicAborted)), "got {res:?}");
         assert_eq!(ids(pool).await, Vec::<i64>::new());
     } else {
@@ -450,11 +452,9 @@ tri_dialect_test! {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_atomic_begins_immediate() {
-    use rustango::sql::SqlitePoolOptions;
-
-    let _guard = rustango::testkit::matrix::live_lock().lock().await;
-    let pool = rustango::testkit::matrix::sqlite_file_pool().await;
-    rustango::testkit::matrix::fresh_table::<Note>(&pool).await;
+    let _guard = matrix::live_lock().lock().await;
+    let pool = matrix::sqlite_file_pool().await;
+    matrix::fresh_table::<Note>(&pool).await;
     let opts = (*pool.as_sqlite().unwrap().connect_options())
         .clone()
         .busy_timeout(Duration::from_millis(200));

@@ -21,7 +21,13 @@
 //! signature = HMAC-SHA256(secret, payload_base64) [first 32 bytes]
 //! ```
 
+use super::TenancyError;
+use crate::auth::signed_cookie;
+use crate::auth::signed_cookie::{is_prod_tier, tier_from_env, SealError, SealedToken};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::env;
+use std::path::Path;
 
 // `SessionSecret` + `sign` live in the
 // crate-root `crate::auth::signed_cookie` module so the bare `admin` module can
@@ -49,14 +55,12 @@ const RENEW_AFTER_SECS: i64 = 60;
 
 /// The tenant session key as the server loads it: the env var, or off the
 /// prod tier the dev key file. Never a random key, so a CLI and the server agree.
-pub(crate) fn tenant_secret_from_env() -> Result<SessionSecret, super::TenancyError> {
-    use crate::auth::signed_cookie::{is_prod_tier, tier_from_env};
+pub(crate) fn tenant_secret_from_env() -> Result<SessionSecret, TenancyError> {
     if is_prod_tier(&tier_from_env()) {
-        SessionSecret::require_from_env()
-            .map_err(|e| super::TenancyError::Validation(e.to_string()))
+        SessionSecret::require_from_env().map_err(|e| TenancyError::Validation(e.to_string()))
     } else {
-        Ok(SessionSecret::from_env_or_disk(std::path::Path::new(
-            crate::auth::signed_cookie::TENANT_SESSION_KEY_PATH,
+        Ok(SessionSecret::from_env_or_disk(Path::new(
+            signed_cookie::TENANT_SESSION_KEY_PATH,
         )))
     }
 }
@@ -71,29 +75,27 @@ pub(crate) struct ServerKeys {
 impl ServerKeys {
     /// The keys for this tier; the prod tier refuses to start without a
     /// valid `RUSTANGO_SESSION_SECRET`.
-    pub(crate) fn load() -> Result<Self, crate::auth::signed_cookie::SessionSecretError> {
-        let tier = crate::auth::signed_cookie::tier_from_env();
-        let env = std::env::var(crate::auth::signed_cookie::SESSION_SECRET_ENV).ok();
+    pub(crate) fn load() -> Result<Self, SessionSecretError> {
+        let tier = signed_cookie::tier_from_env();
+        let env = env::var(signed_cookie::SESSION_SECRET_ENV).ok();
         if let Some(msg) = per_pod_key_warning(&tier, env.as_deref()) {
             tracing::warn!(target: "rustango::server", "{msg}");
         }
-        Self::from_files(|p| crate::auth::signed_cookie::try_load_session_secret_for_tier(&tier, p))
+        Self::from_files(|p| signed_cookie::try_load_session_secret_for_tier(&tier, p))
     }
 
     /// Each key from its dev file path, through `load`.
-    fn from_files<E>(
-        load: impl Fn(&std::path::Path) -> Result<SessionSecret, E>,
-    ) -> Result<Self, E> {
+    fn from_files<E>(load: impl Fn(&Path) -> Result<SessionSecret, E>) -> Result<Self, E> {
         use crate::auth::signed_cookie::{OPERATOR_SESSION_KEY_PATH, TENANT_SESSION_KEY_PATH};
         Ok(Self {
-            tenant: load(std::path::Path::new(TENANT_SESSION_KEY_PATH))?,
-            operator: load(std::path::Path::new(OPERATOR_SESSION_KEY_PATH))?,
+            tenant: load(Path::new(TENANT_SESSION_KEY_PATH))?,
+            operator: load(Path::new(OPERATOR_SESSION_KEY_PATH))?,
         })
     }
 
     /// Off prod, under `root`, with the env value passed in.
     #[cfg(test)]
-    fn dev_at(env: Option<&str>, root: &std::path::Path) -> Self {
+    fn dev_at(env: Option<&str>, root: &Path) -> Self {
         let keys = Self::from_files(|p| {
             Ok::<_, std::convert::Infallible>(SessionSecret::from_raw_or_disk(env, &root.join(p)))
         });
@@ -134,14 +136,11 @@ pub(crate) enum DevKeyFile {
 /// key file. Never a key only this process holds.
 pub(crate) fn existing_tenant_secret(
     dev_key: DevKeyFile,
-) -> Result<(SessionSecret, KeySource), super::TenancyError> {
-    use crate::auth::signed_cookie::{is_prod_tier, tier_from_env};
+) -> Result<(SessionSecret, KeySource), TenancyError> {
     existing_tenant_secret_at(
-        std::env::var(crate::auth::signed_cookie::SESSION_SECRET_ENV)
-            .ok()
-            .as_deref(),
+        env::var(signed_cookie::SESSION_SECRET_ENV).ok().as_deref(),
         is_prod_tier(&tier_from_env()),
-        std::path::Path::new(crate::auth::signed_cookie::TENANT_SESSION_KEY_PATH),
+        Path::new(signed_cookie::TENANT_SESSION_KEY_PATH),
         dev_key,
     )
 }
@@ -149,15 +148,13 @@ pub(crate) fn existing_tenant_secret(
 fn existing_tenant_secret_at(
     env: Option<&str>,
     prod: bool,
-    dev_file: &std::path::Path,
+    dev_file: &Path,
     dev_key: DevKeyFile,
-) -> Result<(SessionSecret, KeySource), super::TenancyError> {
-    let invalid = |e: crate::auth::signed_cookie::SessionSecretError| {
-        super::TenancyError::Validation(e.to_string())
-    };
+) -> Result<(SessionSecret, KeySource), TenancyError> {
+    let invalid = |e: SessionSecretError| TenancyError::Validation(e.to_string());
     if prod {
         return env
-            .ok_or(crate::auth::signed_cookie::SessionSecretError::Missing)
+            .ok_or(SessionSecretError::Missing)
             .and_then(SessionSecret::from_b64)
             .map(|s| (s, KeySource::Env))
             .map_err(invalid);
@@ -166,11 +163,11 @@ fn existing_tenant_secret_at(
     if let Some(raw) = env {
         match SessionSecret::from_b64(raw) {
             Ok(s) => return Ok((s, KeySource::Env)),
-            Err(e) => crate::auth::signed_cookie::warn_unusable_secret(&e.to_string()),
+            Err(e) => signed_cookie::warn_unusable_secret(&e.to_string()),
         }
     }
     let missing = |fix: String| {
-        super::TenancyError::Validation(format!(
+        TenancyError::Validation(format!(
             "no tenant session key: set RUSTANGO_SESSION_SECRET, or {fix}"
         ))
     };
@@ -188,7 +185,7 @@ fn existing_tenant_secret_at(
         DevKeyFile::LoadOrCreate => crate::private_file::load_or_create_key_file(
             dev_file,
             "session secret",
-            crate::auth::signed_cookie::SESSION_SECRET_ENV,
+            signed_cookie::SESSION_SECRET_ENV,
         )
         .map(|bytes| (SessionSecret::from_bytes(bytes), KeySource::DevFile))
         .map_err(|e| {
@@ -249,7 +246,7 @@ impl SessionPayload {
     /// `pwf` is the [`PasswordFingerprint`] of the operator's current hash.
     #[must_use]
     pub fn new(operator_id: i64, ttl_secs: i64, pwf: PasswordFingerprint) -> Self {
-        let now = chrono::Utc::now().timestamp();
+        let now = Utc::now().timestamp();
         Self {
             oid: operator_id,
             exp: now + ttl_secs,
@@ -268,7 +265,7 @@ impl SessionPayload {
     /// [`Self::renewed`] for a console whose sessions last `lifetime` seconds.
     #[must_use]
     pub(crate) fn renewed_within(&self, lifetime: i64) -> Option<Self> {
-        let now = chrono::Utc::now().timestamp();
+        let now = Utc::now().timestamp();
         let lifetime = lifetime.min(SESSION_TTL_SECS);
         let exp = (now + SESSION_IDLE_SECS.min(lifetime)).min(self.iat.saturating_add(lifetime));
         // An older cookie's far `exp` is pulled in, too.
@@ -300,11 +297,11 @@ impl crate::auth::signed_cookie::Expiring for SessionPayload {
     }
 }
 
-impl From<crate::auth::signed_cookie::SealError> for SessionError {
-    fn from(e: crate::auth::signed_cookie::SealError) -> Self {
+impl From<SealError> for SessionError {
+    fn from(e: SealError) -> Self {
         match e {
-            crate::auth::signed_cookie::SealError::BadSignature => Self::BadSignature,
-            crate::auth::signed_cookie::SealError::Expired => Self::Expired,
+            SealError::BadSignature => Self::BadSignature,
+            SealError::Expired => Self::Expired,
             _ => Self::Malformed,
         }
     }
@@ -313,7 +310,7 @@ impl From<crate::auth::signed_cookie::SealError> for SessionError {
 /// Serialize and sign a payload into a cookie value.
 #[must_use]
 pub fn encode(secret: &SessionSecret, payload: &SessionPayload) -> String {
-    crate::auth::signed_cookie::SealedToken::seal(secret.key(), OPERATOR_DOMAIN_TAG, payload)
+    SealedToken::seal(secret.key(), OPERATOR_DOMAIN_TAG, payload)
 }
 
 /// Verify and deserialize a cookie value.
@@ -324,19 +321,18 @@ pub fn encode(secret: &SessionSecret, payload: &SessionPayload) -> String {
 /// secret rotation + tampering), [`SessionError::Expired`] when the
 /// payload's `exp` is in the past.
 pub fn decode(secret: &SessionSecret, value: &str) -> Result<SessionPayload, SessionError> {
-    Ok(crate::auth::signed_cookie::SealedToken::open(
-        secret.key(),
-        OPERATOR_DOMAIN_TAG,
-        value,
-    )?)
+    Ok(SealedToken::open(secret.key(), OPERATOR_DOMAIN_TAG, value)?)
 }
 
 // `sign` lives in `crate::auth::signed_cookie` — `use` above.
 
 #[cfg(test)]
 mod tests {
+    use super::super::first_admin;
     use super::*;
+    use crate::auth::flows::PasswordReset;
     use base64::Engine as _;
+    use std::fs;
 
     fn fp() -> PasswordFingerprint {
         PasswordFingerprint::default()
@@ -358,8 +354,8 @@ mod tests {
         ];
         let sigs = tags
             .iter()
-            .map(|t| crate::auth::signed_cookie::sign_tagged(&secret, t, b64.as_bytes()))
-            .chain([crate::auth::signed_cookie::sign(&secret, b64.as_bytes())]);
+            .map(|t| signed_cookie::sign_tagged(&secret, t, b64.as_bytes()))
+            .chain([signed_cookie::sign(&secret, b64.as_bytes())]);
         for sig in sigs {
             let cookie = format!("{b64}.{}", URL_SAFE_NO_PAD.encode(sig));
             assert!(matches!(
@@ -391,7 +387,7 @@ mod tests {
         let (first, source) =
             existing_tenant_secret_at(None, false, &path, DevKeyFile::LoadOrCreate).unwrap();
         assert_eq!(source, KeySource::DevFile);
-        assert_eq!(std::fs::read(&path).unwrap(), first.key());
+        assert_eq!(fs::read(&path).unwrap(), first.key());
         // The env value is passed in: the caller's own secret must not decide this.
         let server = SessionSecret::from_raw_or_disk(None, &path);
         assert_eq!(
@@ -409,27 +405,22 @@ mod tests {
     #[test]
     fn a_cli_link_verifies_under_the_servers_tenant_key() {
         let root = tempfile::tempdir().unwrap();
-        let file = root
-            .path()
-            .join(crate::auth::signed_cookie::TENANT_SESSION_KEY_PATH);
+        let file = root.path().join(signed_cookie::TENANT_SESSION_KEY_PATH);
         let (cli, _) =
             existing_tenant_secret_at(None, false, &file, DevKeyFile::LoadOrCreate).unwrap();
         let server = ServerKeys::dev_at(None, root.path());
         let scope = crate::auth::flows::LinkScope::from(&crate::testkit::org_with(|o| {
             o.id = crate::sql::Auto::Set(1);
         }));
-        let link = crate::auth::flows::PasswordReset::issue(
+        let link = PasswordReset::issue(
             &scope,
             "/change-password",
             42,
-            &super::super::first_admin::link_key(&cli),
+            &first_admin::link_key(&cli),
             std::time::Duration::from_secs(60),
         );
-        let key = super::super::first_admin::link_key(&server.tenant);
-        assert_eq!(
-            crate::auth::flows::PasswordReset::verify(&scope, &link, &key),
-            Ok(42)
-        );
+        let key = first_admin::link_key(&server.tenant);
+        assert_eq!(PasswordReset::verify(&scope, &link, &key), Ok(42));
         assert_ne!(
             server.operator.key(),
             server.tenant.key(),
@@ -442,7 +433,7 @@ mod tests {
     fn an_unusable_env_secret_uses_the_servers_dev_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tenant.key");
-        std::fs::write(&path, [7u8; 32]).unwrap();
+        fs::write(&path, [7u8; 32]).unwrap();
         let (_, source) =
             existing_tenant_secret_at(Some("not-base64!"), false, &path, DevKeyFile::LoadOnly)
                 .unwrap();
@@ -501,7 +492,7 @@ mod tests {
     /// Renewal slides `exp` to the idle window, never past the cap.
     #[test]
     fn renewal_slides_exp_up_to_the_cap() {
-        let now = chrono::Utc::now().timestamp();
+        let now = Utc::now().timestamp();
         let renewed = SessionPayload::new(1, 30, fp()).renewed().expect("stale");
         assert!(renewed.exp >= now + SESSION_IDLE_SECS);
         assert!(renewed.renewed().is_none(), "fresh needs no new cookie");
@@ -513,7 +504,7 @@ mod tests {
         // An older week-long cookie is cut to the idle limit.
         let old = SessionPayload::new(1, 7 * 24 * 3600, fp());
         let cut = old.renewed().expect("a far exp is pulled in");
-        assert!(cut.exp <= chrono::Utc::now().timestamp() + SESSION_IDLE_SECS);
+        assert!(cut.exp <= Utc::now().timestamp() + SESSION_IDLE_SECS);
     }
 
     /// A session older than the absolute cap is refused, whatever its `exp`.
@@ -537,7 +528,7 @@ mod tests {
     #[test]
     fn a_new_password_hash_ends_a_same_second_session() {
         let secret = SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec());
-        let now = chrono::Utc::now();
+        let now = Utc::now();
         let pwf = PasswordFingerprint::of(&secret, "$old");
         assert!(session_survives(
             &secret,

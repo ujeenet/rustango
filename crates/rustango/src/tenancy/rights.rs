@@ -2,6 +2,9 @@
 //! the login doing it has. One report feeds the server Test, the New
 //! tenant Test, the run's check step and the CLI, so all say the same.
 
+use super::TenancyError;
+use crate::sql;
+use crate::sql::logins::ServerCaps;
 use std::path::PathBuf;
 
 use crate::sql::server::{Rights, SiblingName};
@@ -101,7 +104,7 @@ pub struct RightsReport {
     gate: Option<String>,
     checks: Vec<RightCheck>,
     /// The server's caps, read for a siblings report: how a grant spells names.
-    caps: Option<crate::sql::logins::ServerCaps>,
+    caps: Option<ServerCaps>,
 }
 
 fn label(
@@ -222,12 +225,10 @@ impl RightsReport {
     pub(crate) async fn for_new_schema(registry: &Pool) -> Self {
         let backend = registry.dialect().kind();
         let row = match registry.dialect().schema_privileges_sql() {
-            Some(sql) => {
-                crate::sql::raw_query_pool::<(String, String, bool)>(sql, Vec::new(), registry)
-                    .await
-                    .ok()
-                    .and_then(|rows| rows.into_iter().next())
-            }
+            Some(sql) => sql::raw_query_pool::<(String, String, bool)>(sql, Vec::new(), registry)
+                .await
+                .ok()
+                .and_then(|rows| rows.into_iter().next()),
             None => None,
         };
         let (account, database, has) = match row {
@@ -267,19 +268,16 @@ impl RightsReport {
             DialectKind::Mysql => {
                 if let Some(sql) = d.current_account_sql() {
                     let rows: Option<Vec<(String,)>> =
-                        crate::sql::raw_query_pool(sql, Vec::new(), pool).await.ok();
+                        sql::raw_query_pool(sql, Vec::new(), pool).await.ok();
                     r.account = rows
                         .and_then(|r| r.into_iter().next())
                         .map(|(a,)| super::server_admin::split_account(&a, true));
                 }
-                r.caps = crate::sql::logins::ServerCaps::read(pool)
-                    .await
-                    .ok()
-                    .flatten();
+                r.caps = ServerCaps::read(pool).await.ok().flatten();
                 let literal_names = r.caps.as_ref().is_none_or(|c| c.partial_revokes);
                 let lines: Option<Vec<(String,)>> = match d.login_grants_sql() {
                     Some(sql) if !literal_names => {
-                        crate::sql::raw_query_pool(sql, Vec::new(), pool).await.ok()
+                        sql::raw_query_pool(sql, Vec::new(), pool).await.ok()
                     }
                     _ => None,
                 };
@@ -307,7 +305,7 @@ impl RightsReport {
                     let Some(stmt) = s.exists_sql(d) else {
                         continue;
                     };
-                    let n: Vec<(i64,)> = crate::sql::raw_query_stmt(stmt, pool).await?;
+                    let n: Vec<(i64,)> = sql::raw_query_stmt(stmt, pool).await?;
                     missing |= n.first().is_none_or(|(n,)| *n == 0);
                 }
                 if missing {
@@ -512,11 +510,11 @@ impl RightsReport {
     /// `Ok` when ready, else [`TenancyError::SiblingRights`] led by `subject`.
     ///
     /// [`TenancyError::SiblingRights`]: super::TenancyError::SiblingRights
-    pub(crate) fn require(self, subject: &'static str) -> Result<(), super::TenancyError> {
+    pub(crate) fn require(self, subject: &'static str) -> Result<(), TenancyError> {
         if self.is_ready() {
             return Ok(());
         }
-        Err(super::TenancyError::SiblingRights {
+        Err(TenancyError::SiblingRights {
             subject,
             report: Box::new(self),
         })

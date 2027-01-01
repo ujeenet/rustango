@@ -37,7 +37,7 @@ That is almost always what you want, and it is why the install command above is 
 It is worth knowing when you deliberately want an older release, to match a project already on it, or to reproduce a report. Pin the generator, not the project:
 
 ```sh
-cargo install cargo-rustango --version 0.99.4
+cargo install cargo-rustango --version 0.99.5
 ```
 
 Check which one you have with `cargo rustango --version`. Upgrading later is the same command with `--force`, and it only affects projects you generate afterwards. An existing project's pin is a line in its own `Cargo.toml`, which you edit yourself.
@@ -273,9 +273,11 @@ How the templates differ inside `main.rs` / `urls.rs`:
 
 Settings load `config/default.toml` first, then `config/<RUSTANGO_ENV>_settings.toml` on top. `RUSTANGO_ENV` defaults to `dev`, so a freshly scaffolded `cargo run` works with no edits; set `RUSTANGO_ENV=prod` in production to pick up `prod_settings.toml`.
 
-The environment always wins over the files. `RUSTANGO__SECTION__KEY` overrides `[section] key`, and a few keys also have a bare env var that wins over both: the `DB_*` vars (or `DATABASE_URL`) for `[database]`, `RUSTANGO_BIND` for `[server] bind`, `RUSTANGO_APEX_DOMAIN` for `[tenancy] apex_domain`, `RUSTANGO_PROBE_ADDR` for `[workers] probe_addr`. So the database address comes from `DB_*` / `DATABASE_URL`, then `RUSTANGO__DATABASE__*`, then `[database]`; the prod tier refuses an address from a settings file. See [Where the database is](database-tuning.md#where-the-database-is). `cargo run -- check --settings` lists every key and where its value comes from, with secrets hidden.
+The environment always wins over the files. `RUSTANGO__SECTION__KEY` overrides `[section] key`, and a few keys also have a bare env var that wins over both: the `DB_*` vars (or `DATABASE_URL`) for `[database]`, `RUSTANGO_BIND` for `[server] bind`, `RUSTANGO_SERVE_RUNTIME` for `[server] runtime`, `RUSTANGO_MAX_CONNECTIONS`, `RUSTANGO_HEADER_READ_TIMEOUT_SECS` and `RUSTANGO_KEEP_ALIVE_TIMEOUT_SECS` for the `[server]` keys of the same name, `RUSTANGO_APEX_DOMAIN` for `[tenancy] apex_domain`, `RUSTANGO_PROBE_ADDR` for `[workers] probe_addr`. So the database address comes from `DB_*` / `DATABASE_URL`, then `RUSTANGO__DATABASE__*`, then `[database]`; the prod tier refuses an address from a settings file. See [Where the database is](database-tuning.md#where-the-database-is). `cargo run -- check --settings` lists every key and where its value comes from, with secrets hidden.
 
 A key that nothing reads, often a typo such as `[server] bnd`, is skipped with a warning on stderr, so an older binary can still read a newer file. To make it an error instead, start the app with `RUSTANGO_CONFIG_STRICT=1` (`true`, `yes` and `on` work too). A deploy script is a good place for it: a typo then stops the release instead of hiding in the logs.
+
+`[server] runtime` switches the server between `"shared"` (the default) and `"per-core"`, one runtime per CPU core. Read [Switch and switch back](speed-tuning.md#switch-and-switch-back) before you change it. The [connection limits](speed-tuning.md#connection-limits) are there too.
 
 The dev and staging files set a `[brand] tagline` of `dev` and `staging`. To change it, or to set your own name and logo, see [Branding](operator-console.md#branding) and the admin's [config keys](admin.md#config-admin-and-brand).
 
@@ -286,7 +288,9 @@ Not every key is read by the framework. Keys that did nothing were removed in 0.
 | Key | Status |
 |---|---|
 | `[audit] retention_days` | Read by `audit-cleanup` when given neither `--days` nor `--keep-last`; schedule that verb. |
-| `[jobs]`, `[i18n]`, `[cache]`, `[mail]`, `[mcp]`, `[auth.jwt]` TTLs, `[admin]` | User-wired: read only by the constructor you call (`jobs::inmemory_from_settings`, `Translator::from_settings`, `cache::from_settings_async`, `email::from_settings`, `mcp::secure_tenant_router_from_settings`, `auth_routes::Config::with_jwt_settings`, `admin::Builder::from_settings`). |
+| `[jobs]`, `[i18n]`, `[mcp]`, `[auth.jwt]` TTLs | User-wired: read only by the constructor you call (`jobs::inmemory_from_settings`, `Translator::from_settings`, `mcp::secure_tenant_router_from_settings`, `auth_routes::Config::with_jwt_settings`). |
+| `[admin]` | A tenancy app reads it. A single-database app reads it only through `admin::Builder::from_settings`. |
+| `[mail] admins`, `managers`, `server_email`, `email_subject_prefix` | Read only by `email::mail_admins` and `mail_managers`. |
 
 ### First run
 

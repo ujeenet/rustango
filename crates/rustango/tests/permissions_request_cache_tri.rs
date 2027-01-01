@@ -6,6 +6,7 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::{Extension, Router};
 use std::future::Future;
 
 use axum::body::Body;
@@ -13,13 +14,13 @@ use axum::http::{Request, StatusCode};
 use rustango::api::viewset::{ViewSet, ViewSetPerms};
 use rustango::auth::permissions::{
     assign_role, create_role, grant_role_perm, has_all_perms, has_any_perm, has_perm,
-    set_user_perm, user_permissions, UserId,
+    set_user_perm, user_permissions, Grantor, UserId,
 };
 use rustango::auth::AuthenticatedUser;
 use rustango::core::Model as _;
 use rustango::sql::query_counter::QueryCounter;
 use rustango::sql::{Auto, Pool};
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -35,7 +36,7 @@ pub struct Doc {
 
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
     rustango::testkit::matrix::fresh_table::<Doc>(pool).await;
@@ -51,20 +52,14 @@ fn unique(prefix: &str) -> String {
 
 /// An active user granted `codenames` directly.
 async fn user_with(pool: &Pool, codenames: &[&str]) -> UserId {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = unique("prc");
     u.insert(pool).await.expect("user");
     let uid = u.user_id().expect("pk");
     for c in codenames {
-        set_user_perm(
-            rustango::auth::permissions::Grantor::System,
-            uid,
-            c,
-            true,
-            pool,
-        )
-        .await
-        .expect("grant");
+        set_user_perm(Grantor::System, uid, c, true, pool)
+            .await
+            .expect("grant");
     }
     uid
 }
@@ -73,18 +68,18 @@ fn strings(codenames: &[&str]) -> Vec<String> {
     codenames.iter().map(|&c| c.to_owned()).collect()
 }
 
-fn app(pool: &Pool, perms: ViewSetPerms, uid: Option<UserId>) -> axum::Router {
+fn app(pool: &Pool, perms: ViewSetPerms, uid: Option<UserId>) -> Router {
     let router = ViewSet::for_model(Doc::SCHEMA, &["id", "title"])
         .allow_anonymous()
         .permissions(perms)
         .router("/docs", pool.clone());
     match uid {
-        Some(uid) => router.layer(axum::Extension(AuthenticatedUser::new(uid, "u"))),
+        Some(uid) => router.layer(Extension(AuthenticatedUser::new(uid, "u"))),
         None => router,
     }
 }
 
-async fn send(app: &axum::Router, method: &str, body: Option<Value>) -> StatusCode {
+async fn send(app: &Router, method: &str, body: Option<Value>) -> StatusCode {
     let mut req = Request::builder().method(method).uri("/docs");
     let body = match body {
         Some(b) => {
@@ -110,7 +105,7 @@ async fn counted<F: Future>(fut: F) -> (usize, F::Output) {
 }
 
 /// A ViewSet that reads three list codenames, a retrieve one and a create one.
-async fn gated_apps(pool: &Pool) -> (axum::Router, axum::Router) {
+async fn gated_apps(pool: &Pool) -> (Router, Router) {
     let uid = user_with(
         pool,
         &[
@@ -180,28 +175,18 @@ async fn any_and_all_read_once(pool: &Pool) {
     let role = create_role(&unique("prc_dup"), "", pool)
         .await
         .expect("role");
-    grant_role_perm(
-        rustango::auth::permissions::Grantor::System,
-        role,
-        "prc_doc.a",
-        pool,
-    )
-    .await
-    .expect("role grant");
-    assign_role(
-        rustango::auth::permissions::Grantor::System,
-        uid,
-        role,
-        pool,
-    )
-    .await
-    .expect("assign");
+    grant_role_perm(Grantor::System, role, "prc_doc.a", pool)
+        .await
+        .expect("role grant");
+    assign_role(Grantor::System, uid, role, pool)
+        .await
+        .expect("assign");
     assert_eq!(
         user_permissions(uid, pool).await.unwrap(),
         ["prc_doc.a", "prc_doc.b", "prc_doc.c"]
     );
     // A superuser row holds every codename, whatever its grants.
-    let mut su = rustango::testkit::user();
+    let mut su = testkit::user();
     su.username = unique("prcsu");
     su.is_superuser = true;
     su.insert(pool).await.expect("superuser");
@@ -223,31 +208,15 @@ async fn any_of_gates_an_action(pool: &Pool) {
     let no_base = user_with(pool, &["prc_doc.view", "prc_doc.edit"]).await;
     let denied = user_with(pool, &["prc_doc.base"]).await;
     let role = create_role(&unique("prc_r"), "", pool).await.expect("role");
-    grant_role_perm(
-        rustango::auth::permissions::Grantor::System,
-        role,
-        "prc_doc.edit",
-        pool,
-    )
-    .await
-    .expect("role grant");
-    assign_role(
-        rustango::auth::permissions::Grantor::System,
-        denied,
-        role,
-        pool,
-    )
-    .await
-    .expect("assign");
-    set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        denied,
-        "prc_doc.edit",
-        false,
-        pool,
-    )
-    .await
-    .expect("deny");
+    grant_role_perm(Grantor::System, role, "prc_doc.edit", pool)
+        .await
+        .expect("role grant");
+    assign_role(Grantor::System, denied, role, pool)
+        .await
+        .expect("assign");
+    set_user_perm(Grantor::System, denied, "prc_doc.edit", false, pool)
+        .await
+        .expect("deny");
 
     for (who, uid, want) in [
         ("editor", editor, StatusCode::OK),
@@ -278,7 +247,7 @@ async fn any_of_alone_gates_a_write(pool: &Pool) {
         ViewSet::for_model(Doc::SCHEMA, &["id", "title"])
             .permissions(perms.clone())
             .router("/docs", pool.clone())
-            .layer(axum::Extension(AuthenticatedUser::new(uid, "u")))
+            .layer(Extension(AuthenticatedUser::new(uid, "u")))
     };
     let body = || Some(json!({ "title": "t" }));
     assert_eq!(
@@ -298,31 +267,15 @@ async fn codenames_compare_exactly(pool: &Pool) {
     let role = create_role(&unique("prc_case"), "", pool)
         .await
         .expect("role");
-    grant_role_perm(
-        rustango::auth::permissions::Grantor::System,
-        role,
-        "prc_doc.view",
-        pool,
-    )
-    .await
-    .expect("role grant");
-    assign_role(
-        rustango::auth::permissions::Grantor::System,
-        uid,
-        role,
-        pool,
-    )
-    .await
-    .expect("assign");
-    set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        uid,
-        "PRC_DOC.VIEW",
-        false,
-        pool,
-    )
-    .await
-    .expect("deny");
+    grant_role_perm(Grantor::System, role, "prc_doc.view", pool)
+        .await
+        .expect("role grant");
+    assign_role(Grantor::System, uid, role, pool)
+        .await
+        .expect("assign");
+    set_user_perm(Grantor::System, uid, "PRC_DOC.VIEW", false, pool)
+        .await
+        .expect("deny");
 
     assert!(has_perm(uid, "prc_doc.view", pool).await.unwrap());
     assert!(has_any_perm(uid, &["prc_doc.view"], pool).await.unwrap());
@@ -384,15 +337,9 @@ async fn the_same_uid_on_another_tenant_reads_its_own_codenames<DB: rustango::te
         tt.pool(Side::A).await.unwrap(),
         tt.pool(Side::B).await.unwrap(),
     );
-    set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        uid,
-        "prc_doc.view",
-        true,
-        &pa,
-    )
-    .await
-    .expect("grant");
+    set_user_perm(Grantor::System, uid, "prc_doc.view", true, &pa)
+        .await
+        .expect("grant");
     let mut ext = axum::http::Extensions::new();
     let on_a = CallerPerms::read(&mut ext, uid, &pa).await.unwrap();
     let on_b = CallerPerms::read(&mut ext, uid, &pb).await.unwrap();

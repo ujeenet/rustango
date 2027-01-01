@@ -1,11 +1,14 @@
 //! `LoginAdmin` on live PG and MySQL servers. Each run gets its own
 //! databases and login; a guard drops them even when an assert fails.
 
+use crate::sql;
+use crate::testkit::matrix;
+use std::sync::atomic::AtomicU32;
 use std::time::Duration;
 
 use super::*;
 use crate::auth::signed_cookie::SessionSecret;
-use crate::sql::server::{ServerHost, SiblingName};
+use crate::sql::server::{LoginName, ServerHost, SiblingName};
 use crate::sql::{DialectKind, LoginPassword};
 use crate::tenancy::logins::{GrantPlan, LoginDeriver, LoginGeneration, Migrates, OwnSibling};
 
@@ -77,7 +80,7 @@ impl Drop for Cleanup {
 }
 
 fn unique(prefix: &str) -> String {
-    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static SEQ: AtomicU32 = AtomicU32::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!("{prefix}-{}-{n}", std::process::id())
 }
@@ -97,7 +100,7 @@ pub(crate) struct Run {
 
 impl Run {
     pub(crate) async fn new(var: &str, backend: &str) -> Option<Self> {
-        let admin_url = crate::testkit::matrix::live_url(var, backend)?;
+        let admin_url = matrix::live_url(var, backend)?;
         let raw = Pool::connect_admin(&admin_url, None, T)
             .await
             .expect("admin");
@@ -362,6 +365,85 @@ async fn lifecycle(var: &str, backend: &str) {
     r.raw.close().await;
 }
 
+/// A rotation run twice, or after the secret was put back and set again,
+/// keeps both passwords working until the old one is discarded.
+async fn rotating_again_keeps_the_old_password(var: &str, backend: &str) {
+    let Some(r) = Run::new(var, backend).await else {
+        return;
+    };
+    let a = r.admin().await;
+    let fleet = Fleet::new(&r.plan, []);
+    let at = ProbeAt::Url(&r.url);
+    a.ensure(&r.login, &r.plan, Grantor::Admin, at, &fleet)
+        .await
+        .expect("ensure");
+    let next = LoginDeriver::new(SessionSecret::from_bytes(vec![10; 32]), None)
+        .login_for(r.plan.scope(), LoginGeneration::ZERO);
+    let works = async |login: &TenantLogin| match r.as_tenant(login.current()).await {
+        Ok(pool) => {
+            pool.close().await;
+            true
+        }
+        Err(_) => false,
+    };
+    let two = a.caps.dual_passwords;
+    for (old, new) in [
+        (&r.login, &next),
+        (&r.login, &next),
+        (&next, &r.login),
+        (&r.login, &next),
+    ] {
+        let done = a.rotate_from(Some(old), new, at).await.expect("rotate");
+        assert_eq!(done == Rotated::Retained, two);
+        assert!(works(new).await, "the new password");
+        assert_eq!(works(old).await, two, "the old password");
+    }
+    a.discard_old(next.login()).await.expect("discard");
+    assert!(works(&next).await, "the main password was discarded");
+    assert!(!works(&r.login).await, "the old password outlived discard");
+    a.close().await;
+    r.raw.close().await;
+}
+
+/// `ensure` under a new secret keeps the previous password working while
+/// servers still use it, as `rotate` does.
+async fn ensure_keeps_the_previous_password(var: &str, backend: &str) {
+    let Some(r) = Run::new(var, backend).await else {
+        return;
+    };
+    let a = r.admin().await;
+    let fleet = Fleet::new(&r.plan, []);
+    let at = ProbeAt::Url(&r.url);
+    a.ensure(&r.login, &r.plan, Grantor::Admin, at, &fleet)
+        .await
+        .expect("ensure");
+    let secret = |b: u8| SessionSecret::from_bytes(vec![b; 32]);
+    let old = SessionSecret::from_bytes(RUN_SECRET.to_vec());
+    let next =
+        LoginDeriver::new(secret(10), Some(old)).login_for(r.plan.scope(), LoginGeneration::ZERO);
+    a.ensure(&next, &r.plan, Grantor::Admin, at, &fleet)
+        .await
+        .expect("ensure under the new secret");
+    let works = async |login: &TenantLogin| match r.as_tenant(login.current()).await {
+        Ok(pool) => {
+            pool.close().await;
+            true
+        }
+        Err(_) => false,
+    };
+    assert!(works(&next).await, "the new password");
+    assert_eq!(works(&r.login).await, a.caps.dual_passwords, "the old one");
+    // A password the server never told us is replaced for good.
+    let unknown = LoginDeriver::new(secret(12), Some(secret(11)))
+        .login_for(r.plan.scope(), LoginGeneration::ZERO);
+    a.ensure(&unknown, &r.plan, Grantor::Admin, at, &fleet)
+        .await
+        .expect("ensure over an unknown password");
+    assert!(!works(&next).await, "an unknown password was kept");
+    a.close().await;
+    r.raw.close().await;
+}
+
 /// The lock lives on the pinned connection that took it, until unlock.
 async fn the_lock_is_pinned(var: &str, backend: &str) {
     let Some(r) = Run::new(var, backend).await else {
@@ -386,6 +468,14 @@ async fn the_lock_is_pinned(var: &str, backend: &str) {
         .await
         .unwrap()
     };
+    if r.kind == DialectKind::Postgres {
+        // The server drops this session about a minute after a silent client.
+        let idle: Vec<(String,)> =
+            raw_query_on("SHOW tcp_keepalives_idle", Vec::new(), &mut locked.conn)
+                .await
+                .unwrap();
+        assert_eq!(idle[0].0, "30");
+    }
     let key = format!("rgo_login:{}", r.login.name());
     let seen: Vec<(Option<String>,)> = if r.kind == DialectKind::Mysql {
         raw_query_pool(
@@ -499,7 +589,7 @@ async fn a_dropped_lock_is_freed(var: &str, backend: &str) {
 /// Postgres schema mode: over the registry's pool, ensure and drop a
 /// schema tenant's login.
 async fn schema_mode_over_ensure_drop(var: &str, backend: &str) {
-    let Some(admin_url) = crate::testkit::matrix::live_url(var, backend) else {
+    let Some(admin_url) = matrix::live_url(var, backend) else {
         return;
     };
     let registry = Pool::connect(&admin_url).await.expect("registry");
@@ -533,7 +623,7 @@ async fn schema_mode_over_ensure_drop(var: &str, backend: &str) {
     )
     .await
     .unwrap();
-    let me = crate::sql::server::LoginName::new("rgo-registry").unwrap();
+    let me = LoginName::new("rgo-registry").unwrap();
     let plan = GrantPlan::for_tenant(
         &TenantAuth::Schema(scope),
         &[],
@@ -558,7 +648,7 @@ async fn schema_mode_over_ensure_drop(var: &str, backend: &str) {
     // The registry's own login is never dropped through it (a reserved
     // name such as `postgres` cannot even be named as a tenant login).
     let me = a.me().await.expect("me");
-    if let Ok(name) = crate::sql::server::LoginName::new(me.user) {
+    if let Ok(name) = LoginName::new(me.user) {
         let refused = a.drop(&OwnLogin(Login::new(name)), DropData::Purge).await;
         assert!(
             matches!(refused, Err(LoginError::Protected { .. })),
@@ -583,7 +673,7 @@ async fn schema_mode_over_ensure_drop(var: &str, backend: &str) {
 /// skips a table another login made (that login grants its own), and a
 /// kept drop revokes instead of `DROP OWNED`, which needs the role's rights.
 async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
-    let Some(admin_url) = crate::testkit::matrix::live_url(var, backend) else {
+    let Some(admin_url) = matrix::live_url(var, backend) else {
         return;
     };
     let server = Pool::connect(&admin_url).await.expect("server");
@@ -600,7 +690,7 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
     // Its own registry database, hardened as `ensure` asks: a CREATEROLE
     // registry cannot take TEMPORARY from PUBLIC on a database it does not own.
     let db = format!("{tag}_db");
-    let role = |name: &str| Login::new(crate::sql::server::LoginName::new(name).unwrap());
+    let role = |name: &str| Login::new(LoginName::new(name).unwrap());
     let _reg_cleanup = Cleanup {
         admin_url: admin_url.clone(),
         databases: vec![db.clone()],
@@ -664,7 +754,7 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
         format!("CREATE TABLE {}.theirs (id INT)", q(&schema)),
         "RESET ROLE".to_owned(),
     ] {
-        crate::sql::raw_execute_on(&sql, Vec::new(), &mut conn)
+        sql::raw_execute_on(&sql, Vec::new(), &mut conn)
             .await
             .unwrap();
     }
@@ -727,7 +817,7 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
                 .chain(stmts)
                 .chain(["RESET ROLE".to_owned()])
             {
-                crate::sql::raw_execute_on(&sql, Vec::new(), &mut conn)
+                sql::raw_execute_on(&sql, Vec::new(), &mut conn)
                     .await
                     .unwrap_or_else(|e| panic!("{sql}: {e}"));
             }
@@ -783,7 +873,7 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
         // One statement a time, on one session: the pool's `execute` prepares.
         let mut conn = root.acquire().await.unwrap();
         for sql in g.sql.split_terminator(';') {
-            crate::sql::raw_execute_on(sql.trim(), Vec::new(), &mut conn)
+            sql::raw_execute_on(sql.trim(), Vec::new(), &mut conn)
                 .await
                 .unwrap_or_else(|e| panic!("{sql}: {e}"));
         }
@@ -918,7 +1008,7 @@ async fn definers_are_rebuilt_as_the_tenant(var: &str, backend: &str) {
         admin_url: r.admin_url.clone(),
         databases: Vec::new(),
         schema: None,
-        login: Login::new(crate::sql::server::LoginName::new(&old).unwrap()),
+        login: Login::new(LoginName::new(&old).unwrap()),
     };
     let d = r.raw.dialect();
     for sql in [
@@ -1062,7 +1152,7 @@ async fn reown_hands_objects_over(var: &str, backend: &str) {
         admin_url: r.admin_url.clone(),
         databases: Vec::new(),
         schema: None,
-        login: Login::new(crate::sql::server::LoginName::new(&old).unwrap()),
+        login: Login::new(LoginName::new(&old).unwrap()),
     };
     let a = r.admin().await;
     a.ensure(
@@ -1089,12 +1179,12 @@ async fn reown_hands_objects_over(var: &str, backend: &str) {
         "RESET ROLE".to_owned(),
         format!("ALTER DATABASE {} OWNER TO {}", q(&r.db), q(&old)),
     ] {
-        crate::sql::raw_execute_on(&sql, Vec::new(), &mut conn)
+        sql::raw_execute_on(&sql, Vec::new(), &mut conn)
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
     drop(conn);
-    let old_login = Login::new(crate::sql::server::LoginName::new(&old).unwrap());
+    let old_login = Login::new(LoginName::new(&old).unwrap());
     let db = DbIdent::new(&r.db, r.kind).unwrap();
     let moved = a
         .reown(&db, &old_login, r.login.login())
@@ -1140,7 +1230,7 @@ async fn reown_hands_objects_over(var: &str, backend: &str) {
 /// PG 16+: an admin that did not make the old role may not act for it,
 /// and is told what a superuser grants.
 async fn a_role_the_admin_may_not_act_for(var: &str, backend: &str) {
-    let Some(admin_url) = crate::testkit::matrix::live_url(var, backend) else {
+    let Some(admin_url) = matrix::live_url(var, backend) else {
         return;
     };
     let root = Pool::connect(&admin_url).await.expect("root");
@@ -1160,7 +1250,7 @@ async fn a_role_the_admin_may_not_act_for(var: &str, backend: &str) {
     }
     let tag = unique("rgo_la_act").replace('-', "_");
     let (adm, old) = (format!("{tag}_adm"), format!("{tag}_old"));
-    let role = |name: &str| Login::new(crate::sql::server::LoginName::new(name).unwrap());
+    let role = |name: &str| Login::new(LoginName::new(name).unwrap());
     let _cleanup = [&adm, &old].map(|n| Cleanup {
         admin_url: admin_url.clone(),
         databases: Vec::new(),
@@ -1214,7 +1304,7 @@ macro_rules! per_backend {
 /// Postgres it reaches the database through PUBLIC only.
 async fn old_login(r: &Run, tag: &str) -> (Login, Cleanup, String) {
     let name = format!("{}_{tag}", r.db.replace('-', "_"));
-    let login = Login::new(crate::sql::server::LoginName::new(&name).unwrap());
+    let login = Login::new(LoginName::new(&name).unwrap());
     let cleanup = Cleanup {
         admin_url: r.admin_url.clone(),
         databases: Vec::new(),
@@ -1431,6 +1521,8 @@ async fn trigger_order_survives_a_rebuild(var: &str, backend: &str) {
 
 per_backend!(
     lifecycle,
+    rotating_again_keeps_the_old_password,
+    ensure_keeps_the_previous_password,
     the_lock_is_pinned,
     a_dropped_lock_is_freed,
     a_definer_blocks_the_drop,

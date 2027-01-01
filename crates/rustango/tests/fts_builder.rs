@@ -7,7 +7,8 @@
 //! than silently fall back to ILIKE.
 
 use rustango::core::fts::{SearchHeadline, SearchQuery, SearchRank, SearchVector, Weight};
-use rustango::core::{Expr, F};
+use rustango::core::{Expr, WhereExpr, F};
+use rustango::query::QuerySet;
 use rustango::sql::{Dialect, MySql, Postgres, SqlError, Sqlite};
 
 fn pg(e: &Expr) -> Result<String, SqlError> {
@@ -23,8 +24,9 @@ fn sqlite(e: &Expr) -> Result<String, SqlError> {
 }
 
 fn write_for_test(dialect: &dyn Dialect, e: &Expr) -> Result<String, SqlError> {
-    use rustango::core::{Op, SqlValue, WhereExpr};
-    let qs = rustango::query::QuerySet::<NoModel>::default().where_raw(WhereExpr::ExprCompare {
+    use rustango::core::Op;
+    use rustango::core::SqlValue;
+    let qs = QuerySet::<NoModel>::default().where_raw(WhereExpr::ExprCompare {
         lhs: e.clone(),
         op: Op::Eq,
         rhs: Expr::Literal(SqlValue::Bool(true)),
@@ -33,11 +35,8 @@ fn write_for_test(dialect: &dyn Dialect, e: &Expr) -> Result<String, SqlError> {
     Ok(dialect.compile_select(&select)?.sql)
 }
 
-fn write_where_for_test(
-    dialect: &dyn Dialect,
-    w: rustango::core::WhereExpr,
-) -> Result<String, SqlError> {
-    let qs = rustango::query::QuerySet::<NoModel>::default().where_raw(w);
+fn write_where_for_test(dialect: &dyn Dialect, w: WhereExpr) -> Result<String, SqlError> {
+    let qs = QuerySet::<NoModel>::default().where_raw(w);
     let select = qs.compile().unwrap();
     Ok(dialect.compile_select(&select)?.sql)
 }

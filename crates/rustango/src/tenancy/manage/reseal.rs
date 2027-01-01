@@ -4,11 +4,21 @@
 //! `RUSTANGO_SECRET_KEY_PREVIOUS`) or to seal URLs stored before a key was set.
 //! Dry run by default; `--apply` writes.
 
+#[cfg(feature = "totp")]
+use crate::admin::totp_store::DeviceTable;
+#[cfg(feature = "casts")]
+use crate::core::{FieldSchema, ModelScope, SelectQuery};
+use crate::crypto::aead;
+#[cfg(all(feature = "_aead", feature = "jobs-postgres"))]
+use crate::jobs::pg::SealedRows;
+#[cfg(all(feature = "_aead", feature = "jobs-postgres"))]
+use crate::manage::migrate::jobs;
 use std::io::Write;
 
-use crate::core::tenant::{Org, StorageMode};
+use crate::core::tenant::{BadOrgRow, Org, StorageMode};
 use crate::core::SqlValue;
 use crate::sql::connect_diagnosis::{redact, SEALED_SCHEME};
+use crate::sql::Pool;
 use crate::tenancy::db_server::{self, Resealed};
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_edit::apply_values_if;
@@ -17,9 +27,7 @@ use crate::tenancy::SecretsResolver as _;
 use crate::tenancy::TenantDb;
 
 /// The tenants whose rows read, by slug, and the rows that do not.
-async fn tenants_by_slug(
-    registry: &crate::sql::Pool,
-) -> Result<(Vec<Org>, Vec<crate::core::tenant::BadOrgRow>), TenancyError> {
+async fn tenants_by_slug(registry: &Pool) -> Result<(Vec<Org>, Vec<BadOrgRow>), TenancyError> {
     let by_slug = Org::objects().order_by(&[("slug", false)]);
     Ok(Org::fetch_reporting(by_slug, registry).await?)
 }
@@ -40,10 +48,10 @@ pub(super) async fn reseal_tenant_secrets<W: Write + Send, DB: TenantDb>(
         },
     )?
     .has("--apply");
-    if crate::crypto::aead::key_status() == crate::crypto::aead::KeyStatus::Missing {
+    if aead::key_status() == crate::crypto::aead::KeyStatus::Missing {
         return Err(TenancyError::Validation(format!(
             "{} is not set or blank, so nothing can be sealed",
-            crate::crypto::aead::KEY_VAR
+            aead::KEY_VAR
         )));
     }
     // Never write a value back unsealed: that would downgrade an `enc:` row.
@@ -219,7 +227,6 @@ pub(super) async fn reseal_tenant_secrets<W: Write + Send, DB: TenantDb>(
     // registry, tenant models in each tenant, one tenant pool open at a time.
     #[cfg(feature = "casts")]
     {
-        use crate::core::ModelScope;
         let mut tally = Tally::default();
         let (registry_columns, refused) = sealed_cast_columns(ModelScope::Registry);
         let (tenant_columns, refused_tenant) = sealed_cast_columns(ModelScope::Tenant);
@@ -266,7 +273,8 @@ pub(super) async fn reseal_tenant_secrets<W: Write + Send, DB: TenantDb>(
     }
     // Sealed job payloads, bound to the tenant their workers run as.
     #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
-    for (label, rows) in job_payloads(pools, apply).await? {
+    // The unreadable rows were counted above.
+    for (label, rows) in job_payloads(pools, apply).await?.0 {
         match rows {
             Ok(rows) => {
                 todo += rows.previous;
@@ -310,7 +318,7 @@ pub(super) async fn reseal_tenant_secrets<W: Write + Send, DB: TenantDb>(
 #[cfg(feature = "casts")]
 type SealedColumn = (
     &'static crate::core::ModelSchema,
-    &'static crate::core::FieldSchema,
+    &'static FieldSchema,
     &'static str,
 );
 
@@ -319,7 +327,7 @@ type SealedColumn = (
 /// key (the compare-and-set needs one). The SSO provider tables have their
 /// own pass above.
 #[cfg(feature = "casts")]
-fn sealed_cast_columns(scope: crate::core::ModelScope) -> (Vec<SealedColumn>, Vec<String>) {
+fn sealed_cast_columns(scope: ModelScope) -> (Vec<SealedColumn>, Vec<String>) {
     use crate::core::{FieldCast, ModelEntry};
     let own_pass: &[&str] = &[
         #[cfg(feature = "sso")]
@@ -364,7 +372,7 @@ fn sealed_cast_columns(scope: crate::core::ModelScope) -> (Vec<SealedColumn>, Ve
 #[cfg(feature = "casts")]
 fn single_key(
     model: &'static crate::core::ModelSchema,
-) -> Result<&'static crate::core::FieldSchema, &'static str> {
+) -> Result<&'static FieldSchema, &'static str> {
     let mut keys = model.fields.iter().filter(|f| f.primary_key);
     match (keys.next(), keys.next()) {
         (Some(pk), None) => Ok(pk),
@@ -395,7 +403,7 @@ const CAST_PAGE: i64 = 500;
 #[cfg(feature = "casts")]
 async fn reseal_columns<W: Write + Send>(
     owner: &str,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     columns: &[SealedColumn],
     apply: bool,
     w: &mut W,
@@ -406,9 +414,8 @@ async fn reseal_columns<W: Write + Send>(
         let mut after: Option<SqlValue> = None;
         loop {
             let page = match SealedCell::page(model, pk, column, after.take(), pool).await {
-                Ok(p) => p,
-                // A tenant made before the table existed has nothing to reseal.
-                Err(e) if missing_table(&e) => break,
+                Ok(Some(p)) => p,
+                Ok(None) => break,
                 Err(e) => {
                     tally.failed += 1;
                     writeln!(w, "  cast {owner}/{table}.{column}: cannot open: {e}")?;
@@ -475,15 +482,13 @@ async fn reseal_columns<W: Write + Send>(
 async fn reseal_sso<W: Write + Send>(
     owner: &str,
     rows: Result<Vec<SsoSecret>, String>,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     apply: bool,
     w: &mut W,
     tally: &mut Tally,
 ) -> std::io::Result<()> {
     let rows = match rows {
         Ok(r) => r,
-        // A tenant made before the table existed has nothing to reseal.
-        Err(e) if missing_table(&e) => return Ok(()),
         Err(e) => {
             tally.failed += 1;
             return writeln!(w, "  sso {owner}: cannot open: {e}");
@@ -542,18 +547,24 @@ impl PageCell {
     }
 }
 
-/// A driver error for a table that is not there, on any backend.
+/// What a read of sealed cells found; `None` when the table is not there,
+/// as in a tenant made before it existed. Any other error is a failure: a
+/// skipped secret is lost with the old key.
 #[cfg(any(feature = "sso", feature = "totp", feature = "casts"))]
-fn missing_table(e: &str) -> bool {
-    e.contains("does not exist") || e.contains("no such table") || e.contains("doesn't exist")
+fn unless_missing_table<T>(read: Result<T, crate::sql::ExecError>) -> Result<Option<T>, String> {
+    match read {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if e.is_missing_table() => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Re-seal every TOTP device secret of `M` on `pool`; `reseal` opens one
 /// for its owner id and seals it again.
 #[cfg(feature = "totp")]
-async fn reseal_totp<W: Write + Send, M: crate::admin::totp_store::DeviceTable>(
+async fn reseal_totp<W: Write + Send, M: DeviceTable>(
     label: &str,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     reseal: &(dyn Fn(i64, &str) -> Result<String, String> + Sync),
     apply: bool,
     w: &mut W,
@@ -562,12 +573,9 @@ async fn reseal_totp<W: Write + Send, M: crate::admin::totp_store::DeviceTable>(
     let rows = crate::query::QuerySet::<M>::new()
         .values_list(&[M::OWNER, M::SECRET, M::PENDING])
         .fetch(pool)
-        .await
-        .map_err(|e| e.to_string());
-    let rows = match rows {
-        Ok(rows) => rows,
-        // Not created yet (or not migrated): nothing to reseal.
-        Err(e) if missing_table(&e) => return Ok(()),
+        .await;
+    let rows = match unless_missing_table(rows) {
+        Ok(rows) => rows.unwrap_or_default(),
         Err(e) => {
             tally.failed += 1;
             return writeln!(w, "  {label}: cannot open: {e}");
@@ -621,9 +629,7 @@ async fn reseal_totp<W: Write + Send, M: crate::admin::totp_store::DeviceTable>(
 /// The owner id and sealed cells of one TOTP device row; `None` for a
 /// row of another shape, which must count as failed, not pass unseen.
 #[cfg(feature = "totp")]
-fn totp_cells<M: crate::admin::totp_store::DeviceTable>(
-    row: &[SqlValue],
-) -> Option<(i64, Vec<(&'static str, &str)>)> {
+fn totp_cells<M: DeviceTable>(row: &[SqlValue]) -> Option<(i64, Vec<(&'static str, &str)>)> {
     let [SqlValue::I64(id), SqlValue::String(secret), pending] = row else {
         return None;
     };
@@ -648,18 +654,19 @@ struct SealedCell {
 #[cfg(feature = "casts")]
 impl SealedCell {
     /// The non-null `column` cells of `model` with a key above `after`, raw,
-    /// at most [`CAST_PAGE`] rows in key order.
+    /// at most [`CAST_PAGE`] rows in key order. `None`: no such table.
     async fn page(
         model: &'static crate::core::ModelSchema,
-        pk: &'static crate::core::FieldSchema,
+        pk: &'static FieldSchema,
         column: &'static str,
         after: Option<SqlValue>,
-        pool: &crate::sql::Pool,
-    ) -> Result<CastPage, String> {
+        pool: &Pool,
+    ) -> Result<Option<CastPage>, String> {
         let query = Self::page_query(model, pk, column, after);
-        let rows = crate::sql::fetch_values_list_on(pool, &query)
-            .await
-            .map_err(|e| e.to_string())?;
+        let rows = crate::sql::fetch_values_list_on(pool, &query).await;
+        let Some(rows) = unless_missing_table(rows)? else {
+            return Ok(None);
+        };
         let full = i64::try_from(rows.len()).unwrap_or(i64::MAX) >= CAST_PAGE;
         let mut page = CastPage {
             cells: Vec::new(),
@@ -682,23 +689,23 @@ impl SealedCell {
                 _ => page.cells.push(PageCell::NotText(key)),
             }
         }
-        Ok(page)
+        Ok(Some(page))
     }
 
     /// The page's query: non-null cells only, so a sparse column costs no
     /// pages of NULLs.
     fn page_query(
         model: &'static crate::core::ModelSchema,
-        pk: &'static crate::core::FieldSchema,
+        pk: &'static FieldSchema,
         column: &'static str,
         after: Option<SqlValue>,
-    ) -> crate::core::SelectQuery {
+    ) -> SelectQuery {
         use crate::core::{Filter, Op, OrderItem, WhereExpr};
         let mut filters = vec![Filter::new(column, Op::IsNull, false)];
         if let Some(after) = after {
             filters.push(Filter::new(pk.column, Op::Gt, after));
         }
-        let mut query = crate::core::SelectQuery::new(model).projection(vec![pk.column, column]);
+        let mut query = SelectQuery::new(model).projection(vec![pk.column, column]);
         query.where_clause = WhereExpr::and_predicates(filters);
         query.order_by = vec![OrderItem::column(pk.column, false)];
         query.limit = Some(CAST_PAGE);
@@ -707,25 +714,18 @@ impl SealedCell {
 
     /// Either key opens it.
     fn opens(&self) -> bool {
-        crate::crypto::aead::decrypt(&self.stored, b"").is_ok()
+        aead::decrypt(&self.stored, b"").is_ok()
     }
 
     fn opens_under_current_key(&self) -> bool {
-        crate::crypto::aead::decrypt_with(
-            crate::crypto::aead::env_key().as_deref(),
-            &self.stored,
-            b"",
-        )
-        .is_ok()
+        aead::decrypt_with(aead::env_key().as_deref(), &self.stored, b"").is_ok()
     }
 
     /// Open with either key, seal under the current one, and write it only
     /// while the stored value is the one read. `Ok(false)`: it changed meanwhile.
-    async fn reseal(&self, pool: &crate::sql::Pool) -> Result<bool, String> {
-        let plain = crate::crypto::aead::decrypt(&self.stored, b"")
-            .map_err(|e| format!("cannot open: {e:?}"))?;
-        let sealed =
-            crate::crypto::aead::encrypt(&plain, b"").map_err(|e| format!("cannot seal: {e:?}"))?;
+    async fn reseal(&self, pool: &Pool) -> Result<bool, String> {
+        let plain = aead::decrypt(&self.stored, b"").map_err(|e| format!("cannot open: {e:?}"))?;
+        let sealed = aead::encrypt(&plain, b"").map_err(|e| format!("cannot seal: {e:?}"))?;
         self.write(pool, sealed).await
     }
 }
@@ -734,7 +734,7 @@ impl SealedCell {
 impl SealedCell {
     /// Write `sealed` only while the cell still holds what was read.
     /// `Ok(false)`: it changed meanwhile.
-    async fn write(&self, pool: &crate::sql::Pool, sealed: String) -> Result<bool, String> {
+    async fn write(&self, pool: &Pool, sealed: String) -> Result<bool, String> {
         use crate::core::{Assignment, Filter, Op, UpdateQuery, WhereExpr};
         let query = UpdateQuery {
             model: self.model,
@@ -780,9 +780,9 @@ impl SsoSecret {
     async fn list<T: crate::core::Model>(
         rows: crate::query::ValuesListQuerySet<T>,
         model: &'static crate::core::ModelSchema,
-        pool: &crate::sql::Pool,
+        pool: &Pool,
     ) -> Result<Vec<Self>, String> {
-        let rows = rows.fetch(pool).await.map_err(|e| e.to_string())?;
+        let rows = unless_missing_table(rows.fetch(pool).await)?.unwrap_or_default();
         Ok(rows
             .into_iter()
             .filter_map(|r| match r.as_slice() {
@@ -801,11 +801,9 @@ impl SsoSecret {
 
     /// Write it sealed under the current key, only while the stored value
     /// is the one read. `Ok(false)`: it changed meanwhile.
-    async fn reseal(&self, pool: &crate::sql::Pool) -> Result<bool, String> {
-        let plain = crate::crypto::aead::decrypt(&self.stored, b"")
-            .map_err(|e| format!("cannot open: {e:?}"))?;
-        let sealed =
-            crate::crypto::aead::encrypt(&plain, b"").map_err(|e| format!("cannot seal: {e:?}"))?;
+    async fn reseal(&self, pool: &Pool) -> Result<bool, String> {
+        let plain = aead::decrypt(&self.stored, b"").map_err(|e| format!("cannot open: {e:?}"))?;
+        let sealed = aead::encrypt(&plain, b"").map_err(|e| format!("cannot seal: {e:?}"))?;
         let cell = SealedCell {
             model: self.model,
             pk: ("id", SqlValue::I64(self.id)),
@@ -874,21 +872,81 @@ mod cast_tests {
     }
 }
 
+#[cfg(all(test, any(feature = "sso", feature = "totp", feature = "casts")))]
+mod missing_table_tests {
+    use crate::sql::ExecError;
+    use std::{error, fmt};
+
+    #[derive(Debug)]
+    struct Refused(&'static str, &'static str);
+    impl fmt::Display for Refused {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.1)
+        }
+    }
+    impl error::Error for Refused {}
+    impl sqlx::error::DatabaseError for Refused {
+        fn message(&self) -> &str {
+            self.1
+        }
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+        fn as_error(&self) -> &(dyn error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn error::Error + Send + Sync + 'static> {
+            self
+        }
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    /// Only a missing table means "nothing to reseal"; a missing column or
+    /// a lost prepared statement must be reported.
+    #[test]
+    fn only_a_missing_table_is_skipped() {
+        let read = |code, text| {
+            let e = sqlx::Error::Database(Box::new(Refused(code, text)));
+            super::unless_missing_table::<()>(Err(ExecError::from(e)))
+        };
+        for (code, text) in [
+            ("42P01", "relation \"sso\" does not exist"),
+            ("42S02", "Table 'a.sso' doesn't exist"),
+            ("1", "no such table: sso"),
+        ] {
+            assert_eq!(read(code, text), Ok(None), "{text}");
+        }
+        for (code, text) in [
+            ("42703", "column \"pending\" does not exist"),
+            ("26000", "prepared statement \"s_3\" does not exist"),
+            ("3D000", "database \"acme\" does not exist"),
+        ] {
+            assert!(read(code, text).is_err(), "{text}");
+        }
+    }
+}
+
 #[cfg(all(test, feature = "totp"))]
 mod tests {
     use super::*;
+    use crate::tenancy::operator_totp::OperatorTotp;
 
     #[test]
     fn an_odd_totp_row_is_refused() {
         let s = |v: &str| SqlValue::String(v.into());
         let ok = [SqlValue::I64(1), s("a"), SqlValue::Null];
         assert_eq!(
-            totp_cells::<crate::tenancy::operator_totp::OperatorTotp>(&ok),
+            totp_cells::<OperatorTotp>(&ok),
             Some((1, vec![("secret", "a")]))
         );
         let both = [SqlValue::I64(1), s("a"), s("b")];
         assert_eq!(
-            totp_cells::<crate::tenancy::operator_totp::OperatorTotp>(&both).map(|(_, c)| c.len()),
+            totp_cells::<OperatorTotp>(&both).map(|(_, c)| c.len()),
             Some(2)
         );
         for odd in [
@@ -897,11 +955,7 @@ mod tests {
             vec![SqlValue::I64(1), SqlValue::Null, SqlValue::Null],
             vec![SqlValue::I64(1), s("a"), SqlValue::I64(2)],
         ] {
-            assert_eq!(
-                totp_cells::<crate::tenancy::operator_totp::OperatorTotp>(&odd),
-                None,
-                "{odd:?}"
-            );
+            assert_eq!(totp_cells::<OperatorTotp>(&odd), None, "{odd:?}");
         }
     }
 }
@@ -914,11 +968,15 @@ pub(super) async fn reseal_jobs<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let apply = crate::manage::migrate::jobs::reseal_apply_flag(args)?;
-    crate::manage::migrate::jobs::need_seal_key().map_err(TenancyError::Validation)?;
-    let mut total = crate::jobs::pg::SealedRows::default();
-    let mut failed = 0usize;
-    for (label, rows) in job_payloads(pools, apply).await? {
+    let apply = jobs::reseal_apply_flag(args)?;
+    jobs::need_seal_key().map_err(TenancyError::Validation)?;
+    let mut total = SealedRows::default();
+    let (found, bad) = job_payloads(pools, apply).await?;
+    let mut failed = bad.len();
+    for row in &bad {
+        writeln!(w, "  {row}")?;
+    }
+    for (label, rows) in found {
         match rows {
             Ok(rows) => {
                 writeln!(w, "  {label}: {}", rows.summary(apply))?;
@@ -944,14 +1002,19 @@ pub(super) async fn reseal_jobs<W: Write + Send, DB: TenantDb>(
     Ok(())
 }
 
-/// The sealed job payloads of the registry, then of each active tenant
-/// (bound to its org id), one tenant pool open at a time; `apply` re-seals.
+/// One database's name and what its sealed job payloads need.
+#[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+type JobRows = (String, Result<SealedRows, String>);
+
+/// The sealed job payloads of the registry, then of each tenant, switched-off
+/// ones too (bound to its org id), one tenant pool open at a time; `apply`
+/// re-seals. Also the org rows that do not read.
 /// Tenant pools are background ones: no role is set up, no SQLite file made.
 #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
 pub(super) async fn job_payloads<DB: TenantDb>(
     pools: &TenantPools<DB>,
     apply: bool,
-) -> Result<Vec<(String, Result<crate::jobs::pg::SealedRows, String>)>, TenancyError> {
+) -> Result<(Vec<JobRows>, Vec<BadOrgRow>), TenancyError> {
     use crate::jobs::pg::reseal_rows;
     let registry = pools.registry_pool();
     let mut out = vec![(
@@ -960,8 +1023,7 @@ pub(super) async fn job_payloads<DB: TenantDb>(
             .await
             .map_err(|e| e.to_string()),
     )];
-    let mut orgs = crate::tenancy::sweep::active_tenants(pools).await?;
-    orgs.sort_by(|a, b| a.slug.cmp(&b.slug));
+    let (orgs, bad) = tenants_by_slug(&registry).await?;
     for org in orgs {
         let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) else {
             out.push((org.slug, Err("the org has no id".to_owned())));
@@ -980,5 +1042,5 @@ pub(super) async fn job_payloads<DB: TenantDb>(
         bg.close().await;
         out.push((org.slug, rows));
     }
-    Ok(out)
+    Ok((out, bad))
 }

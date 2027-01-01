@@ -4,6 +4,9 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit", feature = "sqlite"))]
 
+use std::any::Any;
+#[cfg(feature = "config")]
+use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -19,7 +22,7 @@ use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use rustango::tenancy::extractors::{TenantContext, TenantScope};
 use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::{ChainResolver, SubdomainResolver, TenantPools};
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 use tower::ServiceExt as _;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -32,8 +35,8 @@ const V1_FILE: &str =
 
 #[cfg(feature = "config")]
 fn write(path: &Path, body: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, body).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
 }
 
 /// A project with no migration file yet reads as the engine its config declares.
@@ -42,7 +45,7 @@ fn write(path: &Path, body: &str) {
 fn a_fresh_project_reads_as_its_declared_engine() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     assert_eq!(project_root_of(&dir), tmp.path());
     assert_eq!(ProjectEngine::of_project(&dir).unwrap(), ProjectEngine::V1);
 
@@ -75,8 +78,8 @@ fn an_unknown_declared_engine_is_refused() {
 async fn setup(_: &Pool) {}
 
 /// A registry of its own on `backend`'s server; the guard drops it.
-async fn registry(backend: &Pool, dir: &Path) -> (Pool, Option<Box<dyn std::any::Any>>) {
-    let (url, guard): (String, Option<Box<dyn std::any::Any>>) = match backend {
+async fn registry(backend: &Pool, dir: &Path) -> (Pool, Option<Box<dyn Any>>) {
+    let (url, guard): (String, Option<Box<dyn Any>>) = match backend {
         #[cfg(feature = "postgres")]
         Pool::Postgres(_) => {
             let db = scratch_db::ScratchDb::create(
@@ -101,7 +104,7 @@ async fn registry(backend: &Pool, dir: &Path) -> (Pool, Option<Box<dyn std::any:
         ),
     };
     let pool = Pool::connect(&url).await.expect("registry");
-    rustango::testkit::migrate_framework(&pool)
+    testkit::migrate_framework(&pool)
         .await
         .expect("registry tables");
     (pool, guard)
@@ -126,7 +129,7 @@ async fn scope_reads_registry_and_key(backend: &Pool) {
     // Provisioned: a tenant pool never creates its file.
     std::fs::File::create(dir.path().join("acme.db")).expect("tenant file");
     let tenant_url = format!("sqlite://{}?mode=rwc", dir.path().join("acme.db").display());
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "acme".into();
         o.storage_mode = StorageMode::Database;
         o.backend_kind = BackendKind::Sqlite;

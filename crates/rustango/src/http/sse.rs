@@ -61,7 +61,7 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::{broadcast, watch};
 
@@ -163,7 +163,7 @@ impl<T: Clone + Send + 'static> Drop for Subscription<T> {
 
 struct Topics<K, T> {
     capacity: usize,
-    by_key: std::sync::Mutex<HashMap<K, broadcast::Sender<T>>>,
+    by_key: Mutex<HashMap<K, broadcast::Sender<T>>>,
 }
 
 impl<K, T> Topics<K, T> {
@@ -200,7 +200,7 @@ where
         Self {
             topics: Arc::new(Topics {
                 capacity: capacity.max(1),
-                by_key: std::sync::Mutex::default(),
+                by_key: Mutex::default(),
             }),
         }
     }

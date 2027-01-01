@@ -14,6 +14,8 @@ mod field_text;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::response::Response;
+use rustango::tenancy::session::{encode, PasswordFingerprint, SessionPayload};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -22,7 +24,7 @@ use axum::http::{Request, StatusCode};
 use rustango::sql::{sqlx, FetcherPool as _};
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::Provisioner;
-use rustango::tenancy::{Operator, TenantPools};
+use rustango::tenancy::{session, Operator, TenantPools};
 use tower::ServiceExt;
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);
@@ -124,13 +126,13 @@ async fn boot() -> Booted {
     }
 }
 
-async fn body_of(resp: axum::response::Response) -> String {
+async fn body_of(resp: Response) -> String {
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
 impl Booted {
-    async fn get(&self, uri: &str) -> axum::response::Response {
+    async fn get(&self, uri: &str) -> Response {
         self.app
             .clone()
             .oneshot(
@@ -144,7 +146,7 @@ impl Booted {
             .unwrap()
     }
 
-    async fn post(&self, uri: &str, body: &str) -> axum::response::Response {
+    async fn post(&self, uri: &str, body: &str) -> Response {
         self.app
             .clone()
             .oneshot(
@@ -213,7 +215,7 @@ impl Booted {
 /// inlines a stylesheet that *defines* `.alert-error`, so searching for
 /// the class alone found the CSS on every page and reported a failure
 /// as the text of a style rule.
-async fn outcome(resp: axum::response::Response) -> String {
+async fn outcome(resp: Response) -> String {
     if let Some(loc) = resp.headers().get("location") {
         return format!("redirect:{}", loc.to_str().unwrap());
     }
@@ -290,6 +292,24 @@ async fn an_operator_created_through_the_form_can_sign_in() {
         !to.contains("error"),
         "the new operator should be able to log in, got {to}"
     );
+}
+
+/// Two forms with one name at once: the slower one hears that it is taken.
+#[tokio::test]
+async fn a_name_taken_meanwhile_reads_as_taken() {
+    let b = boot().await;
+    let name = unique("twin");
+    let password = secrets::password("hunter2hunter2");
+    let body = format!("username={name}&password={password}&confirm_password={password}");
+    // Both pass the check: each then spends about 100 ms hashing.
+    let (one, two) = tokio::join!(b.post("/operators", &body), b.post("/operators", &body));
+    let slower = if one.status().is_redirection() {
+        two
+    } else {
+        one
+    };
+    let said = outcome(slower).await;
+    assert!(said.contains(&name), "names the taken operator: {said}");
 }
 
 /// A generated password is a secret, so it is rendered on the POST
@@ -396,8 +416,8 @@ async fn reactivating_does_not_revive_old_sessions() {
 }
 
 /// The decoded session behind a `name=value` console cookie.
-fn payload_of(b: &Booted, cookie: &str) -> rustango::tenancy::session::SessionPayload {
-    rustango::tenancy::session::decode(&b.secret, cookie.split_once('=').unwrap().1).unwrap()
+fn payload_of(b: &Booted, cookie: &str) -> SessionPayload {
+    session::decode(&b.secret, cookie.split_once('=').unwrap().1).unwrap()
 }
 
 /// A console login ends after half an hour unused, not a week.
@@ -416,7 +436,6 @@ async fn a_console_session_has_an_idle_deadline() {
 /// Each request slides the idle deadline with a fresh cookie.
 #[tokio::test]
 async fn a_request_slides_the_idle_deadline() {
-    use rustango::tenancy::session::{encode, PasswordFingerprint, SessionPayload};
     let b = boot().await;
     let me = b.find(&b.me).await.unwrap();
     let near = SessionPayload::new(
@@ -458,7 +477,6 @@ async fn a_request_slides_the_idle_deadline() {
 /// cookie; a renewal built from the old hash must not land after it.
 #[tokio::test]
 async fn a_password_change_on_a_renewable_session_stays_signed_in() {
-    use rustango::tenancy::session::{encode, PasswordFingerprint, SessionPayload};
     let b = boot().await;
     let me = b.find(&b.me).await.unwrap();
     let near = SessionPayload::new(
@@ -767,10 +785,9 @@ async fn a_reset_in_the_login_second_still_signs_that_operator_out() {
     };
 
     let their_cookie = login(secrets::password("hunter2hunter2")).await;
-    let issued_at =
-        rustango::tenancy::session::decode(&b.secret, their_cookie.split_once('=').unwrap().1)
-            .unwrap()
-            .iat;
+    let issued_at = session::decode(&b.secret, their_cookie.split_once('=').unwrap().1)
+        .unwrap()
+        .iat;
 
     b.post(
         &format!("/operators/{id}/reset-password"),

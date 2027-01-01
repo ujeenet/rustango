@@ -6,13 +6,17 @@
 
 #![cfg(all(feature = "cache", feature = "config"))]
 
-use std::time::Duration;
+use std::path::Path;
+use std::sync::{atomic, Arc, Barrier};
+use std::time::{Duration, SystemTime};
+use std::{fs, thread};
+use tokio::runtime::Builder;
 
 use rustango::cache::{from_settings, Cache, FileCache};
 use rustango::config::CacheSettings;
 
 fn unique_tmp_dir(label: &str) -> std::path::PathBuf {
-    let nanos = std::time::SystemTime::now()
+    let nanos = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
@@ -28,7 +32,7 @@ async fn set_then_get_round_trips_through_disk() {
     assert_eq!(cache.get("k").await.unwrap().as_deref(), Some("hello"));
     assert!(cache.exists("k").await.unwrap());
     assert!(dir.exists(), "set should auto-create the directory");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -40,7 +44,7 @@ async fn delete_removes_the_file() {
     cache.delete("k").await.unwrap();
     assert!(!cache.exists("k").await.unwrap());
     assert_eq!(cache.get("k").await.unwrap(), None);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -60,7 +64,7 @@ async fn ttl_expires_on_next_read() {
         None,
         "TTL-expired entry should read as None",
     );
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -74,7 +78,7 @@ async fn clear_removes_all_entries_but_keeps_dir() {
     assert_eq!(cache.get("a").await.unwrap(), None);
     assert_eq!(cache.get("b").await.unwrap(), None);
     assert_eq!(cache.get("c").await.unwrap(), None);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -85,7 +89,7 @@ async fn long_or_funny_keys_dont_break_filenames() {
     cache.set(funny, "ok", None).await.unwrap();
     assert_eq!(cache.get(funny).await.unwrap().as_deref(), Some("ok"));
     // The on-disk filename must NOT contain the path separator.
-    let entries: Vec<_> = std::fs::read_dir(&dir)
+    let entries: Vec<_> = fs::read_dir(&dir)
         .expect("dir exists")
         .filter_map(Result::ok)
         .filter(|e| !e.file_name().to_string_lossy().starts_with(".lock-"))
@@ -94,7 +98,7 @@ async fn long_or_funny_keys_dont_break_filenames() {
     let name = entries[0].file_name().to_string_lossy().into_owned();
     assert!(!name.contains('/'), "filename mustn't contain '/'");
     assert!(name.ends_with(".cache"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -107,13 +111,13 @@ async fn from_settings_file_backend_round_trips() {
     cache.set("k", "v", None).await.unwrap();
     assert_eq!(cache.get("k").await.unwrap().as_deref(), Some("v"));
     // Confirm the on-disk side: a file landed under the configured dir.
-    let count = std::fs::read_dir(&dir)
+    let count = fs::read_dir(&dir)
         .unwrap()
         .filter_map(Result::ok)
         .filter(|e| e.path().extension().is_some_and(|x| x == "cache"))
         .count();
     assert_eq!(count, 1);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `file` without a directory is refused, never swapped for a
@@ -142,7 +146,7 @@ async fn entry_is_readable_immediately_even_across_a_second_boundary() {
 
     for i in 0..5 {
         // Sleep to within ~5ms of the next whole second.
-        let sub_ms = std::time::SystemTime::now()
+        let sub_ms = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| u64::from(d.subsec_millis()))
             .unwrap_or(0);
@@ -209,14 +213,12 @@ fn concurrent_adds_have_exactly_one_winner() {
     let dir = unique_tmp_dir("add");
     for round in 0..40 {
         let key = format!("k{round}");
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let barrier = Arc::new(Barrier::new(8));
         let wins: usize = (0..8)
             .map(|_| {
                 let (dir, key, barrier) = (dir.clone(), key.clone(), barrier.clone());
-                std::thread::spawn(move || {
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .build()
-                        .unwrap();
+                thread::spawn(move || {
+                    let rt = Builder::new_current_thread().build().unwrap();
                     barrier.wait();
                     rt.block_on(FileCache::new(dir).add(&key, "v", None))
                         .unwrap()
@@ -228,10 +230,7 @@ fn concurrent_adds_have_exactly_one_winner() {
             .sum();
         assert_eq!(wins, 1, "round {round}");
     }
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
+    let rt = Builder::new_current_thread().enable_time().build().unwrap();
     rt.block_on(async {
         let cache = FileCache::new(&dir);
         assert!(cache
@@ -245,7 +244,7 @@ fn concurrent_adds_have_exactly_one_winner() {
         );
         assert_eq!(cache.get("ttl").await.unwrap().as_deref(), Some("b"));
     });
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `set` must replace the file atomically: a reader racing a rewrite sees
@@ -254,22 +253,18 @@ fn concurrent_adds_have_exactly_one_winner() {
 fn concurrent_set_never_shows_a_torn_value() {
     let dir = unique_tmp_dir("torn");
     let value = "v".repeat(256 * 1024);
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
+    let rt = Builder::new_current_thread().build().unwrap();
     rt.block_on(FileCache::new(&dir).set("k", &value, None))
         .unwrap();
-    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let readers: Vec<_> = (0..3)
         .map(|_| {
             let (dir, value, done) = (dir.clone(), value.clone(), done.clone());
-            std::thread::spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .build()
-                    .unwrap();
+            thread::spawn(move || {
+                let rt = Builder::new_current_thread().build().unwrap();
                 let cache = FileCache::new(dir);
                 let mut bad = 0usize;
-                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                while !done.load(atomic::Ordering::Relaxed) {
                     if rt.block_on(cache.get("k")).unwrap().as_deref() != Some(value.as_str()) {
                         bad += 1;
                     }
@@ -282,9 +277,9 @@ fn concurrent_set_never_shows_a_torn_value() {
     for _ in 0..300 {
         rt.block_on(cache.set("k", &value, None)).unwrap();
     }
-    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    done.store(true, atomic::Ordering::Relaxed);
     let bad: usize = readers.into_iter().map(|h| h.join().unwrap()).sum();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     assert_eq!(bad, 0, "readers saw a missing or torn value");
 }
 
@@ -293,22 +288,18 @@ fn concurrent_set_never_shows_a_torn_value() {
 #[test]
 fn concurrent_adds_over_expired_entry_have_exactly_one_winner() {
     let root = unique_tmp_dir("add-exp");
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
+    let rt = Builder::new_current_thread().build().unwrap();
     for round in 0..300 {
         let (dir, key) = (root.join(round.to_string()), format!("k{round}"));
         rt.block_on(FileCache::new(&dir).set(&key, "old", Some(Duration::from_secs(3600))))
             .unwrap();
         backdate_only_entry(&dir);
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(12));
+        let barrier = Arc::new(Barrier::new(12));
         let wins: usize = (0..12)
             .map(|n| {
                 let (dir, key, barrier) = (dir.clone(), key.clone(), barrier.clone());
-                std::thread::spawn(move || {
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .build()
-                        .unwrap();
+                thread::spawn(move || {
+                    let rt = Builder::new_current_thread().build().unwrap();
                     let cache = FileCache::new(dir);
                     barrier.wait();
                     // Every third thread reads first, so a reader's clear races the adds.
@@ -324,37 +315,35 @@ fn concurrent_adds_over_expired_entry_have_exactly_one_winner() {
             .sum();
         assert_eq!(wins, 1, "round {round}");
     }
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// Expire `dir`'s one entry by setting its stored `expires_at` to epoch + 1 ms,
 /// so the test does not depend on a wall-clock TTL running out.
-fn backdate_only_entry(dir: &std::path::Path) {
-    let mut files = std::fs::read_dir(dir)
+fn backdate_only_entry(dir: &Path) {
+    let mut files = fs::read_dir(dir)
         .unwrap()
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "cache"));
     let path = files.next().expect("one entry");
     assert!(files.next().is_none(), "one entry only");
-    let mut bytes = std::fs::read(&path).unwrap();
+    let mut bytes = fs::read(&path).unwrap();
     assert!(bytes.starts_with(b"RCF1"), "format changed");
     bytes[4..12].copy_from_slice(&1i64.to_be_bytes());
-    std::fs::write(&path, bytes).unwrap();
+    fs::write(&path, bytes).unwrap();
 }
 
 /// Racing `incr`s from many threads lose no count (a lockout counts with it).
 #[test]
 fn concurrent_incrs_lose_no_count() {
     let dir = unique_tmp_dir("incr");
-    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let barrier = Arc::new(Barrier::new(8));
     let handles: Vec<_> = (0..8)
         .map(|_| {
             let (dir, barrier) = (dir.clone(), barrier.clone());
-            std::thread::spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .build()
-                    .unwrap();
+            thread::spawn(move || {
+                let rt = Builder::new_current_thread().build().unwrap();
                 let cache = FileCache::new(dir);
                 barrier.wait();
                 for _ in 0..25 {
@@ -366,11 +355,9 @@ fn concurrent_incrs_lose_no_count() {
     for h in handles {
         h.join().unwrap();
     }
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
+    let rt = Builder::new_current_thread().build().unwrap();
     let n = rt.block_on(FileCache::new(&dir).get("n")).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     assert_eq!(n.as_deref(), Some("200"));
 }
 
@@ -388,7 +375,7 @@ async fn touch_extends_a_live_entry() {
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert_eq!(cache.get("k").await.unwrap().as_deref(), Some("v"));
     assert!(!cache.touch("missing", None).await.unwrap());
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `incr` with no TTL keeps a live counter's expiry, as `InMemoryCache` does.
@@ -403,13 +390,13 @@ async fn incr_without_ttl_keeps_the_expiry() {
     assert_eq!(cache.incr("n", 1, None).await.unwrap(), 2);
     tokio::time::sleep(Duration::from_millis(100)).await;
     let left = cache.get("n").await.unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     assert_eq!(left, None, "the counter lost its expiry");
 }
 
 /// `.cache` entry files under `dir`.
-fn entry_files(dir: &std::path::Path) -> usize {
-    std::fs::read_dir(dir)
+fn entry_files(dir: &Path) -> usize {
+    fs::read_dir(dir)
         .unwrap()
         .flatten()
         .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("cache"))
@@ -433,7 +420,7 @@ async fn writes_sweep_expired_entries_nobody_reads() {
         cache.set(&format!("new{i}"), "v", None).await.unwrap();
     }
     let left = entry_files(&dir);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     assert_eq!(left, 256, "expired entries were left on disk");
 }
 
@@ -445,16 +432,34 @@ async fn dir_and_entries_are_owner_only() {
     let dir = unique_tmp_dir("perms").join("nested");
     let cache = FileCache::new(&dir);
     cache.set("session:abc", "v", None).await.unwrap();
-    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
     let dir_mode = mode(&dir);
-    let file = std::fs::read_dir(&dir)
+    let file = fs::read_dir(&dir)
         .unwrap()
         .flatten()
         .map(|e| e.path())
         .find(|p| p.extension().and_then(|s| s.to_str()) == Some("cache"))
         .unwrap();
     let file_mode = mode(&file);
-    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    let _ = fs::remove_dir_all(dir.parent().unwrap());
     assert_eq!(dir_mode, 0o700, "dir {dir_mode:o}");
     assert_eq!(file_mode, 0o600, "file {file_mode:o}");
+}
+
+/// The sweep past `max_entries` skips what `set_forever` wrote, and a `touch`
+/// with no TTL leaves it so.
+#[tokio::test]
+async fn forever_entries_outlive_eviction() {
+    let dir = unique_tmp_dir("forever");
+    let cache = FileCache::new(&dir).max_entries(4);
+    cache.set_forever("keep", "v").await.unwrap();
+    assert!(cache.touch("keep", None).await.unwrap());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    for i in 0..20 {
+        cache.set(&format!("k{i}"), "x", None).await.unwrap();
+    }
+    cache.purge_expired().await.unwrap();
+    assert_eq!(cache.get("keep").await.unwrap().as_deref(), Some("v"));
+    assert!(entry_files(&dir) < 20, "nothing was evicted");
+    let _ = fs::remove_dir_all(&dir);
 }

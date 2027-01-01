@@ -9,6 +9,7 @@
 use rustango::__rt::runtime::main_default_filter;
 use rustango::logging::DEFAULT_FILTER;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::{env, fs};
 use tracing::Level;
 
 static INFO: AtomicBool = AtomicBool::new(false);
@@ -23,16 +24,16 @@ async fn run_app() {
 
 #[test]
 fn rust_log_from_dotenv_reaches_the_installed_filter() {
-    std::env::remove_var("RUST_LOG");
-    std::env::remove_var("RUSTANGO_ENV");
-    std::env::remove_var("DATABASE_URL");
+    env::remove_var("RUST_LOG");
+    env::remove_var("RUSTANGO_ENV");
+    env::remove_var("DATABASE_URL");
     let tmp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(
+    fs::write(
         tmp.path().join(".env"),
         "RUSTANGO_ENV=prod\nRUST_LOG=error\nDATABASE_URL=x\n",
     )
     .expect("write .env");
-    std::env::set_current_dir(tmp.path()).expect("chdir");
+    env::set_current_dir(tmp.path()).expect("chdir");
 
     run_app();
     let (info, error) = (INFO.load(Ordering::SeqCst), ERROR.load(Ordering::SeqCst));
@@ -41,17 +42,17 @@ fn rust_log_from_dotenv_reaches_the_installed_filter() {
     assert!(!info, "RUST_LOG=error from .env must disable info events");
     assert!(error, "error events must stay enabled");
     // Only the filter is read: no other key reaches the environment.
-    assert!(std::env::var_os("RUSTANGO_ENV").is_none());
-    assert!(std::env::var_os("DATABASE_URL").is_none());
-    assert!(std::env::var_os("RUST_LOG").is_none());
+    assert!(env::var_os("RUSTANGO_ENV").is_none());
+    assert!(env::var_os("DATABASE_URL").is_none());
+    assert!(env::var_os("RUST_LOG").is_none());
 
     // A `.env` only in a parent directory is ignored.
     let child = tmp.path().join("child");
-    std::fs::create_dir(&child).expect("mkdir");
-    std::env::set_current_dir(&child).expect("chdir child");
+    fs::create_dir(&child).expect("mkdir");
+    env::set_current_dir(&child).expect("chdir child");
     assert_eq!(main_default_filter(), DEFAULT_FILTER);
 
     // A bad line drops the file's value instead of aborting.
-    std::fs::write(child.join(".env"), "RUST_LOG=error\nnot a valid line\n").expect("write");
+    fs::write(child.join(".env"), "RUST_LOG=error\nnot a valid line\n").expect("write");
     assert_eq!(main_default_filter(), DEFAULT_FILTER);
 }

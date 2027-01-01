@@ -4,14 +4,16 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::core::aggregates::count_all;
 use rustango::prelude::*;
+use serde_json::json;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use rustango::core::{Filter, Op, QueryError, SqlValue, WhereExpr, F};
+use rustango::core::{funcs, Filter, ModelSchema, Op, QueryError, SqlValue, WhereExpr, F};
 use rustango::orm::databases::{self, DatabaseRouter};
 use rustango::sql::{Auto, DialectKind, ExecError, ForeignKey, Pool};
-use rustango::{tri_dialect_test, Model};
+use rustango::{sql, tri_dialect_test, Model};
 use uuid::Uuid;
 
 fn live_only() -> WhereExpr {
@@ -232,7 +234,7 @@ fn author(id: i64, name: &str, role: &str) -> Author {
     Author {
         id,
         name: name.into(),
-        profile: serde_json::json!({ "role": role }),
+        profile: json!({ "role": role }),
     }
 }
 
@@ -305,10 +307,7 @@ async fn span_lookups_take_regex_and_json_contains(pool: &Pool) {
         assert_eq!(titles(ann), ["by-ann"]);
     }
     let admin = Book::objects()
-        .filter(
-            "author__profile__contains",
-            serde_json::json!({ "role": "admin" }),
-        )
+        .filter("author__profile__contains", json!({ "role": "admin" }))
         .fetch(pool)
         .await
         .expect("json contains over a span");
@@ -371,11 +370,11 @@ async fn nested_set_expressions_read_old_values(pool: &Pool) {
         Author::objects()
             .filter("id", 1_i64)
             .update()
-            .set("profile", serde_json::json!({ "role": "pro" }))
+            .set("profile", json!({ "role": "pro" }))
             .set_expr("name", name)
             .execute_on(pool)
     };
-    let role = rustango::core::funcs::json_path(F("profile"), &["role"], JsonAs::Text);
+    let role = funcs::json_path(F("profile"), &["role"], JsonAs::Text);
     write(role).await.expect("json path");
     let stored = Author::objects().fetch(pool).await.expect("fetch");
     assert_eq!(stored[0].name, "free");
@@ -388,13 +387,13 @@ async fn nested_set_expressions_read_old_values(pool: &Pool) {
             case()
                 .when(
                     WhereExpr::Predicate(Filter::new("name", Op::Eq, "free")),
-                    Expr::Literal(serde_json::json!({ "role": "x" }).into()),
+                    Expr::Literal(json!({ "role": "x" }).into()),
                 )
                 .default(F("profile")),
         )
         .set_expr(
             "name",
-            rustango::core::funcs::json_path(F("profile"), &["role"], JsonAs::Text),
+            funcs::json_path(F("profile"), &["role"], JsonAs::Text),
         )
         .execute_on(pool)
         .await;
@@ -613,6 +612,23 @@ async fn relation_subqueries_apply_the_childs_global_scopes(pool: &Pool) {
         HashMap::from([(1, 1), (2, 0), (3, 0)]),
         "annotate_count"
     );
+    use rustango::sql::annotate_count_children_on;
+    let all = || Author::objects().order_by(&[("id", false)]);
+    for parents in [all(), all().distinct_on(&["id"]), all().union(all())] {
+        let rows = annotate_count_children_on::<Author, _>(parents, "q12_book", "author_id", pool);
+        let mut counts: Vec<_> = rows
+            .await
+            .unwrap()
+            .iter()
+            .map(|(a, n)| (a.id, *n))
+            .collect();
+        counts.sort_unstable();
+        assert_eq!(
+            counts,
+            [(1, 1), (2, 0), (3, 0)],
+            "annotate_count_children_on"
+        );
+    }
 
     // The M2M target's scope applies to an aggregate over it.
     for (id, weight, gone) in [(1, 5, false), (2, 7, true)] {
@@ -742,7 +758,7 @@ async fn distinct_on_keeps_the_row_lock(pool: &Pool) {
             .select_for_update()
             .silent_on_sqlite()
     };
-    let mut tx = rustango::sql::write_transaction(pool).await.expect("tx");
+    let mut tx = sql::write_transaction(pool).await.expect("tx");
     let res = claim().fetch_on(&mut tx).await;
     match kind(pool) {
         // Postgres refuses the combination itself.
@@ -774,10 +790,10 @@ async fn distinct_on_keeps_the_row_lock(pool: &Pool) {
 struct JobRouter;
 
 impl DatabaseRouter for JobRouter {
-    fn db_for_read(&self, model: &rustango::core::ModelSchema) -> Option<String> {
+    fn db_for_read(&self, model: &ModelSchema) -> Option<String> {
         (model.table == "q12_job").then(|| "q12_replica".to_owned())
     }
-    fn db_for_write(&self, model: &rustango::core::ModelSchema) -> Option<String> {
+    fn db_for_write(&self, model: &ModelSchema) -> Option<String> {
         (model.table == "q12_job").then(|| "q12_primary".to_owned())
     }
 }
@@ -967,7 +983,6 @@ async fn span_lookup_after_an_fk_column(pool: &Pool) {
 /// `distinct_on`, `group_by` and `partition_by` take field names, as
 /// `order_by` does, and still take the column names they took before.
 async fn builders_take_field_names(pool: &Pool) {
-    use rustango::core::aggregates::count_all;
     use rustango::core::window::row_number;
     entries(pool).await;
     for key in ["author", "author_id"] {
@@ -985,7 +1000,7 @@ async fn builders_take_field_names(pool: &Pool) {
             .order_by(&[(key, false)])
             .compile()
             .unwrap_or_else(|e| panic!("group_by({key}): {e}"));
-        let rows = rustango::sql::fetch_aggregate_dict(&q, pool).await.unwrap();
+        let rows = sql::fetch_aggregate_dict(&q, pool).await.unwrap();
         let n: Vec<_> = rows.iter().map(|r| r["n"].clone()).collect();
         assert_eq!(n, [SqlValue::I64(2), SqlValue::I64(1)], "group_by({key})");
     }
@@ -1002,7 +1017,7 @@ async fn builders_take_field_names(pool: &Pool) {
             .order_by(&[("author", false), ("views", true)])
             .compile()
             .unwrap_or_else(|e| panic!("partition_by({key}): {e}"));
-        let rows = rustango::sql::fetch_aggregate_dict(&q, pool).await.unwrap();
+        let rows = sql::fetch_aggregate_dict(&q, pool).await.unwrap();
         let rn: Vec<_> = rows.iter().map(|r| r["rn"].clone()).collect();
         assert_eq!(
             rn,
@@ -1015,7 +1030,6 @@ async fn builders_take_field_names(pool: &Pool) {
 /// `aggregate().order_by` names are checked at compile, as `group_by`'s are:
 /// SQLite would read an unknown quoted name as a string and sort by it.
 async fn aggregate_order_by_is_checked(pool: &Pool) {
-    use rustango::core::aggregates::count_all;
     let base = || {
         Entry::objects()
             .aggregate()
@@ -1032,7 +1046,7 @@ async fn aggregate_order_by_is_checked(pool: &Pool) {
     );
     entries(pool).await;
     let q = base().order_by(&[("n", true)]).compile().unwrap();
-    let rows = rustango::sql::fetch_aggregate_dict(&q, pool).await.unwrap();
+    let rows = sql::fetch_aggregate_dict(&q, pool).await.unwrap();
     assert_eq!(rows[0]["n"], SqlValue::I64(2));
 }
 
@@ -1064,7 +1078,7 @@ async fn decimals_read_back_alike(pool: &Pool) {
         .annotate("s", sum("amount").into())
         .compile()
         .unwrap();
-    let rows = rustango::sql::fetch_aggregate_dict(&q, pool).await.unwrap();
+    let rows = sql::fetch_aggregate_dict(&q, pool).await.unwrap();
     match &rows[0]["s"] {
         SqlValue::Decimal(d) => assert!(*d == dec("112.75") && d.scale() <= 2, "{d}"),
         other => panic!("SUM over a Decimal is not a Decimal: {other:?}"),

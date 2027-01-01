@@ -3,6 +3,7 @@
 
 #![cfg(all(feature = "serializer", feature = "forms"))]
 
+use serde_json::Value;
 use std::collections::HashMap;
 
 use rustango::api::serializer::ModelSerializer;
@@ -79,8 +80,8 @@ fn nested_and_slug_read_a_loaded_nullable_relation() {
 #[test]
 fn nested_and_slug_are_null_on_a_null_relation() {
     let v = NoteSerializer::from_model(&note(None)).to_value();
-    assert_eq!(v["author"], serde_json::Value::Null);
-    assert_eq!(v["author_name"], serde_json::Value::Null);
+    assert_eq!(v["author"], Value::Null);
+    assert_eq!(v["author_name"], Value::Null);
 }
 
 #[test]
@@ -102,7 +103,7 @@ fn strict_nested_renders_a_null_row_in_a_list_as_null() {
     ];
     let v = StrictNoteSerializer::many_to_value(&rows);
     assert_eq!(v[0]["author"]["name"], "ada");
-    assert_eq!(v[1]["author"], serde_json::Value::Null);
+    assert_eq!(v[1]["author"], Value::Null);
 }
 
 #[test]

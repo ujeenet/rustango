@@ -24,15 +24,19 @@
 //!   page and reloads the user: a deactivated user, a changed password or
 //!   a logout everywhere since the sign-in refuses the code.
 
+use crate::auth::sso::policy::LoginPage;
+use crate::auth::sso::FlowCookie;
+use crate::core::tenant::TenantSlug;
+use crate::crypto::internal;
 use axum::http::request::Parts;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
-use super::impersonation_handoff::{random_id, JtiBlacklist, APP_CODE_TAG};
+use super::impersonation_handoff::{random_id, APP_CODE_TAG};
 pub use super::impersonation_handoff::{HandoffError, HANDOFF_TTL_SECS};
 use super::member_auth::SsoSignIn;
-use crate::auth::signed_cookie::{secure_cookies, PasswordFingerprint, SessionSecret};
+use crate::auth::signed_cookie::{secure_cookies, PasswordFingerprint, SealedToken, SessionSecret};
 use crate::auth::sso::link::LinkSource;
 use crate::auth::User;
 
@@ -72,8 +76,8 @@ impl crate::auth::signed_cookie::Expiring for AppCode {
 }
 
 /// The browser cookie: `Path=/`, so a path-prefix tenant gets `__Host-` too.
-fn browser_cookie() -> crate::auth::sso::FlowCookie<'static> {
-    crate::auth::sso::FlowCookie::new(BROWSER_COOKIE, "/", secure_cookies())
+fn browser_cookie() -> FlowCookie<'static> {
+    FlowCookie::new(BROWSER_COOKIE, "/", secure_cookies())
 }
 
 impl SsoSignIn {
@@ -95,7 +99,7 @@ impl SsoSignIn {
         } else {
             format!("{}{path}", self.mount_path)
         };
-        let target = crate::auth::decorators::safe_next(&target)
+        let target = crate::http::local_path::safe_next(&target)
             .filter(|t| !t.contains('#'))
             .ok_or(HandoffError::UnsafePath)?;
         let uid = *self.user.id.get().ok_or(HandoffError::UserGone)?;
@@ -110,14 +114,13 @@ impl SsoSignIn {
             page: self.page.as_str().to_owned(),
             next: self.next.clone(),
             ttl: self.session_ttl,
-            bind: crate::crypto::internal::sha256_hex(browser.as_bytes()),
+            bind: internal::sha256_hex(browser.as_bytes()),
             jti: random_id::<16>(),
             exp: now + HANDOFF_TTL_SECS,
             iat: crate::auth::signed_cookie::issued_at(self.user.sessions_revoked_at),
             pwf: PasswordFingerprint::of(&self.secret, &self.user.password_hash),
         };
-        let sealed =
-            crate::auth::signed_cookie::SealedToken::seal(self.secret.key(), APP_CODE_TAG, &code);
+        let sealed = SealedToken::seal(self.secret.key(), APP_CODE_TAG, &code);
         let location = HeaderValue::from_str(&format!("{target}#code={sealed}"))
             .map_err(|_| HandoffError::UnsafePath)?;
         let cookie = HeaderValue::from_str(&browser_cookie().set(&browser, BROWSER_TTL_SECS))
@@ -146,11 +149,11 @@ pub fn no_leak(headers: &mut axum::http::HeaderMap) {
 pub struct AppSignIn {
     /// The user, reloaded from the tenant's `rustango_users`.
     pub user: User,
-    pub tenant: crate::core::tenant::TenantSlug,
+    pub tenant: TenantSlug,
     /// The provider's slug.
     pub provider: String,
     /// The sign-in page the flow started on.
-    pub page: crate::auth::sso::policy::LoginPage,
+    pub page: LoginPage,
     /// The checked `?next` from the start URL.
     pub next: Option<String>,
     /// The longest session the provider allows, in seconds. An app that
@@ -191,7 +194,7 @@ impl AppSignIn {
 pub async fn redeem_app_code(
     parts: &Parts,
     code: &str,
-    page: crate::auth::sso::policy::LoginPage,
+    page: LoginPage,
 ) -> Result<AppSignIn, HandoffError> {
     open_app_code(parts, code, page, true).await
 }
@@ -202,7 +205,7 @@ pub async fn redeem_app_code(
 pub(crate) async fn peek_app_code(
     parts: &Parts,
     code: &str,
-    page: crate::auth::sso::policy::LoginPage,
+    page: LoginPage,
 ) -> Result<User, HandoffError> {
     open_app_code(parts, code, page, false)
         .await
@@ -212,7 +215,7 @@ pub(crate) async fn peek_app_code(
 async fn open_app_code(
     parts: &Parts,
     code: &str,
-    page: crate::auth::sso::policy::LoginPage,
+    page: LoginPage,
     spend: bool,
 ) -> Result<AppSignIn, HandoffError> {
     use crate::tenancy::middleware::{request_org, request_pool, session_keys};
@@ -222,10 +225,9 @@ async fn open_app_code(
         Some(Err(_)) => return Err(HandoffError::StoreUnavailable),
         _ => return Err(HandoffError::WrongTenant),
     };
-    let tenant = crate::core::tenant::TenantSlug::of(&org).ok_or(HandoffError::WrongTenant)?;
-    let c: AppCode =
-        crate::auth::signed_cookie::SealedToken::open(keys.session.key(), APP_CODE_TAG, code)
-            .map_err(super::session::SessionError::from)?;
+    let tenant = TenantSlug::of(&org).ok_or(HandoffError::WrongTenant)?;
+    let c: AppCode = SealedToken::open(keys.session.key(), APP_CODE_TAG, code)
+        .map_err(super::session::SessionError::from)?;
     if !tenant.binds(&c.slug, c.org) {
         return Err(HandoffError::WrongTenant);
     }
@@ -236,8 +238,8 @@ async fn open_app_code(
         .read(&parts.headers)
         .filter(|b| !b.is_empty())
         .ok_or(HandoffError::WrongBrowser)?;
-    let sent = crate::crypto::internal::sha256_hex(sent.as_bytes());
-    if !crate::crypto::internal::constant_time_compare(sent.as_bytes(), c.bind.as_bytes()) {
+    let sent = internal::sha256_hex(sent.as_bytes());
+    if !internal::constant_time_compare(sent.as_bytes(), c.bind.as_bytes()) {
         return Err(HandoffError::WrongBrowser);
     }
     let pool = match request_pool(&parts.extensions, &org).await {
@@ -256,7 +258,7 @@ async fn open_app_code(
             Err(_) => return Err(HandoffError::StoreUnavailable),
         };
     if spend {
-        JtiBlacklist::with_store(super::used_jti::default_store(keys.registry.clone()))
+        keys.spent()
             .mark_used(&format!("{JTI_PREFIX}{}", c.jti), c.exp)
             .await?;
     }
@@ -296,7 +298,7 @@ mod tests {
     #[test]
     fn the_code_tag_is_its_own() {
         let secret = SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec());
-        let acme = crate::core::tenant::TenantSlug::new(1, "acme");
+        let acme = TenantSlug::new(1, "acme");
         let code = AppCode {
             org: 1,
             slug: "acme".into(),
@@ -312,8 +314,7 @@ mod tests {
             iat: 0,
             pwf: PasswordFingerprint::of(&secret, "$h"),
         };
-        let sealed =
-            crate::auth::signed_cookie::SealedToken::seal(secret.key(), APP_CODE_TAG, &code);
+        let sealed = SealedToken::seal(secret.key(), APP_CODE_TAG, &code);
         assert_eq!(
             super::super::impersonation_handoff::decode(&secret, &acme, &sealed).unwrap_err(),
             HandoffError::BadSignature

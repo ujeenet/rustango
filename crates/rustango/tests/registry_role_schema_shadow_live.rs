@@ -10,6 +10,7 @@ mod scratch_db;
 
 use rustango::sql::sqlx;
 use rustango::tenancy::TenantPools;
+use rustango::testkit::sql;
 use scratch_db::ScratchDb;
 
 #[tokio::test]
@@ -43,12 +44,12 @@ async fn cli_refuses_a_registry_shadowed_by_a_role_schema() {
         .await
         .unwrap();
     let schema = format!("\"{}\"", role.replace('"', "\"\""));
-    rustango::testkit::sql::query(&format!("CREATE SCHEMA {schema}"))
+    sql::query(&format!("CREATE SCHEMA {schema}"))
         .execute(&raw)
         .await
         .unwrap();
     run(&["list-tenants"]).await.expect("empty role schema");
-    rustango::testkit::sql::query(&format!("CREATE TABLE {schema}.rustango_orgs (id INT)"))
+    sql::query(&format!("CREATE TABLE {schema}.rustango_orgs (id INT)"))
         .execute(&raw)
         .await
         .unwrap();

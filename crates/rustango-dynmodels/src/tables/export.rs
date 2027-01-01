@@ -36,7 +36,7 @@ fn failed(e: impl Into<csv::Error>) -> DynModelError {
 
 /// A spreadsheet would run it as a formula.
 fn is_formula(text: &str) -> bool {
-    text.starts_with(['=', '+', '-', '@', '\t', '\r', '\n'])
+    text.starts_with(['=', '+', '-', '@', '\t', '\r', '\n', '＝', '＋', '－', '＠'])
 }
 
 impl CsvExport {

@@ -10,13 +10,16 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::routing::get;
+use axum::Router;
+use rustango::middleware::body_limit::BodyLimitLayer;
+use rustango::middleware::host_validation::AllowedHostsLayer;
 use rustango::middleware::security_headers::SecurityHeadersLayer;
 use rustango::sql::sqlx;
 use tower::ServiceExt;
 
 type Builder = rustango::server::Builder<sqlx::Sqlite>;
 
-async fn build(f: impl FnOnce(Builder) -> Builder) -> (axum::Router, tempfile::TempDir) {
+async fn build(f: impl FnOnce(Builder) -> Builder) -> (Router, tempfile::TempDir) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
     let pool = rustango::sql::SqlitePool::connect(&url)
@@ -24,22 +27,20 @@ async fn build(f: impl FnOnce(Builder) -> Builder) -> (axum::Router, tempfile::T
         .expect("connect");
     // An api route with no layer of its own, so a layer moved onto the
     // admin routes alone would miss it.
-    let api = axum::Router::new()
-        .route("/app", get(|| async { "ok" }))
-        .route(
-            "/boom",
-            get(|| async {
-                if std::hint::black_box(true) {
-                    panic!("boom");
-                }
-                "unreachable"
-            }),
-        );
+    let api = Router::new().route("/app", get(|| async { "ok" })).route(
+        "/boom",
+        get(|| async {
+            if std::hint::black_box(true) {
+                panic!("boom");
+            }
+            "unreachable"
+        }),
+    );
     let b = Builder::from_pool(pool, url, "localhost").api(api);
     (f(b).into_router().await.expect("assemble"), tmp)
 }
 
-async fn app(headers: bool) -> (axum::Router, tempfile::TempDir) {
+async fn app(headers: bool) -> (Router, tempfile::TempDir) {
     build(|b| {
         if headers {
             b.security_headers(SecurityHeadersLayer::strict())
@@ -50,7 +51,7 @@ async fn app(headers: bool) -> (axum::Router, tempfile::TempDir) {
     .await
 }
 
-async fn status(app: &axum::Router, host: &str, uri: &str) -> StatusCode {
+async fn status(app: &Router, host: &str, uri: &str) -> StatusCode {
     let req = Request::builder()
         .uri(uri)
         .header("host", host)
@@ -59,7 +60,7 @@ async fn status(app: &axum::Router, host: &str, uri: &str) -> StatusCode {
     app.clone().oneshot(req).await.unwrap().status()
 }
 
-async fn xfo(app: &axum::Router, host: &str, uri: &str) -> Option<String> {
+async fn xfo(app: &Router, host: &str, uri: &str) -> Option<String> {
     let req = Request::builder()
         .uri(uri)
         .header("host", host)
@@ -97,7 +98,6 @@ async fn nothing_is_added_without_the_setter() {
 /// too, so the layer cannot sit on the tenant branch alone.
 #[tokio::test]
 async fn the_host_allowlist_covers_the_console() {
-    use rustango::middleware::host_validation::AllowedHostsLayer;
     let (app, _tmp) = build(|b| b.allowed_hosts(AllowedHostsLayer::new(["acme.localhost"]))).await;
     assert_eq!(
         status(&app, "localhost", "/login").await,
@@ -113,7 +113,6 @@ async fn the_host_allowlist_covers_the_console() {
 /// not only on the api routes.
 #[tokio::test]
 async fn the_host_allowlist_covers_both_branches() {
-    use rustango::middleware::host_validation::AllowedHostsLayer;
     let (app, _tmp) =
         build(|b| b.allowed_hosts(AllowedHostsLayer::new(["localhost", ".localhost"]))).await;
     for uri in ["/login", "/app"] {
@@ -212,7 +211,7 @@ async fn health_is_served_on_both_branches() {
     }
 }
 
-async fn post_status(app: &axum::Router, host: &str, uri: &str, len: usize) -> StatusCode {
+async fn post_status(app: &Router, host: &str, uri: &str, len: usize) -> StatusCode {
     let req = Request::builder()
         .method("POST")
         .uri(uri)
@@ -228,7 +227,6 @@ async fn post_status(app: &axum::Router, host: &str, uri: &str, len: usize) -> S
 /// admin, not only the api router.
 #[tokio::test]
 async fn the_body_limit_covers_the_console_and_tenant_admin() {
-    use rustango::middleware::body_limit::BodyLimitLayer;
     let (app, _tmp) = build(|b| b.body_limit(BodyLimitLayer::new(64))).await;
     for (host, uri) in [("localhost", "/login"), ("acme.localhost", "/login")] {
         assert_eq!(
@@ -242,7 +240,6 @@ async fn the_body_limit_covers_the_console_and_tenant_admin() {
 /// A raised cap lets the console read a form over axum's 2 MiB default.
 #[tokio::test]
 async fn a_raised_body_limit_reaches_the_console_form() {
-    use rustango::middleware::body_limit::BodyLimitLayer;
     let (app, _tmp) = build(|b| b.body_limit(BodyLimitLayer::new(8 << 20))).await;
     assert_ne!(
         post_status(&app, "localhost", "/login", 3 << 20).await,

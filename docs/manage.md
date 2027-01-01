@@ -117,8 +117,8 @@ project and name the `dbmigrate` verb to use.
 |---|---|
 | `dumpdata [--model <name>]... [--exclude <name>]... [--indent <N>] [--output <file>]` | Export rows as JSON fixtures. Floats keep every bit; a JSON column holding JSON `null` is written `{"$json": null}`, apart from SQL NULL (`null`). `--model` and `--exclude` take `app.Model` or a bare model name and can repeat. `--indent 0` writes one line (default 2). `--output` writes UTF-8 to a file. With tenancy, `--tenant <slug>` picks one tenant's models; without it you get the registry's. |
 | `loaddata <fixture.json> [--fail-fast]` | Load JSON fixtures back in. A failed or partial load is not rolled back. With tenancy, `--tenant <slug>` loads into that tenant; without it the registry's models are loaded. |
-| `flush [--yes] [--app <label>] [--model <name>]` | Wipe every model table; the flags limit the set. Unmanaged models and views are skipped. Postgres uses `TRUNCATE … RESTART IDENTITY` and fails if a table outside the filter references a target (an `ON DELETE CASCADE` link from it still empties it on MySQL / SQLite); MySQL / SQLite delete rows in one transaction, children first, and keep id counters. A tenancy project needs `--tenant <slug>` and clears only that tenant |
-| `prune [--model <name>]... [--except <name>]... [--batch <N>] [--pretend]` | Delete old rows; `--batch` does it N rows at a time, `--pretend` only counts. See [`prune`](#prune---batch-n) |
+| `flush [--yes] [--app <label>] [--model <name>]` | Wipe every model table; the flags limit the set, and a name that does not exist is refused. Unmanaged models and views are skipped. Postgres uses `TRUNCATE … RESTART IDENTITY` and fails if a table outside the filter references a target (an `ON DELETE CASCADE` link from it still empties it on MySQL / SQLite); MySQL / SQLite delete rows in one transaction, children first, and keep id counters. A tenancy project needs `--tenant <slug>` and clears only that tenant |
+| `prune [--model <table>]... [--except <table>]... [--batch <N>] [--pretend]` | Delete old rows; `--batch` does it N rows at a time, `--pretend` only counts. See [`prune`](#prune---batch-n) |
 | `db:dump` / `db:restore` / `db:info` | PostgreSQL dump (`pg_dump`) / restore (`psql`) / show the configured database |
 | `dbshell` | Exec the native client (`psql` / `mysql` / `sqlite3`). Needs only the database address, not a working pool — it is handled before the pool is built, so it works when sqlx cannot connect |
 
@@ -130,7 +130,7 @@ project and name the `dbmigrate` verb to use.
 | `make:viewset` / `make:serializer` / `make:form` | Generate a ViewSet, Serializer or Form |
 | `make:views <Model>` | Generate the HTML pages of a model: list, detail, create, edit and delete |
 | `make:job` / `make:scheduled` / `make:worker` / `make:middleware` / `make:notification` / `make:test` | Generate a queue job, a timer task, a worker binary, middleware, notification or test |
-| `make:api_routes <app> [--tenant]` | Generate an app's API route module |
+| `make:api_routes <app> [--tenant \| --no-tenant]` | Generate an app's API route module; a tenancy project gets the tenant form by itself |
 
 ### Cache, sessions and mail
 
@@ -843,6 +843,10 @@ started, when it finished and how it went. Remove the `.run_history(..)` line if
 cargo run -- make:worker JobsWorker
 ```
 
+It takes the database from the environment or `.env` and does not read `config/*.toml`. To use the settings and jobs
+of `main.rs`, add `Cli::jobs` there and run `run-workers`. A tenancy project keeps a queue per tenant, so
+`make:worker` is refused there: use `Cli::tenant_jobs` and `run-workers`.
+
 ### `make:notification <Name>`
 
 Generates a notification struct that builds an email.
@@ -963,6 +967,7 @@ it deletes 5000 rows, commits, and takes the next 5000, in primary-key order, un
 
 Good to know:
 
+- A `--model` or `--except` table that no prunable model has is refused, and nothing is deleted.
 - `prune_queryset` is asked once per run, so rows that get old meanwhile wait for the next run.
   Its own `order_by` and `limit` hold for the whole run, not for each batch.
 - Ctrl-C or SIGTERM stops a batched run after the running batch. It prints how much it deleted and exits
@@ -994,7 +999,7 @@ Prints the **Rustango** framework version.
 
 ```bash
 $ cargo run -- version
-rustango 0.99.4
+rustango 0.99.5
 ```
 
 ### `about`
@@ -1006,7 +1011,7 @@ variables. Drop this into support tickets when something's wrong.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.99.4
+  version:        0.99.5
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
@@ -1032,8 +1037,10 @@ production-readiness checks.
   cookies + JWTs; `SECRET_KEY` is never read by the framework)
 - A database address set: `DB_HOST` + `DB_USER` + `DB_NAME`, or `DATABASE_URL`. A warning when both are, naming the one in use
 - `RUSTANGO_APEX_DOMAIN` set — the warning fires for **every** project when unset or `localhost`, and says so; single-tenant projects can ignore it
+- Tenancy: the registry database is PostgreSQL (warning — other databases need a database per tenant)
 - The database address pointing at `localhost` / `127.0.0.1` (warning — usually a managed hostname in production)
-- `RUSTANGO_BIND` starting `127.0.0.1` (warning — loopback-only won't accept external traffic)
+- `RUSTANGO_BIND`, or `[server] bind` when it is unset, on a loopback address such as `127.0.0.1` or `[::1]` (warning — it won't accept external traffic)
+- With `[server] runtime = "per-core"`: the database pool is big enough to split between the CPU cores of this machine ([Switch and switch back](speed-tuning.md#switch-and-switch-back))
 - A settings-tier audit over your TOML, flagging dev defaults left in a prod tier (needs the `config` feature)
 - `Meta.required_db_vendor` / `required_db_features` on every registered model, checked against the dialect you are actually connected to
 
@@ -1137,7 +1144,8 @@ walk-through; `menu` is the standing list of what you can do afterwards.
 
 Walks a fresh project from "I just scaffolded this" to a working tenant,
 an operator, and a tenant superuser. Every step is opt-in — press `n` to
-skip one.
+skip one. Passwords are not shown while you type. If the two entries differ, it
+asks again. A script can pipe its answers in, one per line, the password too.
 
 ```bash
 cargo run -- wizard
@@ -1428,7 +1436,8 @@ cargo run -- purge-tenant beta --confirm beta --purge-database   # database-mode
 Each step prints as it ends and the purge is recorded as a run of kind
 `purge` (`list-runs --kind purge`). A database rustango made on a saved
 server is dropped by that server's admin, with its login and record; every
-refusal runs before anything changes. When another session holds a lock on the
+refusal runs before anything changes. A purge that cannot tell which database
+the tenant uses is refused, because another tenant may use it too. When another session holds a lock on the
 schema or database, the purge stops after a short wait and says it is in use:
 end that session and run it again. If something is gone by then, the message
 says what. Media files are deleted only after the database or schema is dropped. See
@@ -1746,6 +1755,11 @@ recorded, which is what tells you *where* a failure happened.
 Tenants created from the CLI are recorded too, tagged `requested_by =
 cli`, so the history covers both surfaces.
 
+The commands that change a tenant, a hostname or a saved server also write one
+row to the registry's audit log, with the source `cli`:
+`audit-log --source cli`. The row names what changed, never a password or a
+database URL.
+
 ### `ensure-tenant-roles`
 
 Creates or refreshes the login role of every schema tenant and grants it its
@@ -1757,6 +1771,11 @@ login and `RUSTANGO_TENANT_ROLE_SECRET`. See
 ```bash
 cargo run -- ensure-tenant-roles
 ```
+
+If one tenant fails, the others still run. The command then names every failed
+tenant and exits non-zero. One case stops it at the start: a plain run with a
+tenant whose database URL cannot be read, because it must know every database to
+keep the logins apart.
 
 It also covers database tenants: one on its own derived login gets it created
 and granted through its saved server; a shared login is listed, never
@@ -1770,7 +1789,8 @@ derived, never stored. A SQLite tenant has no login. A shared login is the
 operator's choice: it is listed, never changed or refused. On MySQL, adopt
 needs `log_bin_trust_function_creators = ON` when it recreates triggers or
 functions. Adopt and rotate are recorded runs; an adopt keeps the original
-SQL of the objects it recreates. See
+SQL of the objects it recreates. An adopt waits 30 seconds after the switch, so
+every server uses the new login before the old one goes. See
 [a tenant's own login](tenant-databases.md#5-a-tenants-own-login).
 
 ### `prewarm-pools`
@@ -1939,7 +1959,8 @@ replicas, each pod keeps its own copy:
 - **JWT revocation.** Shared by default: `auth_routes` and the MCP router keep
   revoked tokens in the registry. An `InMemoryJtiStore` you install does not
   tell other replicas, so the prod tier refuses it in `auth_routes::JwtAuth` and
-  as the tenant admin's `impersonation_jti_store`.
+  as the tenant admin's `impersonation_jti_store`, which also keeps the used
+  hand-offs of the central SSO host.
 - **Mail and jobs.** `Cli::mailer` (else `[mail] backend`) is one mailer per
   process, given to handlers as `Extension<BoxedMailer>` and to `Cli::jobs`; the
   prod tier refuses a `console` or `memory` one. `Cli::jobs` (not with `Cli::tenancy`) builds the app's
@@ -2010,7 +2031,9 @@ own last ping.
 
 One `/ready` answer is reused for 1 second, so a probe flood runs the checks once
 a second; `HealthRouter::ready_cache(d)` changes it. The server holds at most
-`RUSTANGO_MAX_CONNECTIONS` (10 000) connections; the next waits in the backlog.
+`[server] max_connections` (10 000) connections; the next waits in the backlog.
+`RUSTANGO_MAX_CONNECTIONS` wins over the setting. See
+[Connection limits](speed-tuning.md#connection-limits).
 
 Run `manage dbmigrate apply` once as a pre-deploy Job and start the app with
 `[migrate] boot = "wait"`: `/ready` stays 503 until the Job has applied every

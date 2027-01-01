@@ -29,7 +29,12 @@
 //!   [`BackendKind`], stored as text. An unknown stored value fails the
 //!   read of that row; [`Org::fetch_reporting`] skips and reports it.
 
+use crate::core::SqlValue;
+use crate::query::QuerySet;
+use crate::sql::{ExecError, Pool};
 use crate::Model;
+use chrono::Utc;
+use std::fmt;
 
 /// Registry record describing one tenant.
 ///
@@ -142,7 +147,7 @@ pub struct Org {
 
     #[rustango(help_text = "When the row was created. Set on insert.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: chrono::DateTime<Utc>,
 
     /// Bumped to rotate this tenant's login password alone; part of its derivation.
     #[rustango(default = "0")]
@@ -220,8 +225,8 @@ pub struct Org {
 }
 
 /// The password in a literal `database_url` is masked.
-impl std::fmt::Debug for Org {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Org {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Org")
             .field("id", &self.id)
             .field("slug", &self.slug)
@@ -270,7 +275,7 @@ impl Org {
             port: None,
             path_prefix: None,
             active: true,
-            created_at: chrono::Utc::now(),
+            created_at: Utc::now(),
             login_generation: 0,
             brand_name: None,
             brand_tagline: None,
@@ -328,8 +333,8 @@ pub struct BadOrgRow {
     pub value: String,
 }
 
-impl std::fmt::Display for BadOrgRow {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for BadOrgRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "tenant `{}` cannot be read: its {} holds `{}`; `manage check-tenants` lists it \
@@ -350,15 +355,32 @@ pub struct StoredValueCheck {
 }
 
 impl Org {
+    /// Whether `self` and `other` keep their tables in the same place.
+    #[cfg(any(feature = "jobs-postgres", feature = "mcp"))]
+    pub(crate) fn same_storage(&self, other: &Org) -> bool {
+        self.storage_mode == other.storage_mode
+            && self.database_url == other.database_url
+            && self.schema_name == other.schema_name
+    }
+
+    /// The tenant named `slug`.
+    pub(crate) async fn by_slug(registry: &Pool, slug: &str) -> Result<Option<Org>, ExecError> {
+        use crate::core::Column as _;
+        Org::objects()
+            .where_(Org::slug.eq(slug.to_owned()))
+            .first(registry)
+            .await
+    }
+
     /// Fetch `qs`, skipping rows whose storage mode or backend no variant
     /// reads, and return those rows too. One query when every row reads.
     ///
     /// # Errors
     /// Driver failures; a row turning bad between the two reads.
     pub async fn fetch_reporting(
-        qs: crate::query::QuerySet<Org>,
-        pool: &crate::sql::Pool,
-    ) -> Result<(Vec<Org>, Vec<BadOrgRow>), crate::sql::ExecError> {
+        qs: QuerySet<Org>,
+        pool: &Pool,
+    ) -> Result<(Vec<Org>, Vec<BadOrgRow>), ExecError> {
         use crate::core::Column as _;
         use crate::sql::FetcherPool as _;
         match qs.clone().fetch(pool).await {
@@ -380,19 +402,13 @@ impl Org {
     ///
     /// # Errors
     /// Driver failures.
-    pub async fn check_stored_values(
-        pool: &crate::sql::Pool,
-    ) -> Result<StoredValueCheck, crate::sql::ExecError> {
+    pub async fn check_stored_values(pool: &Pool) -> Result<StoredValueCheck, ExecError> {
         scan_stored_values(Org::objects(), pool).await
     }
 }
 
 /// `qs`'s storage mode and backend cells, read as text so a bad row decodes.
-async fn scan_stored_values(
-    qs: crate::query::QuerySet<Org>,
-    pool: &crate::sql::Pool,
-) -> Result<StoredValueCheck, crate::sql::ExecError> {
-    use crate::core::SqlValue;
+async fn scan_stored_values(qs: QuerySet<Org>, pool: &Pool) -> Result<StoredValueCheck, ExecError> {
     let rows = qs
         .order_by(&[("id", false)])
         .values_list(&["id", "slug", "storage_mode", "backend_kind"])
@@ -433,8 +449,7 @@ async fn scan_stored_values(
 }
 
 /// `Some((shown text, is_alias))` for a cell that is not a stored name.
-fn stored_value<E: crate::core::TextEnum>(cell: &crate::core::SqlValue) -> Option<(String, bool)> {
-    use crate::core::SqlValue;
+fn stored_value<E: crate::core::TextEnum>(cell: &SqlValue) -> Option<(String, bool)> {
     let text = match cell {
         SqlValue::String(s) => s.as_str(),
         SqlValue::Null => "",
@@ -531,12 +546,12 @@ impl BackendKind {
     /// it: no `pg://` or `sqlite3://` aliases, which it refuses.
     #[must_use]
     pub fn of_url(url: &str) -> Option<Self> {
-        match url.split(':').next()?.to_ascii_lowercase().as_str() {
-            "postgres" | "postgresql" => Some(Self::Postgres),
-            "mysql" => Some(Self::MySql),
-            "sqlite" => Some(Self::Sqlite),
-            _ => None,
-        }
+        use crate::sql::DialectKind;
+        crate::sql::scheme_kind(url).map(|kind| match kind {
+            DialectKind::Postgres => Self::Postgres,
+            DialectKind::Mysql => Self::MySql,
+            DialectKind::Sqlite => Self::Sqlite,
+        })
     }
 
     /// The dialect this backend's SQL is written in.
@@ -550,14 +565,14 @@ impl BackendKind {
 
     /// The backend `pool` runs on.
     #[must_use]
-    pub fn of(pool: &crate::sql::Pool) -> Self {
+    pub fn of(pool: &Pool) -> Self {
         match pool {
             #[cfg(feature = "postgres")]
-            crate::sql::Pool::Postgres(_) => Self::Postgres,
+            Pool::Postgres(_) => Self::Postgres,
             #[cfg(feature = "mysql")]
-            crate::sql::Pool::Mysql(_) => Self::MySql,
+            Pool::Mysql(_) => Self::MySql,
             #[cfg(feature = "sqlite")]
-            crate::sql::Pool::Sqlite(_) => Self::Sqlite,
+            Pool::Sqlite(_) => Self::Sqlite,
         }
     }
 
@@ -640,9 +655,7 @@ pub(crate) struct OrgGeneration {
 ///
 /// # Errors
 /// Driver / query failures.
-pub(crate) async fn generation(
-    registry: &crate::sql::Pool,
-) -> Result<OrgGeneration, crate::sql::ExecError> {
+pub(crate) async fn generation(registry: &Pool) -> Result<OrgGeneration, ExecError> {
     use crate::core::aggregates::{count_all, max, sum};
     use crate::core::{AggregateQuery, Column as _, Model as _, WhereExpr};
     use crate::sql::fetch_aggregate_pool;
@@ -698,6 +711,7 @@ pub(crate) async fn generation(
 mod tests {
     use super::*;
     use crate::core::TextEnum;
+    use serde_json::json;
 
     #[test]
     fn org_debug_masks_the_database_password() {
@@ -735,9 +749,9 @@ mod tests {
         assert_eq!(BackendKind::MySql.to_string(), "mysql");
         assert_eq!(
             serde_json::to_value(BackendKind::MySql).unwrap(),
-            serde_json::json!("mysql")
+            json!("mysql")
         );
-        let back: BackendKind = serde_json::from_value(serde_json::json!("sqlite")).unwrap();
+        let back: BackendKind = serde_json::from_value(json!("sqlite")).unwrap();
         assert_eq!(back, BackendKind::Sqlite);
     }
 
@@ -859,19 +873,20 @@ mod tests {
 mod generation_tests {
     use super::generation;
     use crate::sql::{sqlx, Pool};
+    use crate::testkit;
 
     async fn registry() -> (Pool, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
         let pool = Pool::connect(&url).await.expect("sqlite");
-        crate::testkit::migrate_framework(&pool)
+        testkit::migrate_framework(&pool)
             .await
             .expect("framework tables");
         (pool, dir)
     }
 
     async fn add_org(pool: &Pool, slug: &str, host: &str) {
-        let mut org = crate::testkit::org_with(|o| {
+        let mut org = testkit::org_with(|o| {
             o.id = crate::sql::Auto::Unset;
             o.slug = slug.into();
             o.display_name = slug.into();

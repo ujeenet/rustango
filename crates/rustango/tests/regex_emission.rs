@@ -6,6 +6,7 @@
 //! the loaded `regexp` user-function).
 
 use rustango::core::Column as _;
+use rustango::core::SqlValue;
 #[cfg(feature = "mysql")]
 use rustango::sql::MySql;
 #[cfg(feature = "sqlite")]
@@ -207,7 +208,6 @@ fn iregex_lookup_via_filter_string_parser() {
 
 #[test]
 fn regex_with_non_string_value_rejects_at_compile() {
-    use rustango::core::SqlValue;
     let r = User::objects()
         .filter("name__regex", SqlValue::I64(42))
         .compile();
@@ -232,7 +232,7 @@ fn regex_binds_pattern_as_single_string_param() {
     let stmt = Postgres.compile_select(&q).unwrap();
     assert_eq!(stmt.params().len(), 1, "one param");
     match &stmt.params()[0] {
-        rustango::core::SqlValue::String(s) => assert_eq!(s, "^test$"),
+        SqlValue::String(s) => assert_eq!(s, "^test$"),
         other => panic!("expected SqlValue::String, got {other:?}"),
     }
 }

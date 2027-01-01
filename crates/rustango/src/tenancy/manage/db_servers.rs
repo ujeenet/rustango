@@ -4,15 +4,18 @@
 //! The password never comes from argv: a hidden prompt, or the variable
 //! named by `--password-env`. No output shows it.
 
-use crate::core::TextEnum as _;
-use std::io::{IsTerminal as _, Write};
+use super::args;
+use crate::core::{Model as _, TextEnum as _};
+use crate::manage_interactive;
+use std::io::Write;
 use std::time::Duration;
 
 use crate::core::tenant::BackendKind;
-use crate::sql::LoginPassword;
-use crate::tenancy::db_server::{self, DbServerSpec, PasswordChange, TlsMode};
+use crate::sql::{LoginPassword, Pool};
+use crate::tenancy::db_server::{self, DbServer, DbServerSpec, PasswordChange, TlsMode};
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::registry_audit;
 use crate::tenancy::TenantDb;
 
 use super::args::{flag_error, parse, Parsed, Spec};
@@ -58,10 +61,10 @@ const EDIT: Spec<'static> = Spec {
     max_positionals: 1,
 };
 
-fn name_spec(verb: &'static str) -> Spec<'static> {
+fn name_spec(verb: &'static str, usage: &'static str) -> Spec<'static> {
     Spec {
         verb,
-        usage: "<verb> <name>",
+        usage,
         switches: &[],
         valued: &[],
         max_positionals: 1,
@@ -69,9 +72,9 @@ fn name_spec(verb: &'static str) -> Spec<'static> {
 }
 
 fn port(raw: &str) -> Result<u16, TenancyError> {
-    raw.trim().parse().map_err(|_| {
-        super::args::usage_error(format!("port `{raw}` is not a number from 1 to 65535"))
-    })
+    raw.trim()
+        .parse()
+        .map_err(|_| args::usage_error(format!("port `{raw}` is not a number from 1 to 65535")))
 }
 
 /// `none` clears an optional value.
@@ -91,13 +94,13 @@ fn password_from_env(var: &str) -> Result<LoginPassword, TenancyError> {
 
 /// Asked twice with echo off; `None` when the answer is blank.
 fn password_from_prompt() -> Result<Option<LoginPassword>, TenancyError> {
-    if !std::io::stdin().is_terminal() {
-        return Err(super::args::usage_error(
+    if !manage_interactive::on_terminal() {
+        return Err(args::usage_error(
             "no terminal to ask for the password: pass --password-env <VAR> or --no-password"
                 .into(),
         ));
     }
-    let ask = crate::manage_interactive::ask_password;
+    let ask = manage_interactive::ask_password;
     let Some(pw) = ask("Admin password (blank for none): ").map_err(TenancyError::Io)? else {
         return Ok(None);
     };
@@ -116,12 +119,7 @@ fn password_from_prompt() -> Result<Option<LoginPassword>, TenancyError> {
 /// The server name, or the answer to a prompt on a terminal (the menu
 /// runs these verbs without positionals).
 fn name_arg(p: &Parsed, usage: &str) -> Result<String, TenancyError> {
-    match p.positional(0) {
-        Some(n) => Ok(n.clone()),
-        None => crate::manage_interactive::ask("Server name: ")
-            .map_err(TenancyError::Io)?
-            .ok_or_else(|| super::args::usage_error(format!("usage: {usage}"))),
-    }
+    args::ask_required(p, 0, "Server name: ", usage)
 }
 
 /// A blank prompt answer keeps the saved password; only
@@ -152,6 +150,16 @@ fn apply_common(spec: &mut DbServerSpec, p: &Parsed) -> Result<(), TenancyError>
     Ok(())
 }
 
+async fn audit(
+    registry: &Pool,
+    name: &str,
+    verb: &str,
+    fields: &[&str],
+) -> Result<(), TenancyError> {
+    let detail = registry_audit::names(fields);
+    registry_audit::record_cli(registry, DbServer::SCHEMA.table, name, verb, detail).await
+}
+
 pub(super) async fn add_db_server<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
@@ -172,7 +180,7 @@ pub(super) async fn add_db_server<W: Write + Send, DB: TenantDb>(
     apply_common(&mut spec, &p)?;
     let password = match (p.value("--password-env")?, p.has("--no-password")) {
         (Some(_), true) => {
-            return Err(super::args::usage_error(
+            return Err(args::usage_error(
                 "--password-env and --no-password contradict each other — pass one".into(),
             ))
         }
@@ -182,6 +190,7 @@ pub(super) async fn add_db_server<W: Write + Send, DB: TenantDb>(
         (None, false) => password_from_prompt()?,
     };
     let row = db_server::add(&registry, &spec, password.as_ref()).await?;
+    audit(&registry, &row.name, "db_server_add", &row.set_fields()).await?;
     writeln!(w, "saved database server `{}`", row.name)?;
     if let Some(warning) = row.tls_warning() {
         writeln!(w, "  warning: {warning}")?;
@@ -210,7 +219,7 @@ pub(super) async fn edit_db_server<W: Write + Send, DB: TenantDb>(
         p.has("--clear-password"),
     ];
     if chosen.iter().filter(|c| **c).count() > 1 {
-        return Err(super::args::usage_error(
+        return Err(args::usage_error(
             "pass one of --password-env, --prompt-password and --clear-password".into(),
         ));
     }
@@ -228,6 +237,7 @@ pub(super) async fn edit_db_server<W: Write + Send, DB: TenantDb>(
     if changed.is_empty() {
         writeln!(w, "`{name}`: nothing changed")?;
     } else {
+        audit(&registry, &name, "db_server_edit", &changed).await?;
         writeln!(w, "updated `{name}`: {}", changed.join(", "))?;
     }
     Ok(())
@@ -238,7 +248,7 @@ pub(super) async fn list_db_servers<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    super::args::no_args(args, "list-db-servers")?;
+    args::no_args(args, "list-db-servers")?;
     let rows = db_server::list(&pools.registry_pool()).await?;
     if rows.is_empty() {
         writeln!(w, "(no database servers — add one with `add-db-server`)")?;
@@ -276,9 +286,12 @@ pub(super) async fn test_db_server<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let p = parse(args, &name_spec("test-db-server"))?;
+    let p = parse(args, &name_spec("test-db-server", "test-db-server <name>"))?;
     let name = name_arg(&p, "test-db-server <name>")?;
-    let row = db_server::get(&pools.registry_pool(), &name).await?;
+    let registry = pools.registry_pool();
+    let row = db_server::get(&registry, &name).await?;
+    // A probe logs in with the saved password, so it is on the trail too.
+    audit(&registry, &name, "db_server_test", &[]).await?;
     let report = row.probe(PROBE_TIMEOUT).await?;
     let yes = |b: bool| if b { "yes" } else { "no" };
     writeln!(w, "{name} ({})", report.backend)?;
@@ -316,9 +329,14 @@ pub(super) async fn remove_db_server<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let p = parse(args, &name_spec("remove-db-server"))?;
+    let p = parse(
+        args,
+        &name_spec("remove-db-server", "remove-db-server <name>"),
+    )?;
     let name = name_arg(&p, "remove-db-server <name>")?;
-    db_server::remove(&pools.registry_pool(), &name, pools.secrets()).await?;
+    let registry = pools.registry_pool();
+    db_server::remove_with(&registry, &name, pools.secrets(), pools.template()).await?;
+    audit(&registry, &name, "db_server_delete", &[]).await?;
     writeln!(w, "removed database server `{name}`")?;
     Ok(())
 }

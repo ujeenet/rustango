@@ -28,11 +28,13 @@
 //! [`InMemoryJtiStore`]: crate::auth::jti_store::InMemoryJtiStore
 //! [`JtiStore`]: crate::auth::jti_store::JtiStore
 
+use crate::weak_store::Weakness;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
+use std::error;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
 /// Future returned by the [`JtiStore`] methods.
 ///
@@ -47,12 +49,12 @@ pub type JtiFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[derive(Debug, thiserror::Error)]
 #[error("JTI store failed: {source}")]
 pub struct JtiStoreError {
-    source: Box<dyn std::error::Error + Send + Sync>,
+    source: Box<dyn error::Error + Send + Sync>,
 }
 
 impl JtiStoreError {
     /// Wrap the backend's error, or a message.
-    pub fn new(source: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
+    pub fn new(source: impl Into<Box<dyn error::Error + Send + Sync>>) -> Self {
         Self {
             source: source.into(),
         }
@@ -170,9 +172,8 @@ pub trait JtiStore: Send + Sync {
 }
 
 impl crate::weak_store::Backing for dyn JtiStore + '_ {
-    fn weakness(&self) -> Option<crate::weak_store::Weakness> {
-        self.is_process_local()
-            .then_some(crate::weak_store::Weakness::ProcessLocal)
+    fn weakness(&self) -> Option<Weakness> {
+        self.is_process_local().then_some(Weakness::ProcessLocal)
     }
 }
 
@@ -326,8 +327,9 @@ pub use cache_store::{CacheJtiStore, UnfitJtiCache};
 #[cfg(feature = "cache")]
 mod cache_store {
     use super::{JtiFuture, JtiStore, JtiStoreError, SKEW_MARGIN_SECS};
+    use crate::cache;
     use crate::cache::keyspace::{Area, KeySpace};
-    use crate::cache::BoxedCache;
+    use crate::cache::{BoxedCache, Weakness};
 
     /// Why [`CacheJtiStore`] refused a cache.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -369,7 +371,7 @@ mod cache_store {
         /// `None` without one, or when it is process-local or stores nothing.
         #[must_use]
         pub fn shared() -> Option<Self> {
-            Self::new(crate::cache::shared_store()?).ok()
+            Self::new(cache::shared_store()?).ok()
         }
 
         /// A store on `scope`'s cache, keyed under its tenant so the
@@ -384,13 +386,13 @@ mod cache_store {
         }
 
         fn checked(cache: BoxedCache, space: KeySpace) -> Result<Self, UnfitJtiCache> {
-            match crate::cache::Weakness::of(cache.as_ref()) {
+            match Weakness::of(cache.as_ref()) {
                 None => Ok(Self {
-                    cache: crate::cache::unobserved(cache),
+                    cache: cache::unobserved(cache),
                     space,
                 }),
-                Some(crate::cache::Weakness::ProcessLocal) => Err(UnfitJtiCache::ProcessLocal),
-                Some(crate::cache::Weakness::StoresNothing) => Err(UnfitJtiCache::StoresNothing),
+                Some(Weakness::ProcessLocal) => Err(UnfitJtiCache::ProcessLocal),
+                Some(Weakness::StoresNothing) => Err(UnfitJtiCache::StoresNothing),
             }
         }
 
@@ -457,7 +459,7 @@ mod cache_store {
 
 /// Once per process: a full store refuses every new entry until some expire.
 fn warn_full(capacity: usize) {
-    static WARNED: std::sync::Once = std::sync::Once::new();
+    static WARNED: Once = Once::new();
     WARNED.call_once(|| {
         tracing::warn!(
             target: "rustango::jti_store",
@@ -470,12 +472,14 @@ fn warn_full(capacity: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
+    use tokio::task;
 
     /// A full store refuses new entries, and takes them again once some expire.
     #[tokio::test]
     async fn a_full_store_fails_closed() {
         let store = InMemoryJtiStore::with_capacity(2);
-        let now = chrono::Utc::now().timestamp();
+        let now = Utc::now().timestamp();
         assert!(store.mark_used("short", now + 1).await.unwrap());
         assert!(store.mark_used("long", now + 3600).await.unwrap());
         assert!(
@@ -502,7 +506,7 @@ mod tests {
         use crate::cache::{BoxedCache, CacheScope, InMemoryCache};
         use crate::core::tenant::TenantSlug;
         let root: BoxedCache = Arc::new(InMemoryCache::new());
-        let exp = chrono::Utc::now().timestamp() + 60;
+        let exp = Utc::now().timestamp() + 60;
         let global = || CacheJtiStore::unchecked(root.clone(), KeySpace::Global);
         let (a, b) = (global(), global());
         assert!(!a.is_used("t1").await.unwrap());
@@ -565,7 +569,7 @@ mod tests {
             Some(UnfitJtiCache::StoresNothing)
         );
         let store = CacheJtiStore::unchecked(root, KeySpace::Global);
-        let now = chrono::Utc::now().timestamp();
+        let now = Utc::now().timestamp();
         assert!(store.mark_used("old", now - 10_000).await.unwrap());
         assert!(store.is_used("old").await.unwrap());
     }
@@ -579,7 +583,7 @@ mod tests {
     #[tokio::test]
     async fn first_mark_used_returns_true() {
         let store = InMemoryJtiStore::new();
-        let exp = chrono::Utc::now().timestamp() + 60;
+        let exp = Utc::now().timestamp() + 60;
         assert!(store.mark_used("token-1", exp).await.unwrap());
         assert!(store.is_used("token-1").await.unwrap());
     }
@@ -587,7 +591,7 @@ mod tests {
     #[tokio::test]
     async fn second_mark_used_returns_false_single_use_guarantee() {
         let store = InMemoryJtiStore::new();
-        let exp = chrono::Utc::now().timestamp() + 60;
+        let exp = Utc::now().timestamp() + 60;
         assert!(store.mark_used("token-1", exp).await.unwrap());
         assert!(
             !store.mark_used("token-1", exp).await.unwrap(),
@@ -598,7 +602,7 @@ mod tests {
     #[tokio::test]
     async fn distinct_jtis_dont_collide() {
         let store = InMemoryJtiStore::new();
-        let exp = chrono::Utc::now().timestamp() + 60;
+        let exp = Utc::now().timestamp() + 60;
         assert!(store.mark_used("token-a", exp).await.unwrap());
         assert!(store.mark_used("token-b", exp).await.unwrap());
         assert!(store.is_used("token-a").await.unwrap());
@@ -609,12 +613,12 @@ mod tests {
     #[tokio::test]
     async fn expired_entries_are_pruned_on_next_mark() {
         let store = InMemoryJtiStore::new();
-        let already_expired = chrono::Utc::now().timestamp() - 60;
+        let already_expired = Utc::now().timestamp() - 60;
         // Insert the expired entry through the lock: `mark_used`
         // would prune it right away.
         store.inner.lock().unwrap().insert("stale", already_expired);
         assert_eq!(store.len(), 1);
-        let fresh_exp = chrono::Utc::now().timestamp() + 60;
+        let fresh_exp = Utc::now().timestamp() + 60;
         assert!(store.mark_used("fresh", fresh_exp).await.unwrap());
         // `mark_used` pruned `stale`, so only `fresh` is left.
         assert_eq!(store.len(), 1);
@@ -668,8 +672,8 @@ mod tests {
     async fn trait_object_is_usable() {
         // `Arc<dyn JtiStore>` is the shape every consumer takes, and
         // the reason the trait returns boxed futures.
-        let store: std::sync::Arc<dyn JtiStore> = std::sync::Arc::new(InMemoryJtiStore::new());
-        let exp = chrono::Utc::now().timestamp() + 60;
+        let store: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new());
+        let exp = Utc::now().timestamp() + 60;
         assert!(store.mark_used("via-dyn", exp).await.unwrap());
         assert!(store.is_used("via-dyn").await.unwrap());
     }
@@ -683,7 +687,7 @@ mod tests {
         impl JtiStore for AwaitingStore {
             fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
                 Box::pin(async move {
-                    tokio::task::yield_now().await;
+                    task::yield_now().await;
                     Ok(self.0.lock().unwrap().contains_key(jti))
                 })
             }
@@ -693,7 +697,7 @@ mod tests {
                 exp_unix: i64,
             ) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
                 Box::pin(async move {
-                    tokio::task::yield_now().await;
+                    task::yield_now().await;
                     // Single conditional write, holding the lock across the
                     // check and the insert.
                     let mut map = self.0.lock().unwrap();
@@ -706,9 +710,8 @@ mod tests {
             }
         }
 
-        let store: std::sync::Arc<dyn JtiStore> =
-            std::sync::Arc::new(AwaitingStore(Mutex::new(HashMap::new())));
-        let exp = chrono::Utc::now().timestamp() + 60;
+        let store: Arc<dyn JtiStore> = Arc::new(AwaitingStore(Mutex::new(HashMap::new())));
+        let exp = Utc::now().timestamp() + 60;
 
         // Two concurrent claims on the same jti: exactly one must win.
         let (a, b) = tokio::join!(store.mark_used("race", exp), store.mark_used("race", exp));

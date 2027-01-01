@@ -4,8 +4,14 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::Router;
+use rustango::auth::{passwords, permissions};
+use rustango::core::tenant::{BackendKind, StorageMode, TenantSlug};
+use rustango::i18n::db;
+use rustango::orm::audit;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use tokio::sync::Mutex;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -13,9 +19,10 @@ use http_body_util::BodyExt;
 use rustango::auth::permissions::{auto_create_permissions, set_user_perm, Permission};
 use rustango::core::{Filter, Op, SqlValue};
 use rustango::orm::audit::{
-    AuditLog, AuditOp, AuditSource, PendingEntry, DELETE_CODENAME as CLEAN, VIEW_CODENAME as VIEW,
+    AuditFilter, AuditLog, AuditOp, AuditSource, PendingEntry, DELETE_CODENAME as CLEAN,
+    VIEW_CODENAME as VIEW,
 };
-use rustango::sql::{sqlx, FetcherPool as _};
+use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use rustango::tenancy::tenant_console::{
     encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
@@ -24,7 +31,7 @@ use rustango::tenancy::{
     routes::RouteConfig,
     ChainResolver, SubdomainResolver, TenantPools,
 };
-use rustango::Model;
+use rustango::{testkit, Auto, Model};
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -32,7 +39,7 @@ use tower::ServiceExt;
 #[allow(dead_code)]
 pub struct SecNote {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 200)]
     pub title: String,
     pub owner_id: i64,
@@ -53,7 +60,7 @@ pub struct SecNote {
 #[allow(dead_code)]
 pub struct SecOwned {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 200)]
     pub title: String,
     pub owner_id: i64,
@@ -79,7 +86,7 @@ rustango::register_queryset_scope!("sec_owned", own_rows);
 #[allow(dead_code)]
 pub struct SecForm {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 200)]
     pub title: String,
     #[rustango(editable = false, default = "0")]
@@ -96,7 +103,7 @@ pub struct SecForm {
 #[allow(dead_code)]
 pub struct SecParent {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 200)]
     pub title: String,
 }
@@ -106,7 +113,7 @@ pub struct SecParent {
 #[allow(dead_code)]
 pub struct SecKid {
     #[rustango(primary_key)]
-    pub id: rustango::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(fk = "sec_parent", on = "id")]
     pub parent_id: i64,
     #[rustango(max_length = 200)]
@@ -136,14 +143,14 @@ fn unique(prefix: &str) -> String {
 }
 
 struct Env {
-    admin: axum::Router,
+    admin: Router,
     /// The same admin with `ConsoleAccess::AnyActiveUser`.
-    admin_open: axum::Router,
-    tenant: rustango::sql::Pool,
+    admin_open: Router,
+    tenant: Pool,
     secret: SessionSecret,
     slug: String,
     /// Slug and org id, as tenant cookies bind them.
-    bound: rustango::core::tenant::TenantSlug,
+    bound: TenantSlug,
     host: String,
     _pools: Arc<TenantPools<sqlx::Sqlite>>,
     _dir: tempfile::TempDir,
@@ -176,40 +183,36 @@ async fn boot() -> Env {
 
     let slug = unique("t");
     let host = format!("{slug}.app.test");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.clone();
-        o.storage_mode = rustango::core::tenant::StorageMode::Database;
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = BackendKind::Sqlite;
         o.database_url = Some(tenant_url.clone());
         o.host_pattern = Some(host.clone());
     });
     org.insert(&registry).await.expect("seed org");
-    let bound = rustango::core::tenant::TenantSlug::of(&org).expect("org id");
+    let bound = TenantSlug::of(&org).expect("org id");
 
-    let tenant = rustango::sql::Pool::connect(&tenant_url)
-        .await
-        .expect("tenant");
-    rustango::testkit::migrate_framework(&tenant)
+    let tenant = Pool::connect(&tenant_url).await.expect("tenant");
+    testkit::migrate_framework(&tenant)
         .await
         .expect("framework tables");
-    rustango::testkit::create_tables_for::<SecNote>(&tenant)
+    testkit::create_tables_for::<SecNote>(&tenant)
         .await
         .expect("sec_note table");
-    rustango::testkit::create_tables_for::<SecOwned>(&tenant)
+    testkit::create_tables_for::<SecOwned>(&tenant)
         .await
         .expect("sec_owned table");
-    rustango::testkit::create_tables_for::<SecForm>(&tenant)
+    testkit::create_tables_for::<SecForm>(&tenant)
         .await
         .expect("sec_form table");
-    rustango::testkit::create_tables_for::<SecParent>(&tenant)
+    testkit::create_tables_for::<SecParent>(&tenant)
         .await
         .expect("sec_parent table");
-    rustango::testkit::create_tables_for::<SecKid>(&tenant)
+    testkit::create_tables_for::<SecKid>(&tenant)
         .await
         .expect("sec_kid table");
-    rustango::i18n::db::ensure_table(&tenant)
-        .await
-        .expect("translations table");
+    db::ensure_table(&tenant).await.expect("translations table");
 
     let secret = SessionSecret::from_bytes(b"tenant-admin-security-secret-32b".to_vec());
     let builder = |required: bool| {
@@ -251,17 +254,16 @@ impl Env {
     /// `auth.access_admin`, which the admin needs.
     async fn login_as(&self, is_superuser: bool, perms: &[&str]) -> (String, i64) {
         let mut perms = perms.to_vec();
-        perms.push(rustango::auth::permissions::ACCESS_ADMIN_CODENAME);
+        perms.push(permissions::ACCESS_ADMIN_CODENAME);
         self.login_exactly(is_superuser, &perms).await
     }
 
     /// A signed-in tenant user holding exactly `perms`, and its id.
     async fn login_exactly(&self, is_superuser: bool, perms: &[&str]) -> (String, i64) {
-        let mut user = rustango::testkit::user();
+        let mut user = testkit::user();
         user.username = unique("u");
         user.is_superuser = is_superuser;
-        user.password_hash =
-            rustango::auth::passwords::hash(&secrets::password("pw-123456789")).unwrap();
+        user.password_hash = passwords::hash(&secrets::password("pw-123456789")).unwrap();
         user.insert(&self.tenant).await.expect("seed user");
         let uid = user.id.get().copied().unwrap();
         for p in perms {
@@ -290,7 +292,7 @@ impl Env {
 
     async fn owned(&self, title: &str, owner_id: i64) -> i64 {
         let mut row = SecOwned {
-            id: rustango::Auto::default(),
+            id: Auto::default(),
             title: title.to_owned(),
             owner_id,
         };
@@ -314,7 +316,7 @@ impl Env {
         Self::send_to(&self.admin, req).await
     }
 
-    async fn send_to(admin: &axum::Router, req: Request<Body>) -> (StatusCode, String) {
+    async fn send_to(admin: &Router, req: Request<Body>) -> (StatusCode, String) {
         let res = admin.clone().oneshot(req).await.unwrap();
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
@@ -349,7 +351,7 @@ impl Env {
     }
 
     async fn audit(&self, table: &'static str, pk: &str) {
-        rustango::orm::audit::emit_one(
+        audit::emit_one(
             &self.tenant,
             &PendingEntry::new(
                 table,
@@ -364,7 +366,7 @@ impl Env {
     }
 
     async fn audit_rows(&self) -> i64 {
-        rustango::orm::audit::count(&self.tenant, &rustango::orm::audit::AuditFilter::default())
+        audit::count(&self.tenant, &AuditFilter::default())
             .await
             .expect("count audit")
     }
@@ -483,7 +485,7 @@ async fn the_tenant_admin_serves_no_translations_editor() {
         let (status, _) = env.get(editor, &cookie).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{superuser}: GET");
     }
-    let rows = rustango::i18n::db::all(&env.tenant).await.unwrap();
+    let rows = db::all(&env.tenant).await.unwrap();
     assert!(rows.is_empty(), "nothing written: {rows:?}");
 }
 
@@ -573,7 +575,7 @@ async fn an_edit_writes_only_rendered_fields() {
     let env = boot().await;
     let cookie = env.login(true, &[]).await;
     let mut row = SecForm {
-        id: rustango::Auto::default(),
+        id: Auto::default(),
         title: "old".into(),
         owner_id: 5,
         is_verified: true,
@@ -597,7 +599,7 @@ async fn an_edit_writes_only_rendered_fields() {
 }
 
 /// Serializes the tests that connect global admin signal receivers.
-static SIGNALS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SIGNALS: Mutex<()> = Mutex::const_new(());
 
 /// Every admin pre/post save and delete signal while `run` runs, as
 /// `"{kind}:{table}:{tenant:?}"`. Another tenant's signals are skipped.
@@ -692,13 +694,13 @@ async fn admin_row_signals_name_the_tenant() {
     let (cookie, uid) = env.login_as(true, &[]).await;
     let owned = env.owned("o", uid).await;
     let mut parent = SecParent {
-        id: rustango::Auto::default(),
+        id: Auto::default(),
         title: "p".into(),
     };
     parent.insert(&env.tenant).await.expect("seed parent");
     let pid = parent.id.get().copied().unwrap();
     let mut kid = SecKid {
-        id: rustango::Auto::default(),
+        id: Auto::default(),
         parent_id: pid,
         title: "k".into(),
         owner_id: uid,
@@ -768,7 +770,7 @@ async fn the_queryset_hook_scopes_inline_children() {
     ];
     let (cookie, uid) = env.login_as(false, &perms).await;
     let mut parent = SecParent {
-        id: rustango::Auto::default(),
+        id: Auto::default(),
         title: "p".into(),
     };
     parent.insert(&env.tenant).await.expect("seed parent");
@@ -776,7 +778,7 @@ async fn the_queryset_hook_scopes_inline_children() {
     let mut theirs = 0;
     for (title, owner) in [("mine-kid", uid), ("their-kid", uid + 1000)] {
         let mut kid = SecKid {
-            id: rustango::Auto::default(),
+            id: Auto::default(),
             parent_id: pid,
             title: title.into(),
             owner_id: owner,
@@ -814,7 +816,7 @@ async fn the_queryset_hook_scopes_inline_children() {
 async fn the_detail_audit_panel_needs_audit_view() {
     let env = boot().await;
     let mut note = SecNote {
-        id: rustango::Auto::default(),
+        id: Auto::default(),
         title: "n".into(),
         owner_id: 1,
     };
@@ -919,37 +921,36 @@ async fn the_password_page_shows_no_crafted_message() {
 
 /// A second org on the env's registry, with every framework table; its
 /// host and pool.
-async fn second_org(env: &Env) -> (String, rustango::sql::Pool) {
+async fn second_org(env: &Env) -> (String, Pool) {
     let url = format!(
         "sqlite://{}?mode=rwc",
         env._dir.path().join("t2.db").display()
     );
     let slug = unique("t");
     let host = format!("{slug}.app.test");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.clone();
-        o.storage_mode = rustango::core::tenant::StorageMode::Database;
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = BackendKind::Sqlite;
         o.database_url = Some(url.clone());
         o.host_pattern = Some(host.clone());
     });
     org.insert(&env._pools.registry_pool())
         .await
         .expect("seed org");
-    let pool = rustango::sql::Pool::connect(&url).await.expect("tenant");
-    rustango::testkit::migrate_framework(&pool)
+    let pool = Pool::connect(&url).await.expect("tenant");
+    testkit::migrate_framework(&pool)
         .await
         .expect("framework tables");
     (host, pool)
 }
 
 /// A superuser `name` with password `pw-123456789`; its id.
-async fn seed_user(pool: &rustango::sql::Pool, name: &str) -> i64 {
-    let mut user = rustango::testkit::user();
+async fn seed_user(pool: &Pool, name: &str) -> i64 {
+    let mut user = testkit::user();
     user.username = name.to_owned();
     user.is_superuser = true;
-    user.password_hash =
-        rustango::auth::passwords::hash(&secrets::password("pw-123456789")).unwrap();
+    user.password_hash = passwords::hash(&secrets::password("pw-123456789")).unwrap();
     user.insert(pool).await.expect("seed user");
     user.id.get().copied().unwrap()
 }
@@ -1081,7 +1082,7 @@ async fn the_admin_refuses_grant_escalation() {
         .await
         .contains(&"sec_note.delete".to_owned()));
     // Nor change their own roles.
-    let role = rustango::auth::permissions::create_role(&unique("r"), "", &env.tenant)
+    let role = permissions::create_role(&unique("r"), "", &env.tenant)
         .await
         .unwrap();
     let (_, body) = env
@@ -1104,11 +1105,9 @@ async fn the_admin_refuses_grant_escalation() {
     assert!(user_perm_rows(&env, other)
         .await
         .contains(&"sec_note.view".to_owned()));
-    let filter = rustango::orm::audit::AuditFilter::default()
+    let filter = AuditFilter::default()
         .with_entity_table(Some("rustango_user_permissions".to_owned()))
         .with_source(Some(format!("user:{me}")));
-    let n = rustango::orm::audit::count(&env.tenant, &filter)
-        .await
-        .unwrap();
+    let n = audit::count(&env.tenant, &filter).await.unwrap();
     assert_eq!(n, 1, "one audit row for the grant");
 }

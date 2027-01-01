@@ -2,6 +2,8 @@
 //! both ops named; commuting ones load.
 
 use serde_json::{json, Value};
+use std::fs;
+use std::path::Path;
 
 use super::super::load::load_project;
 use super::super::Code;
@@ -11,12 +13,12 @@ fn file(id: &str, parents: &[&str], ops: Value) -> Value {
            "target": "tenant", "operations": ops})
 }
 
-fn put(dir: &std::path::Path, id: &str, v: &Value) {
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join(format!("{id}.json")), v.to_string()).unwrap();
+fn put(dir: &Path, id: &str, v: &Value) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join(format!("{id}.json")), v.to_string()).unwrap();
 }
 
-fn base(dir: &std::path::Path) {
+fn base(dir: &Path) {
     put(
         dir,
         "0001_t",
@@ -35,7 +37,7 @@ fn add_col(c: &str) -> Value {
         "column": {"column": c, "ty": "i32", "nullable": true}}])
 }
 
-fn branches(dir: &std::path::Path, left: Value, right: Value) {
+fn branches(dir: &Path, left: Value, right: Value) {
     base(dir);
     put(dir, "0002_l", &file("0002_l", &["0001_t"], left));
     put(dir, "0002_r", &file("0002_r", &["0001_t"], right));
@@ -94,6 +96,24 @@ fn conflicting_branches_are_refused_with_both_ops() {
                             "fk": {"to": "t", "on": "id", "name": "c_t_fk"}}]},
                 "indexes": [{"name": "c_t_idx", "columns": ["t_id"]}]}]),
             json!([{"op": "rename_column", "v": 1, "table": "t", "from": "id", "to": "pk"}]),
+        ),
+        // A column an index only includes, renamed on the other side.
+        (
+            json!([{"op": "add_index", "v": 1, "table": "t", "name": "t_id_idx",
+                "columns": ["id"], "include": ["a"], "skipped_on": ["mysql", "sqlite"]}]),
+            json!([{"op": "rename_column", "v": 1, "table": "t", "from": "a", "to": "z"}]),
+        ),
+        // One an index only names in its predicate.
+        (
+            json!([{"op": "add_index", "v": 1, "table": "t", "name": "t_id_idx",
+                "columns": ["id"], "where": "a > 0", "skipped_on": ["mysql"]}]),
+            json!([{"op": "rename_column", "v": 1, "table": "t", "from": "a", "to": "z"}]),
+        ),
+        // One a generated column is computed from.
+        (
+            json!([{"op": "add_column", "v": 1, "table": "t", "column": {"column": "twice",
+                "ty": "i32", "nullable": true, "generated_as": "a * 2"}}]),
+            json!([{"op": "rename_column", "v": 1, "table": "t", "from": "a", "to": "z"}]),
         ),
     ];
     for (left, right) in cases {

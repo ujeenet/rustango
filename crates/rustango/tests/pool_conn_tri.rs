@@ -5,9 +5,10 @@
 
 use rustango::core::{AggregateExpr, SqlValue};
 use rustango::query::QuerySet;
-use rustango::sql::sqlx;
+use rustango::sql::{annotate_count_children_on, raw_execute_on, raw_query_on, sqlx};
 use rustango::sql::{CounterPool as _, FetcherPool as _, ForeignKey, Pool, PoolConn, PooledConn};
-use rustango::{tri_dialect_test, Model};
+use rustango::testkit::matrix::fresh_table;
+use rustango::{sql, tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone, PartialEq)]
 #[rustango(table = "pc_author")]
@@ -29,7 +30,7 @@ pub struct Book {
 }
 
 async fn seeded(pool: &Pool) {
-    use rustango::testkit::matrix::{drop_table, fresh_table};
+    use rustango::testkit::matrix::drop_table;
     drop_table(pool, "pc_book").await;
     drop_table(pool, "pc_review").await;
     fresh_table::<Author>(pool).await;
@@ -92,7 +93,6 @@ async fn held_conn_is_one_session(pool: &Pool) {
 /// `raw_*_on` run bound statements on the held session: a temp table
 /// made by one is there for the next, and a MySQL lock spans DDL.
 async fn raw_on_shares_one_session(pool: &Pool) {
-    use rustango::sql::{raw_execute_on, raw_query_on};
     let mut conn = pool.acquire().await.expect("acquire");
     let ph = conn.dialect().placeholder(1);
     raw_execute_on(
@@ -153,11 +153,10 @@ async fn raw_on_shares_one_session(pool: &Pool) {
 /// `raw_*_on` take any executor: a tx sees its own write and rolls it
 /// back; a `&Pool` reads the committed rows.
 async fn raw_on_runs_on_a_tx_and_a_pool(pool: &Pool) {
-    use rustango::sql::{raw_execute_on, raw_query_on};
     let ph = pool.dialect().placeholder(1);
     let insert = format!("INSERT INTO pc_author (id, name) VALUES ({ph}, 'Cy')");
     let count = "SELECT COUNT(*) FROM pc_author";
-    let mut tx = rustango::sql::transaction_pool(pool).await.expect("begin");
+    let mut tx = sql::transaction_pool(pool).await.expect("begin");
     let n = raw_execute_on(&insert, vec![SqlValue::I64(3)], &mut tx)
         .await
         .expect("insert in tx");
@@ -323,7 +322,7 @@ async fn on_tx_sees_its_writes(pool: &Pool) {
     assert_eq!(by_id().count_on(&mut conn).await.unwrap(), 2);
     drop(conn);
 
-    let mut tx = rustango::sql::transaction_pool(pool).await.expect("begin");
+    let mut tx = sql::transaction_pool(pool).await.expect("begin");
     cy.insert_tx(&mut tx).await.expect("insert");
     assert!(by_id()
         .filter("id", 3_i64)
@@ -336,9 +335,9 @@ async fn on_tx_sees_its_writes(pool: &Pool) {
 /// The `_on` methods that took only a Postgres executor run on a held
 /// connection on every backend, one counted query each.
 async fn former_pg_only_on_methods_run_on_a_held_conn(pool: &Pool) {
-    use rustango::sql::{
-        annotate_count_children_on, explain_pool, fetch_aggregate_on, ExplainOptions,
-    };
+    use rustango::sql::explain_pool;
+    use rustango::sql::fetch_aggregate_on;
+    use rustango::sql::ExplainOptions;
     use rustango::testkit::assertions::assert_num_queries as one;
     let mut conn = pool.acquire().await.expect("acquire");
     let c = &mut conn;
@@ -433,8 +432,6 @@ pub struct Review {
 
 /// A filtered, limited parent queryset counts children whose pk is not `id`.
 async fn annotate_count_children_honours_where_and_child_pk(pool: &Pool) {
-    use rustango::sql::annotate_count_children_on;
-    use rustango::testkit::matrix::fresh_table;
     fresh_table::<Review>(pool).await;
     for (review_no, author) in [(10, 2_i64), (11, 2), (12, 1)] {
         Review {
@@ -461,7 +458,6 @@ async fn annotate_count_children_honours_where_and_child_pk(pool: &Pool) {
 
 /// A UNION or `distinct_on` parent still gets its count column.
 async fn annotate_count_children_on_union_and_distinct_on(pool: &Pool) {
-    use rustango::sql::annotate_count_children_on;
     let counts = |rows: Vec<(Author, i64)>| {
         let mut v: Vec<(i64, i64)> = rows.into_iter().map(|(a, n)| (a.id, n)).collect();
         v.sort_unstable();

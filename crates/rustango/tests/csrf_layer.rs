@@ -172,3 +172,16 @@ async fn a_too_large_form_is_refused_in_plain_words() {
         );
     }
 }
+
+/// An empty cookie can never match a token, so the layer replaces it.
+#[tokio::test]
+async fn an_empty_cookie_is_replaced() {
+    let req = Request::builder()
+        .uri("/safe")
+        .header(header::COOKIE, "rustango_csrf=")
+        .body(Body::empty())
+        .unwrap();
+    let response = app().oneshot(req).await.unwrap();
+    let set = read_set_cookie(response.headers()).expect("a fresh cookie");
+    assert!(!extract_csrf_value(&set).unwrap().is_empty(), "{set}");
+}

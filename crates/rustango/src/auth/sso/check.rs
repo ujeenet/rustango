@@ -4,13 +4,24 @@
 //! already in its user table unless email linking is on and some user may use
 //! it (privileged accounts never link by email), or sign-up is not closed.
 
-use crate::core::Model;
+use super::policy::SignupMode;
+use super::SsoLink;
+#[cfg(feature = "admin-sso")]
+use crate::admin::AdminUser;
+#[cfg(feature = "tenancy")]
+use crate::auth::grants::HolderKind;
+#[cfg(feature = "tenancy")]
+use crate::auth::{grants, User};
+use crate::core::{Model, SqlValue};
 use crate::migrate::try_table_exists_here;
 use crate::query::QuerySet;
 use crate::sql::{ExecError, ExistsPool as _, Pool};
+#[cfg(all(feature = "admin-sso", feature = "tenancy"))]
+use crate::tenancy::sso::SharedSsoProvider;
+use std::collections::HashMap;
 
 use super::link::{any_link, LinkSource, ProviderKey};
-use super::provider::load_rows;
+use super::provider::{load_rows, text};
 
 /// Why a provider refuses every existing user.
 #[cfg(feature = "tenancy")]
@@ -48,7 +59,7 @@ struct Candidate {
     allow_email_link: bool,
     /// The row's sign-up mode; unreadable reads as closed.
     #[cfg(feature = "tenancy")]
-    signup: super::policy::SignupMode,
+    signup: SignupMode,
     /// Open sign-up with no email domain, hosted domain or IdP tenant rule.
     #[cfg(feature = "tenancy")]
     open_to_anyone: bool,
@@ -57,10 +68,7 @@ struct Candidate {
 /// Each `P` row's sign-up mode and whether a domain rule narrows it. A table
 /// without the columns, or a value that does not parse, reads as closed.
 #[cfg(feature = "tenancy")]
-async fn signup_modes<P: Model + Send>(
-    pool: &Pool,
-) -> std::collections::HashMap<i64, (super::policy::SignupMode, bool)> {
-    use crate::core::SqlValue;
+async fn signup_modes<P: Model + Send>(pool: &Pool) -> HashMap<i64, (SignupMode, bool)> {
     let cols = [
         "id",
         "signup_mode",
@@ -72,10 +80,10 @@ async fn signup_modes<P: Model + Send>(
         Ok(rows) => rows,
         Err(e) => {
             tracing::warn!(target: "rustango::sso", "signup_mode unreadable, treated as closed: {e}");
-            return std::collections::HashMap::new();
+            return HashMap::new();
         }
     };
-    let set = |r: &std::collections::HashMap<String, SqlValue>, c: &str| matches!(r.get(c), Some(SqlValue::String(s)) if !s.trim().is_empty());
+    let set = |r: &HashMap<String, SqlValue>, c: &str| matches!(r.get(c), Some(SqlValue::String(s)) if !s.trim().is_empty());
     rows.iter()
         .filter_map(|r| {
             let id = match r.get("id") {
@@ -84,8 +92,8 @@ async fn signup_modes<P: Model + Send>(
                 _ => return None,
             };
             let mode = match r.get("signup_mode") {
-                Some(SqlValue::String(m)) => m.parse().unwrap_or(super::policy::SignupMode::Closed),
-                _ => super::policy::SignupMode::Closed,
+                Some(SqlValue::String(m)) => m.parse().unwrap_or(SignupMode::Closed),
+                _ => SignupMode::Closed,
             };
             let narrowed = set(r, "allowed_email_domains")
                 || set(r, "allowed_hosted_domains")
@@ -122,7 +130,7 @@ async fn candidates<P: Model + Send>(
     // The admin never links by email, whatever the row says.
     #[cfg(feature = "tenancy")]
     let (linking, modes) = if source == LinkSource::Admin {
-        (Vec::new(), std::collections::HashMap::new())
+        (Vec::new(), HashMap::new())
     } else {
         (
             email_linking::<P>(pool).await,
@@ -136,7 +144,7 @@ async fn candidates<P: Model + Send>(
             let (signup, narrowed) = modes
                 .get(&r.id)
                 .copied()
-                .unwrap_or((super::policy::SignupMode::Closed, false));
+                .unwrap_or((SignupMode::Closed, false));
             Candidate {
                 key: ProviderKey::for_row(source, r.id, &r.kind, r.issuer_url.as_deref()),
                 #[cfg(feature = "tenancy")]
@@ -144,7 +152,7 @@ async fn candidates<P: Model + Send>(
                 #[cfg(feature = "tenancy")]
                 signup,
                 #[cfg(feature = "tenancy")]
-                open_to_anyone: signup == super::policy::SignupMode::Open && !narrowed,
+                open_to_anyone: signup == SignupMode::Open && !narrowed,
                 slug: r.slug,
             }
         })
@@ -181,7 +189,7 @@ pub struct Risky {
 
 /// The enabled `P` rows' risky settings. A missing table holds none.
 async fn risks<P: Model + Send>(pool: &Pool, source: LinkSource) -> Result<Vec<Risky>, ExecError> {
-    use super::provider::{int, text};
+    use super::provider::int;
     if !try_table_exists_here(pool, P::SCHEMA.table).await? {
         return Ok(Vec::new());
     }
@@ -235,13 +243,13 @@ async fn risks<P: Model + Send>(pool: &Pool, source: LinkSource) -> Result<Vec<R
             push(Risk::UnpinnedDirectoryClaims);
         }
         let signs_up = text(r.get("signup_mode"))
-            .and_then(|m| m.parse::<super::policy::SignupMode>().ok())
-            .is_some_and(|m| m >= super::policy::SignupMode::Allowlist);
+            .and_then(|m| m.parse::<SignupMode>().ok())
+            .is_some_and(|m| m >= SignupMode::Allowlist);
         if source == LinkSource::Shared && signs_up {
             push(Risk::SharedSignup);
         }
         #[cfg(feature = "tenancy")]
-        if crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser)
+        if grants::replaced(HolderKind::TenantUser)
             && (set("default_roles") || set("role_claims") || claims_set(r.get("role_map")))
         {
             push(Risk::RolesManagedElsewhere);
@@ -251,8 +259,7 @@ async fn risks<P: Model + Send>(pool: &Pool, source: LinkSource) -> Result<Vec<R
 }
 
 /// Whether a stored JSON map holds an entry.
-fn claims_set(v: Option<&crate::core::SqlValue>) -> bool {
-    use crate::core::SqlValue;
+fn claims_set(v: Option<&SqlValue>) -> bool {
     let parsed = match v {
         Some(SqlValue::Json(j)) => j.clone(),
         Some(SqlValue::String(s)) => serde_json::from_str(s).unwrap_or_default(),
@@ -277,7 +284,7 @@ pub async fn tenant_risks(tenant: &Pool) -> Result<Vec<Risky>, ExecError> {
 async fn override_roles(tenant: &Pool) -> Result<Vec<Risky>, ExecError> {
     use super::policy::SsoSharedOverride;
     use crate::sql::FetcherPool as _;
-    let replaced = crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser);
+    let replaced = grants::replaced(HolderKind::TenantUser);
     if !replaced || !try_table_exists_here(tenant, SsoSharedOverride::SCHEMA.table).await? {
         return Ok(Vec::new());
     }
@@ -301,7 +308,7 @@ async fn override_roles(tenant: &Pool) -> Result<Vec<Risky>, ExecError> {
 /// Driver failures, or a table missing the policy columns.
 #[cfg(all(feature = "tenancy", feature = "admin-sso"))]
 pub async fn shared_risks(registry: &Pool) -> Result<Vec<Risky>, ExecError> {
-    risks::<crate::tenancy::sso::SharedSsoProvider>(registry, LinkSource::Shared).await
+    risks::<SharedSsoProvider>(registry, LinkSource::Shared).await
 }
 
 /// The bare admin's providers with a [`Risk`].
@@ -359,7 +366,7 @@ async fn unlinked<U: Model + Send>(
     {
         return Ok(Vec::new());
     }
-    if !try_table_exists_here(users, super::SsoLink::SCHEMA.table).await? {
+    if !try_table_exists_here(users, SsoLink::SCHEMA.table).await? {
         return Ok(rows);
     }
     let mut out = Vec::new();
@@ -390,9 +397,9 @@ async fn refusing_tenant_users(
     // A provider that signs users up is not stranded.
     let rows = rows
         .into_iter()
-        .filter(|r| r.signup == super::policy::SignupMode::Closed)
+        .filter(|r| r.signup == SignupMode::Closed)
         .collect();
-    for row in unlinked::<crate::auth::User>(rows, tenant).await? {
+    for row in unlinked::<User>(rows, tenant).await? {
         let why = if row.allow_email_link {
             if linkable.is_none() {
                 linkable = Some(crate::tenancy::member_auth::any_email_linkable(tenant).await?);
@@ -428,17 +435,16 @@ pub async fn tenant_providers(tenant: &Pool) -> Result<Vec<Stranded>, ExecError>
 /// under the default rule. None while any landing rule may send them elsewhere.
 #[cfg(feature = "tenancy")]
 async fn console_closed(rows: &[Candidate], tenant: &Pool) -> Result<Vec<Stranded>, ExecError> {
-    use super::provider::text;
     use crate::auth::permissions::{Role, RolePermission, ACCESS_ADMIN_CODENAME};
     use crate::sql::FetcherPool as _;
     let signs_up: Vec<&str> = rows
         .iter()
-        .filter(|r| r.signup >= super::policy::SignupMode::Allowlist)
+        .filter(|r| r.signup >= SignupMode::Allowlist)
         .map(|r| r.slug.as_str())
         .collect();
     // The app's source decides console access, not roles.
     if signs_up.is_empty()
-        || crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser)
+        || grants::replaced(HolderKind::TenantUser)
         || !super::policy::landing::LandingRules::load(tenant, None)
             .await
             .is_empty()
@@ -472,9 +478,7 @@ async fn console_closed(rows: &[Candidate], tenant: &Pool) -> Result<Vec<Strande
         .iter()
         .filter_map(|r| {
             let slug = text(r.get("slug"))?;
-            let roles =
-                super::policy::RoleNames::parse_opt(text(r.get("default_roles")).as_deref())
-                    .unwrap_or_default();
+            let roles = super::policy::RoleNames::stored(text(r.get("default_roles")).as_deref());
             let closed = signs_up.contains(&slug.as_str())
                 && !claims_set(r.get("role_map"))
                 && !roles.names().iter().any(|n| granting.contains(n));
@@ -496,7 +500,7 @@ impl SharedProviders {
     /// # Errors
     /// Driver failures.
     pub async fn load(registry: &Pool) -> Result<Self, ExecError> {
-        candidates::<crate::tenancy::sso::SharedSsoProvider>(registry, LinkSource::Shared)
+        candidates::<SharedSsoProvider>(registry, LinkSource::Shared)
             .await
             .map(Self)
     }
@@ -528,7 +532,7 @@ pub async fn shared_providers(
 #[cfg(feature = "admin-sso")]
 pub async fn admin_providers(pool: &Pool) -> Result<Vec<String>, ExecError> {
     let rows = candidates::<super::SsoProvider>(pool, LinkSource::Admin).await?;
-    let rows = unlinked::<crate::admin::AdminUser>(rows, pool).await?;
+    let rows = unlinked::<AdminUser>(rows, pool).await?;
     Ok(rows.into_iter().map(|c| c.slug).collect())
 }
 
@@ -539,21 +543,20 @@ async fn stale_links<U: Model + crate::sql::DecodeModel + Send>(
     sources: &[LinkSource],
     joined: fn(&U) -> Option<(i64, chrono::DateTime<chrono::Utc>)>,
 ) -> Result<usize, ExecError> {
-    use crate::core::SqlValue;
     use crate::sql::FetcherPool as _;
-    if !try_table_exists_here(pool, super::SsoLink::SCHEMA.table).await?
+    if !try_table_exists_here(pool, SsoLink::SCHEMA.table).await?
         || !try_table_exists_here(pool, U::SCHEMA.table).await?
     {
         return Ok(0);
     }
     let names = sources.iter().map(|s| SqlValue::from(s.as_str())).collect();
-    let links = super::SsoLink::objects()
+    let links = SsoLink::objects()
         .filter("provider_source__in", SqlValue::List(names))
         .fetch(pool)
         .await?;
     let ids: std::collections::BTreeSet<i64> = links.iter().map(|l| l.user_id).collect();
     let ids: Vec<i64> = ids.into_iter().collect();
-    let mut since = std::collections::HashMap::new();
+    let mut since = HashMap::new();
     for chunk in ids.chunks(crate::query::list_params::MAX_IN_VALUES) {
         let list = chunk.iter().copied().map(SqlValue::I64).collect();
         let users = QuerySet::<U>::new()
@@ -580,7 +583,7 @@ async fn stale_links<U: Model + crate::sql::DecodeModel + Send>(
 #[cfg(feature = "tenancy")]
 pub async fn tenant_stale_links(tenant: &Pool) -> Result<usize, ExecError> {
     let sources = [LinkSource::Tenant, LinkSource::Shared, LinkSource::App];
-    stale_links::<crate::auth::User>(tenant, &sources, |u| {
+    stale_links::<User>(tenant, &sources, |u| {
         Some((u.id.get().copied()?, u.joined()?))
     })
     .await
@@ -592,7 +595,7 @@ pub async fn tenant_stale_links(tenant: &Pool) -> Result<usize, ExecError> {
 /// Driver failures.
 #[cfg(feature = "admin-sso")]
 pub async fn admin_stale_links(pool: &Pool) -> Result<usize, ExecError> {
-    stale_links::<crate::admin::AdminUser>(pool, &[LinkSource::Admin], |u| {
+    stale_links::<AdminUser>(pool, &[LinkSource::Admin], |u| {
         Some((u.id.get().copied()?, u.joined()?))
     })
     .await

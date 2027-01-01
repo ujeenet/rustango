@@ -14,7 +14,7 @@ use std::time::Duration;
 use rustango::cache::db_backend::PURGE_BATCH;
 use rustango::cache::{Cache, DatabaseCache};
 use rustango::core::SqlValue;
-use rustango::sql::{raw_execute_pool, raw_query_pool, Pool};
+use rustango::sql::{raw_execute_pool, raw_query_pool, DialectKind, Pool};
 use rustango::testkit::assertions::QueryCounter;
 use rustango::tri_dialect_test;
 
@@ -213,14 +213,12 @@ async fn row_count(pool: &Pool, table: &str) -> i64 {
 
 async fn index_count(pool: &Pool, index: String) -> i64 {
     let sql = match pool.dialect().kind() {
-        rustango::sql::DialectKind::Postgres => {
-            "SELECT COUNT(*) FROM pg_indexes WHERE indexname = $1"
-        }
-        rustango::sql::DialectKind::Mysql => {
+        DialectKind::Postgres => "SELECT COUNT(*) FROM pg_indexes WHERE indexname = $1",
+        DialectKind::Mysql => {
             "SELECT COUNT(*) FROM information_schema.statistics \
              WHERE table_schema = DATABASE() AND index_name = ?"
         }
-        rustango::sql::DialectKind::Sqlite => {
+        DialectKind::Sqlite => {
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?"
         }
         _ => unreachable!("unhandled variant"),

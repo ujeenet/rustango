@@ -179,6 +179,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::errors` | An error-page template that failed to render, or a template dir that did not load |
 | `rustango::http` | A failed renewal of an outgoing API's access token |
 | `rustango::http::errors` | A framework error rendered in the app's error format (`debug`) |
+| `rustango::auth` | An audit row of an account action, such as a password change, that was not written |
 | `rustango::auth_flows` | Single-use auth links refused by the cache |
 | `rustango::aead` | A blank previous secret key, or a dev secret key that cannot be saved |
 | `rustango::hmac_auth` | HMAC request auth setup |
@@ -219,9 +220,11 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::sso::landing` | SSO landing rules: a skipped rule (id and tenant only) or an unreadable rules table |
 | `rustango::stamped_cache` | `StampedCache`: the shared cache failed, or an invalidation was lost |
 | `rustango::static_files` | Static-file mounts |
+| `rustango::storage` | Disks from the settings: an S3 disk without keys |
 | `rustango::template_views` | Template-backed views |
 | `rustango::tenancy` | Tenancy, general |
 | `rustango::tenancy::admin` | Tenant admin |
+| `rustango::tenancy::audit` | Tenant changes that could not be written to the audit log |
 | `rustango::tenancy::decommission` | Tenant decommission and purge |
 | `rustango::tenancy::first_admin` | A new tenant's first admin and its link |
 | `rustango::tenancy::login` | Tenant user sign-in field and email checks |

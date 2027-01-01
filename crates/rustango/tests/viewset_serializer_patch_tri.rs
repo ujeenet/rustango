@@ -9,11 +9,13 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
 use rustango::api::viewset::{OwnedBy, ViewSet};
 use rustango::auth::Principal;
 use rustango::core::Model as _;
+use rustango::forms::FormErrors;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
-use rustango::{tri_dialect_test, Model, Serializer};
+use rustango::{sql, tri_dialect_test, Model, Serializer};
 use serde_json::Value;
 use tower::ServiceExt as _;
 
@@ -44,8 +46,8 @@ struct SpanSerializer {
 }
 
 impl SpanSerializer {
-    fn ordered(&self) -> Result<(), rustango::forms::FormErrors> {
-        let mut e = rustango::forms::FormErrors::default();
+    fn ordered(&self) -> Result<(), FormErrors> {
+        let mut e = FormErrors::default();
         if self.lo > self.hi {
             e.add_non_field(format!("lo {} > hi {}", self.lo, self.hi));
             return Err(e);
@@ -68,18 +70,50 @@ impl SpanSerializer {
     }
 }
 
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "vs_patch_ration")]
+#[rustango(app = "vs_patch_tri")]
+pub struct Ration {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 50)]
+    pub name: String,
+    #[rustango(default = "5")]
+    pub amount: i64,
+}
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Ration)]
+struct RationSerializer {
+    #[serializer(read_only)]
+    pub id: Auto<i64>,
+    pub name: String,
+    #[serializer(source = "amount", min = 1, validate = "odd")]
+    pub size: i64,
+}
+
+impl RationSerializer {
+    fn odd(n: &i64) -> Result<(), String> {
+        if n % 2 == 0 {
+            return Err("must be odd".to_owned());
+        }
+        Ok(())
+    }
+}
+
 async fn setup(pool: &Pool) {
+    rustango::testkit::matrix::fresh_table::<Ration>(pool).await;
     rustango::testkit::matrix::fresh_table::<Span>(pool).await;
 }
 
-fn plain(pool: &Pool) -> axum::Router {
+fn plain(pool: &Pool) -> Router {
     ViewSet::for_model(Span::SCHEMA, &["id", "owner_id", "lo", "hi", "note"])
         .allow_anonymous()
         .serializer::<SpanSerializer>()
         .router("/spans", pool.clone())
 }
 
-fn owned(pool: &Pool) -> axum::Router {
+fn owned(pool: &Pool) -> Router {
     ViewSet::for_model(Span::SCHEMA, &["id", "owner_id", "lo", "hi", "note"])
         .allow_anonymous()
         .serializer::<SpanSerializer>()
@@ -88,7 +122,7 @@ fn owned(pool: &Pool) -> axum::Router {
 }
 
 async fn send(
-    app: &axum::Router,
+    app: &Router,
     method: Method,
     uri: &str,
     body: &str,
@@ -208,13 +242,13 @@ async fn patch_checks_the_row_it_overwrites(pool: &Pool) {
     use rustango::core::{Assignment, Filter, Op, SqlValue, UpdateQuery, WhereExpr};
     let id = seed(pool, 1, 1, 10).await;
     // A concurrent writer holds the row: lo 1 -> 8, not committed yet.
-    let mut tx = rustango::sql::transaction_pool(pool).await.expect("begin");
+    let mut tx = sql::transaction_pool(pool).await.expect("begin");
     let write = UpdateQuery::new(
         Span::SCHEMA,
         vec![Assignment::new("lo", SqlValue::I64(8))],
         WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
     );
-    rustango::sql::update_tx(&write, &mut tx)
+    sql::update_tx(&write, &mut tx)
         .await
         .expect("concurrent write");
     let app = plain(pool);
@@ -229,6 +263,21 @@ async fn patch_checks_the_row_it_overwrites(pool: &Pool) {
     assert_eq!(stored(pool, id).await, (1, 8, 10));
 }
 
+/// The rules read 0 for a field left to its column default, and refused it.
+async fn create_leaves_an_omitted_field_to_its_default(pool: &Pool) {
+    let app = ViewSet::for_model(Ration::SCHEMA, &["id", "name", "amount"])
+        .allow_anonymous()
+        .serializer::<RationSerializer>()
+        .router("/rations", pool.clone());
+    let post = |body: &'static str| send(&app, Method::POST, "/rations", body, None);
+    let (status, v) = post(r#"{"name":"a"}"#).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    assert_eq!(v["size"], 5, "{v}");
+    let (status, v) = post(r#"{"name":"b","size":0}"#).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert!(v["details"]["size"].is_array(), "{v}");
+}
+
 // A file database: in-memory SQLite blocks the stale read this test needs.
 tri_dialect_test! {
     setup: setup,
@@ -241,5 +290,6 @@ tri_dialect_test! {
         patch_missing_pk_is_404,
         patch_wrong_type_is_a_field_error,
         put_validates_every_field,
+        create_leaves_an_omitted_field_to_its_default,
     ],
 }

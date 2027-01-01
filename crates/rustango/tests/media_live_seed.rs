@@ -17,6 +17,7 @@
 //!     cargo test -p rustango --test media_live_seed -- --ignored --nocapture
 //! ```
 
+use std::env;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,12 +29,12 @@ use rustango::storage::{BoxedStorage, StorageRegistry};
 #[ignore = "seed test that LEAVES MEDIA ROWS + S3 OBJECTS BEHIND"]
 #[tokio::test]
 async fn seed_media_rows_for_inspection() {
-    let url = std::env::var("DATABASE_URL").expect("set DATABASE_URL");
-    let key = std::env::var("RUSTANGO_S3_TEST_KEY").expect("set RUSTANGO_S3_TEST_KEY");
-    let secret = std::env::var("RUSTANGO_S3_TEST_SECRET").expect("set RUSTANGO_S3_TEST_SECRET");
-    let bucket = std::env::var("RUSTANGO_S3_TEST_BUCKET").expect("set RUSTANGO_S3_TEST_BUCKET");
-    let endpoint = std::env::var("RUSTANGO_S3_TEST_ENDPOINT").ok();
-    let region = std::env::var("RUSTANGO_S3_TEST_REGION").unwrap_or_else(|_| "us-east-1".into());
+    let url = env::var("DATABASE_URL").expect("set DATABASE_URL");
+    let key = env::var("RUSTANGO_S3_TEST_KEY").expect("set RUSTANGO_S3_TEST_KEY");
+    let secret = env::var("RUSTANGO_S3_TEST_SECRET").expect("set RUSTANGO_S3_TEST_SECRET");
+    let bucket = env::var("RUSTANGO_S3_TEST_BUCKET").expect("set RUSTANGO_S3_TEST_BUCKET");
+    let endpoint = env::var("RUSTANGO_S3_TEST_ENDPOINT").ok();
+    let region = env::var("RUSTANGO_S3_TEST_REGION").unwrap_or_else(|_| "us-east-1".into());
 
     let pool = PgPool::connect(&url).await.expect("connect");
     rustango::testkit::migrate_framework(&rustango::sql::Pool::Postgres(pool.clone()))

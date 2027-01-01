@@ -1,5 +1,6 @@
 //! Field-level `#[rustango(...)]` attributes.
 
+use super::index_method;
 use crate::model::attrs::container::model_attrs;
 use crate::model::relations::NO_REVERSE_ACCESSOR;
 use crate::util::parse::{
@@ -552,18 +553,7 @@ pub(crate) fn parse_field_attrs(field: &syn::Field) -> syn::Result<FieldAttrs> {
                             return Ok(());
                         }
                         if inner.path.is_ident("method") {
-                            let s: LitStr = inner.value()?.parse()?;
-                            let v = s.value();
-                            match v.as_str() {
-                                "btree" | "gin" | "gist" | "brin" | "spgist" | "hash" | "bloom" => {
-                                    out.index_method = v;
-                                }
-                                other => {
-                                    return Err(inner.error(format!(
-                                        "unknown index method `{other}` (supported: btree, gin, gist, brin, spgist, hash, bloom)",
-                                    )));
-                                }
-                            }
+                            out.index_method = index_method(&inner.value()?.parse()?)?;
                             return Ok(());
                         }
                         Err(inner.error(

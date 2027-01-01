@@ -23,6 +23,7 @@
 
 #[cfg(any(feature = "postgres", feature = "sqlite", feature = "mysql"))]
 mod scenarios {
+    use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Mutex;
@@ -74,8 +75,8 @@ mod scenarios {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let mut dir = std::env::temp_dir();
         dir.push(format!("rustango_progress_dir_{}_{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
         for m in migs {
             file::write(&dir.join(format!("{}.json", m.name)), m).unwrap();
         }
@@ -169,7 +170,7 @@ mod scenarios {
             rec.trace()
         );
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// `Planned` is emitted even when there is nothing to do, so a
@@ -189,7 +190,7 @@ mod scenarios {
         assert!(applied.is_empty(), "nothing should be pending");
         assert_eq!(rec.trace(), vec!["planned:0"]);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A failure names the migration that died and stops there — the
@@ -229,7 +230,7 @@ mod scenarios {
         };
         assert_eq!(error, err.to_string());
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The table [`check_faked_is_distinguishable`] migrates. The
@@ -271,7 +272,7 @@ mod scenarios {
             rec.trace()
         );
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The silent path is the one every pre-existing caller takes, and
@@ -302,12 +303,13 @@ mod scenarios {
         assert_eq!(names(&quiet), names(&loud));
         assert_eq!(names(&loud), vec!["0001_a", "0002_b"]);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 
 #[cfg(feature = "sqlite")]
 mod sqlite_live {
+    use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -323,7 +325,7 @@ mod sqlite_live {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let mut path = std::env::temp_dir();
         path.push(format!("rustango_progress_{}_{n}.db", std::process::id()));
-        let _ = std::fs::remove_file(&path);
+        let _ = fs::remove_file(&path);
         let url = format!("sqlite:{}?mode=rwc", path.display());
         let sq = rustango::sql::SqlitePool::connect(&url)
             .await
@@ -333,7 +335,7 @@ mod sqlite_live {
 
     fn cleanup(pool: Pool, path: &PathBuf) {
         drop(pool);
-        let _ = std::fs::remove_file(path);
+        let _ = fs::remove_file(path);
     }
 
     #[tokio::test]
@@ -384,6 +386,7 @@ mod sqlite_live {
 
 #[cfg(feature = "postgres")]
 mod pg_live {
+    use rustango::testkit::sql;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::OnceLock;
 
@@ -415,17 +418,14 @@ mod pg_live {
         // previous run left, including the ledger, so `pending` is the
         // whole chain again.
         for t in ["a", "b", "c", "none", "dup", "pre", "s1", "s2"] {
-            let _ = rustango::testkit::sql::query(&format!(
-                "DROP TABLE IF EXISTS {prefix}_{t} CASCADE"
-            ))
-            .execute(&pg)
-            .await;
+            let _ = sql::query(&format!("DROP TABLE IF EXISTS {prefix}_{t} CASCADE"))
+                .execute(&pg)
+                .await;
         }
         for ledger in ["__rustango_migrations__", scenarios::SYSTEM_LEDGER] {
-            let _ =
-                rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {ledger} CASCADE"))
-                    .execute(&pg)
-                    .await;
+            let _ = sql::query(&format!("DROP TABLE IF EXISTS {ledger} CASCADE"))
+                .execute(&pg)
+                .await;
         }
         Some(Pool::Postgres(pg))
     }
@@ -479,7 +479,7 @@ mod pg_live {
         let Pool::Postgres(pg) = &pool else {
             unreachable!("fresh_pool builds a postgres pool")
         };
-        rustango::testkit::sql::query(&format!("CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY)"))
+        sql::query(&format!("CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY)"))
             .execute(pg)
             .await
             .expect("pre-create");
@@ -489,6 +489,7 @@ mod pg_live {
 
 #[cfg(feature = "mysql")]
 mod mysql_live {
+    use rustango::testkit::sql;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::OnceLock;
 
@@ -515,12 +516,12 @@ mod mysql_live {
             .await
             .unwrap_or_else(|e| panic!("MYSQL_TEST_URL is set but unreachable ({url}): {e}"));
         for t in ["a", "b", "c", "none", "dup", "pre", "s1", "s2"] {
-            let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{prefix}_{t}`"))
+            let _ = sql::query(&format!("DROP TABLE IF EXISTS `{prefix}_{t}`"))
                 .execute(&my)
                 .await;
         }
         for ledger in ["__rustango_migrations__", scenarios::SYSTEM_LEDGER] {
-            let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{ledger}`"))
+            let _ = sql::query(&format!("DROP TABLE IF EXISTS `{ledger}`"))
                 .execute(&my)
                 .await;
         }
@@ -576,7 +577,7 @@ mod mysql_live {
         let Pool::Mysql(my) = &pool else {
             unreachable!("fresh_pool builds a mysql pool")
         };
-        rustango::testkit::sql::query(&format!(
+        sql::query(&format!(
             "CREATE TABLE `{table}` (id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY)"
         ))
         .execute(my)

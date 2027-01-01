@@ -7,6 +7,7 @@ use axum::routing::get;
 use axum::Router;
 use rustango::manage::Cli;
 use rustango::sql::Pool;
+use std::{env, fs};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 async fn get_status(addr: &str, path: &str) -> Option<String> {
@@ -22,7 +23,7 @@ async fn get_status(addr: &str, path: &str) -> Option<String> {
 
 #[tokio::test]
 async fn api_handler_extracts_the_sql_pool_on_postgres() {
-    if std::env::var("DATABASE_URL").is_err() {
+    if env::var("DATABASE_URL").is_err() {
         return;
     }
     let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -31,8 +32,8 @@ async fn api_handler_extracts_the_sql_pool_on_postgres() {
         .unwrap()
         .port();
     let addr = format!("127.0.0.1:{port}");
-    let dir = std::env::temp_dir().join(format!("rgo_api_pool_{port}"));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = env::temp_dir().join(format!("rgo_api_pool_{port}"));
+    fs::create_dir_all(&dir).unwrap();
     let api = Router::new().route(
         "/pool",
         get(|Extension(_p): Extension<Pool>| async { "ok" }),
@@ -61,6 +62,6 @@ async fn api_handler_extracts_the_sql_pool_on_postgres() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     assert_eq!(status.as_deref(), Some("HTTP/1.1 200 OK"));
 }

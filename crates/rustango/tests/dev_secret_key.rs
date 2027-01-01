@@ -4,21 +4,24 @@
 
 #![cfg(feature = "tenancy")]
 
+use rustango::tenancy;
 use rustango::tenancy::SecretsResolver as _;
+use std::env;
+use tokio::sync::Mutex;
 
-static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static ENV: Mutex<()> = Mutex::const_new(());
 
 #[tokio::test]
 async fn only_the_dev_tier_seals_without_the_env_var() {
     let _g = ENV.lock().await;
-    std::env::remove_var("RUSTANGO_SECRET_KEY");
-    std::env::set_var("RUSTANGO_ENV", "prod");
+    env::remove_var("RUSTANGO_SECRET_KEY");
+    env::set_var("RUSTANGO_ENV", "prod");
     assert!(
-        rustango::tenancy::seal("postgres://u:p@h/db").is_err(),
+        tenancy::seal("postgres://u:p@h/db").is_err(),
         "prod sealed with a key nobody set"
     );
-    std::env::set_var("RUSTANGO_ENV", "dev");
-    let sealed = rustango::tenancy::seal("postgres://u:p@h/db").expect("dev seals");
+    env::set_var("RUSTANGO_ENV", "dev");
+    let sealed = tenancy::seal("postgres://u:p@h/db").expect("dev seals");
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .find(|d| d.join("Cargo.lock").is_file())
@@ -30,5 +33,5 @@ async fn only_the_dev_tier_seals_without_the_env_var() {
         .await
         .expect("opens");
     assert_eq!(open, "postgres://u:p@h/db");
-    std::env::remove_var("RUSTANGO_ENV");
+    env::remove_var("RUSTANGO_ENV");
 }

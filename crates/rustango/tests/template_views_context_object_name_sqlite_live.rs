@@ -14,7 +14,7 @@ use http_body_util::BodyExt;
 use rustango::core::Model as _;
 use rustango::sql::{Auto, Pool};
 use rustango::templates::views::{DetailView, ListView};
-use rustango::Model;
+use rustango::{sql, Model};
 use tera::Tera;
 use tower::ServiceExt;
 
@@ -32,7 +32,7 @@ pub struct CtxPost {
 
 async fn fresh_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE ctx_post (
             id    INTEGER PRIMARY KEY AUTOINCREMENT,
             title TEXT NOT NULL,
@@ -43,7 +43,7 @@ async fn fresh_pool() -> Pool {
     )
     .await
     .expect("create");
-    rustango::sql::raw_execute_pool("INSERT INTO ctx_post (id, title, slug) VALUES (1, 'Hello', 'hello'), (2, 'World', 'world')", Vec::new(), &pool)
+    sql::raw_execute_pool("INSERT INTO ctx_post (id, title, slug) VALUES (1, 'Hello', 'hello'), (2, 'World', 'world')", Vec::new(), &pool)
     .await
     .expect("seed");
     pool

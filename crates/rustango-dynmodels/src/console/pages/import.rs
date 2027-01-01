@@ -1,6 +1,7 @@
 //! Rows from a CSV file: upload it, choose its columns, look, and let a job
 //! save them.
 
+use chrono::Duration;
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Multipart};
@@ -26,15 +27,16 @@ const SHOWN: usize = 5;
 /// Problems on one page.
 const TOLD: usize = 20;
 /// An import that says nothing for so long has lost its worker.
-const SILENT: chrono::Duration = chrono::Duration::minutes(10);
+const SILENT: Duration = Duration::minutes(10);
 /// What a form has around its file.
 const AROUND: usize = 64 << 10;
 
 /// `n` bytes for people.
-fn size_text(n: usize) -> String {
+pub(super) fn size_text(n: usize) -> String {
     match n {
-        n if n >= 1 << 20 => format!("{} MB", n >> 20),
-        n if n >= 1 << 10 => format!("{} KB", n >> 10),
+        // From here on the nearest KB would be 1024.
+        n if n >= (1 << 20) - (1 << 9) => format!("{} MB", (n + (1 << 19)) >> 20),
+        n if n >= 1 << 10 => format!("{} KB", (n + (1 << 9)) >> 10),
         n => format!("{n} bytes"),
     }
 }
@@ -112,10 +114,10 @@ impl Rows {
     }
 
     async fn upload_form(self, wrong: Option<Wrong>) -> Answer {
-        let recent = DynUpload::objects()
+        let recent = self
+            .page
+            .own_uploads()
             .where_(DynUpload::table_id.eq(id_of(&self.row)))
-            .where_(DynUpload::who.eq(name_of(self.page.who.as_ref())))
-            .order_by(&[("id", true)])
             .limit(10)
             .fetch(self.page.pool())
             .await
@@ -125,7 +127,7 @@ impl Rows {
             .map(|u| {
                 json!({
                     "name": u.name, "url": self.url_of(u), "state": state_text(u.state),
-                    "at": u.created_at.get().map(|t| t.format("%Y-%m-%d %H:%M").to_string()),
+                    "at": u.created_at.get().map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()),
                 })
             })
             .collect();

@@ -1,6 +1,7 @@
 //! Single-row writes on a [`DynModel`], from JSON objects read as a JSON
 //! write body: typed per field, no form-string coercion.
 
+use rustango::forms::FormError;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -18,10 +19,10 @@ use rustango::sql::{ExecError, Pool, ReusableExecutor, SqlExecutor};
 type Write<'a, T> = Pin<Box<dyn Future<Output = Result<T, DynModelError>> + Send + 'a>>;
 
 /// A parsed JSON fraction went through an f64: a decimal takes it as text.
-fn exact_decimal(f: &FieldSchema, v: &Value) -> Result<(), rustango::forms::FormError> {
+fn exact_decimal(f: &FieldSchema, v: &Value) -> Result<(), FormError> {
     match v {
         Value::Number(n) if f.ty == rustango::core::FieldType::Decimal && n.is_f64() => {
-            Err(rustango::forms::FormError::Parse {
+            Err(FormError::Parse {
                 field: f.name.to_owned(),
                 ty: "decimal",
                 value: n.to_string(),
@@ -192,7 +193,7 @@ impl DynModel {
                 && !key.auto
                 && !members.has(key)
             {
-                return Err(rustango::forms::FormError::Missing {
+                return Err(FormError::Missing {
                     field: key.name.to_owned(),
                 }
                 .into());
@@ -204,7 +205,9 @@ impl DynModel {
             let q = InsertQuery::new(self.schema, columns, values);
             let pk = self.on(exec.again())?.insert(q, key).await;
             let pk = pk.map_err(|e| self.refused(e))?;
+            // The values may set the soft-delete mark.
             self.objects()
+                .every_row()
                 .filter(key.name, pk)
                 .first_on(exec.again())
                 .await?
@@ -248,16 +251,17 @@ impl DynModel {
             let where_clause = self.by_pk(pk.clone())?;
             // A patch that moves the key reads the row back by its new one.
             let read_pk = members.read(key)?.unwrap_or(pk);
+            let mut rows = self.objects();
             if !set.is_empty() {
                 let q = UpdateQuery::new(self.schema, set, where_clause);
                 let done = self.on(exec.again())?.update(&q).await;
-                done.map_err(|e| self.refused(e))?;
+                if done.map_err(|e| self.refused(e))? == 0 {
+                    return Ok(None);
+                }
+                // The patch may have set the soft-delete mark.
+                rows = rows.every_row();
             }
-            Ok(self
-                .objects()
-                .filter(key.name, read_pk)
-                .first_on(exec.again())
-                .await?)
+            rows.filter(key.name, read_pk).first_on(exec.again()).await
         })
     }
 

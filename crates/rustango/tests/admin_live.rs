@@ -8,8 +8,10 @@
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
-use rustango::migrate;
-use rustango::sql::sqlx;
+use rustango::admin::Builder;
+use rustango::sql::{sqlx, PgPool};
+use rustango::{admin, migrate};
+use std::sync::OnceLock;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
@@ -78,13 +80,13 @@ pub struct AdminShowcase {
 }
 
 fn live_lock() -> &'static Mutex<()> {
-    static M: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    Some(rustango::sql::PgPool::connect(&url).await.expect("connect"))
+    Some(PgPool::connect(&url).await.expect("connect"))
 }
 
 async fn body_string(resp: axum::response::Response) -> String {
@@ -99,7 +101,7 @@ fn detail_value<'a>(body: &'a str, label: &str) -> Option<&'a str> {
     Some(dd.split_once("</dd>")?.0.trim())
 }
 
-async fn seed(pool: &rustango::sql::PgPool) {
+async fn seed(pool: &PgPool) {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
     for user in [
@@ -128,7 +130,7 @@ async fn index_lists_registered_models() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
         .await
@@ -156,7 +158,7 @@ async fn table_view_renders_seeded_rows() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -200,7 +202,7 @@ async fn table_view_empty_table_says_no_rows() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -225,7 +227,7 @@ async fn table_view_unknown_table_returns_404() {
         return;
     };
 
-    let app = rustango::admin::router(pool);
+    let app = admin::router(pool);
     let response = app
         .oneshot(
             Request::builder()
@@ -263,7 +265,7 @@ async fn html_escapes_user_provided_strings() {
     .await
     .unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -306,7 +308,7 @@ async fn detail_view_renders_full_row() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -349,7 +351,7 @@ async fn detail_view_unknown_pk_returns_404() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -374,7 +376,7 @@ async fn detail_view_unparseable_pk_returns_400() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -398,7 +400,7 @@ async fn create_form_shows_one_input_per_field() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -447,7 +449,7 @@ async fn create_form_for_auto_pk_omits_id_input() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -486,7 +488,7 @@ async fn create_submit_for_auto_pk_assigns_pk_and_redirects() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(form_request(
             Method::POST,
@@ -538,7 +540,7 @@ async fn create_submit_inserts_row_and_redirects() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     // `_continue=1` keeps the historical "redirect to the
     // freshly-created row" behaviour. The default `Save` button now
     // sends users to the list view.
@@ -581,7 +583,7 @@ async fn create_submit_unchecked_checkbox_is_false() {
     migrate::apply_all(&pool.clone().into()).await.unwrap();
 
     // Browser omits unchecked checkbox keys entirely.
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(form_request(
             Method::POST,
@@ -611,7 +613,7 @@ async fn create_submit_validation_error_re_renders_form() {
     migrate::apply_all(&pool.clone().into()).await.unwrap();
 
     // age=200 violates the max=150 bound.
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(form_request(
             Method::POST,
@@ -641,7 +643,7 @@ async fn edit_form_pre_populates_with_pk_readonly() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -682,7 +684,7 @@ async fn edit_submit_updates_row_and_redirects() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     // Assert the historical "stay on the row" behaviour via
     // an explicit `_continue=1`. The bare `_save` button now sends
     // users back to the list view.
@@ -718,7 +720,7 @@ async fn delete_submit_removes_row_and_redirects() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(form_request(Method::POST, "/admin_user/1/delete", ""))
         .await
@@ -748,7 +750,7 @@ async fn list_view_has_new_link_and_per_row_view_link() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -777,7 +779,7 @@ async fn list_view_has_new_link_and_per_row_view_link() {
 
 // ============================================================ pagination
 
-async fn seed_n(pool: &rustango::sql::PgPool, n: i64) {
+async fn seed_n(pool: &PgPool, n: i64) {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
     for i in 1..=n {
@@ -801,7 +803,7 @@ async fn list_view_pages_at_50_rows_per_page() {
     };
     seed_n(&pool, 60).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -838,7 +840,7 @@ async fn list_view_page_2_shows_remaining_rows() {
     };
     seed_n(&pool, 60).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -874,7 +876,7 @@ async fn list_view_no_pager_when_under_one_page() {
     };
     seed_n(&pool, 5).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -901,7 +903,7 @@ async fn unprotected_router_lets_requests_through() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
         .await
@@ -919,8 +921,8 @@ async fn protected_router_returns_401_without_credentials() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::protect_with_basic_auth(
-        rustango::admin::router(pool.clone()),
+    let app = admin::protect_with_basic_auth(
+        admin::router(pool.clone()),
         "admin",
         &secrets::password("basic"),
     );
@@ -956,8 +958,8 @@ async fn protected_router_rejects_wrong_credentials() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::protect_with_basic_auth(
-        rustango::admin::router(pool.clone()),
+    let app = admin::protect_with_basic_auth(
+        admin::router(pool.clone()),
         "admin",
         &secrets::password("basic"),
     );
@@ -987,8 +989,8 @@ async fn protected_router_accepts_correct_credentials() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::protect_with_basic_auth(
-        rustango::admin::router(pool.clone()),
+    let app = admin::protect_with_basic_auth(
+        admin::router(pool.clone()),
         "admin",
         &secrets::password("basic"),
     );
@@ -1018,8 +1020,8 @@ async fn protected_router_rejects_malformed_authorization() {
         return;
     };
 
-    let app = rustango::admin::protect_with_basic_auth(
-        rustango::admin::router(pool.clone()),
+    let app = admin::protect_with_basic_auth(
+        admin::router(pool.clone()),
         "admin",
         &secrets::password("basic"),
     );
@@ -1047,9 +1049,7 @@ async fn show_only_filters_index_to_listed_tables() {
     seed(&pool).await;
 
     // Allowlist a non-existent table → admin_user is hidden from the index.
-    let app = rustango::admin::Builder::new(pool.clone())
-        .show_only(["nope"])
-        .build();
+    let app = Builder::new(pool.clone()).show_only(["nope"]).build();
     let response = app
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
         .await
@@ -1075,9 +1075,7 @@ async fn show_only_returns_404_for_filtered_table() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::Builder::new(pool.clone())
-        .show_only(["nope"])
-        .build();
+    let app = Builder::new(pool.clone()).show_only(["nope"]).build();
     let response = app
         .oneshot(
             Request::builder()
@@ -1100,9 +1098,7 @@ async fn show_only_admits_listed_tables() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::Builder::new(pool.clone())
-        .show_only(["admin_user"])
-        .build();
+    let app = Builder::new(pool.clone()).show_only(["admin_user"]).build();
     let response = app
         .oneshot(
             Request::builder()
@@ -1127,9 +1123,7 @@ async fn read_only_hides_new_button_in_list() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::Builder::new(pool.clone())
-        .read_only(["admin_user"])
-        .build();
+    let app = Builder::new(pool.clone()).read_only(["admin_user"]).build();
     let response = app
         .oneshot(
             Request::builder()
@@ -1160,9 +1154,7 @@ async fn read_only_hides_edit_and_delete_on_detail() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::Builder::new(pool.clone())
-        .read_only(["admin_user"])
-        .build();
+    let app = Builder::new(pool.clone()).read_only(["admin_user"]).build();
     let response = app
         .oneshot(
             Request::builder()
@@ -1194,9 +1186,7 @@ async fn read_only_blocks_create_with_403() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::Builder::new(pool.clone())
-        .read_only(["admin_user"])
-        .build();
+    let app = Builder::new(pool.clone()).read_only(["admin_user"]).build();
     let response = app
         .oneshot(form_request(
             Method::POST,
@@ -1223,9 +1213,7 @@ async fn read_only_blocks_update_with_403() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::Builder::new(pool.clone())
-        .read_only(["admin_user"])
-        .build();
+    let app = Builder::new(pool.clone()).read_only(["admin_user"]).build();
     let response = app
         .oneshot(form_request(
             Method::POST,
@@ -1247,9 +1235,7 @@ async fn read_only_blocks_delete_with_403() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::Builder::new(pool.clone())
-        .read_only(["admin_user"])
-        .build();
+    let app = Builder::new(pool.clone()).read_only(["admin_user"]).build();
     let response = app
         .oneshot(form_request(Method::POST, "/admin_user/1/delete", ""))
         .await
@@ -1267,9 +1253,7 @@ async fn read_only_blocks_new_form_with_403() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::Builder::new(pool.clone())
-        .read_only(["admin_user"])
-        .build();
+    let app = Builder::new(pool.clone()).read_only(["admin_user"]).build();
     let response = app
         .oneshot(
             Request::builder()
@@ -1293,7 +1277,7 @@ async fn show_only_and_read_only_compose() {
     seed(&pool).await;
 
     // Both: visible AND read-only.
-    let app = rustango::admin::Builder::new(pool.clone())
+    let app = Builder::new(pool.clone())
         .show_only(["admin_user"])
         .read_only(["admin_user"])
         .build();
@@ -1327,7 +1311,7 @@ async fn show_only_and_read_only_compose() {
 
 // ============================================================ FK display
 
-async fn seed_blog(pool: &rustango::sql::PgPool) {
+async fn seed_blog(pool: &PgPool) {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
     AdminUser {
@@ -1374,7 +1358,7 @@ async fn list_renders_fk_as_link_to_display_value() {
     };
     seed_blog(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -1414,7 +1398,7 @@ async fn detail_renders_fk_as_link_to_display_value() {
     };
     seed_blog(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -1446,9 +1430,7 @@ async fn fk_falls_back_to_raw_when_target_hidden() {
     };
     seed_blog(&pool).await;
 
-    let app = rustango::admin::Builder::new(pool.clone())
-        .show_only(["admin_post"])
-        .build();
+    let app = Builder::new(pool.clone()).show_only(["admin_post"]).build();
     let response = app
         .oneshot(
             Request::builder()
@@ -1494,7 +1476,7 @@ async fn fk_falls_back_to_raw_when_target_row_missing() {
         .await
         .unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -1525,7 +1507,7 @@ async fn list_view_renders_search_box_when_searchable_field_exists() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -1552,7 +1534,7 @@ async fn search_filters_to_matching_rows() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -1583,7 +1565,7 @@ async fn search_is_case_insensitive() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -1610,7 +1592,7 @@ async fn field_filter_keeps_only_matching_rows() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -1639,7 +1621,7 @@ async fn unknown_filter_field_is_silently_ignored() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -1676,7 +1658,7 @@ async fn search_and_filter_compose() {
     .await
     .unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     // ?q=al matches alice + alfred; ?is_active=true narrows to alice.
     let response = app
         .oneshot(
@@ -1730,7 +1712,7 @@ async fn pager_links_preserve_search_and_filters() {
         .unwrap();
     }
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let response = app
         .oneshot(
             Request::builder()
@@ -1755,7 +1737,7 @@ async fn pager_links_preserve_search_and_filters() {
 // Per-model `#[rustango(admin(...))]` attribute drives `list_display`,
 // `search_fields`, `list_per_page`, and `ordering` on the list view.
 
-async fn seed_admin_showcase(pool: &rustango::sql::PgPool) {
+async fn seed_admin_showcase(pool: &PgPool) {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
     for (id, name, color, notes) in [
@@ -1785,7 +1767,7 @@ async fn list_display_attr_renders_only_named_columns() {
     };
     seed_admin_showcase(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let resp = app
         .oneshot(
             Request::builder()
@@ -1821,7 +1803,7 @@ async fn search_fields_attr_filters_by_named_columns() {
     };
     seed_admin_showcase(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let resp = app
         .oneshot(
             Request::builder()
@@ -1849,7 +1831,7 @@ async fn ordering_attr_drives_sort_order() {
     };
     seed_admin_showcase(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let resp = app
         .oneshot(
             Request::builder()
@@ -1881,7 +1863,7 @@ async fn no_admin_attr_falls_back_to_all_scalar_fields() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let resp = app
         .oneshot(
             Request::builder()
@@ -1920,7 +1902,7 @@ async fn sidebar_renders_on_admin_pages() {
     };
     seed(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     for path in ["/", "/admin_user", "/admin_user/1"] {
         let resp = app
             .clone()
@@ -1966,7 +1948,7 @@ async fn list_filter_attr_renders_facet_card_with_distinct_values() {
     };
     seed_admin_showcase(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let resp = app
         .oneshot(
             Request::builder()
@@ -2004,7 +1986,7 @@ async fn list_filter_active_value_highlights_and_filters_rows() {
     };
     seed_admin_showcase(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let resp = app
         .oneshot(
             Request::builder()
@@ -2039,7 +2021,7 @@ async fn actions_attr_renders_action_picker_and_checkboxes() {
     };
     seed_admin_showcase(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let resp = app
         .oneshot(
             Request::builder()
@@ -2077,7 +2059,7 @@ async fn delete_selected_action_removes_named_rows() {
     };
     seed_admin_showcase(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     // `axum::http::Form` doesn't support repeated keys for `Vec` —
     // we simulate the browser's classic form encoding by hand.
     let body = "action=delete_selected&_selected=1&_selected=2".to_owned();
@@ -2124,7 +2106,7 @@ async fn unknown_action_returns_400() {
     };
     seed_admin_showcase(&pool).await;
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let body = "action=nuke_everything&_selected=1".to_owned();
     let resp = app
         .oneshot(
@@ -2202,7 +2184,7 @@ async fn list_filter_renders_fk_target_display_name() {
         .unwrap();
     }
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let resp = app
         .oneshot(
             Request::builder()
@@ -2257,7 +2239,7 @@ async fn fieldsets_render_legend_and_groups_fields() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let resp = app
         .oneshot(
             Request::builder()
@@ -2315,7 +2297,7 @@ async fn readonly_fields_render_input_as_readonly_on_edit() {
     .await
     .unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let resp = app
         .oneshot(
             Request::builder()
@@ -2354,7 +2336,7 @@ async fn readonly_fields_are_skipped_on_update_submit() {
     .await
     .unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     // Note: we deliberately set `created_by=mallory` to attempt the
     // override. The expected outcome is "ignored, server keeps the
     // existing value `alice`".
@@ -2421,7 +2403,7 @@ async fn user_defined_action_runs_via_register_action() {
         .unwrap();
     }
 
-    let app = rustango::admin::Builder::new(pool.clone())
+    let app = Builder::new(pool.clone())
         .register_action(
             "ua_post",
             "publish_selected",
@@ -2484,7 +2466,7 @@ async fn allowlisted_action_without_handler_returns_500() {
     .await
     .unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let body = "action=publish_selected&_selected=1".to_owned();
     let resp = app
         .oneshot(

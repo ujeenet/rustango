@@ -7,11 +7,13 @@
 //! that lives there.
 
 use super::{
-    extract_pk_value, DecodeModel, ExecError, FkPkAccess, HasPkValue, ReusableExecutor,
+    extract_pk_value, Chunked, DecodeModel, ExecError, FkPkAccess, HasPkValue, ReusableExecutor,
     SqlExecutor as _,
 };
-use crate::core::Model;
+use crate::core::{ForeignKeyOf, M2MRelation, Model, Op, QueryError, SqlValue};
+use crate::query::QuerySet;
 use crate::sql::Pool;
+use std::collections::HashMap;
 // Each statement's future is boxed: an `E::Exec` held across an `.await`
 // makes the caller's future not `Send` (a higher-ranked rustc limit).
 use futures_util::FutureExt as _;
@@ -25,8 +27,8 @@ use futures_util::FutureExt as _;
 /// # Errors
 /// [`ExecError`] for schema, SQL-writing, or driver failures.
 pub async fn fetch_with_prefetch<P, C>(
-    parent_qs: crate::query::QuerySet<P>,
-    child_fk: impl crate::core::ForeignKeyOf<C, P>,
+    parent_qs: QuerySet<P>,
+    child_fk: impl ForeignKeyOf<C, P>,
     pool: &Pool,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
 where
@@ -42,8 +44,8 @@ where
 /// # Errors
 /// As [`fetch_with_prefetch`].
 pub async fn fetch_with_prefetch_on<P, C, E>(
-    parent_qs: crate::query::QuerySet<P>,
-    child_fk: impl crate::core::ForeignKeyOf<C, P>,
+    parent_qs: QuerySet<P>,
+    child_fk: impl ForeignKeyOf<C, P>,
     exec: E,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
 where
@@ -51,13 +53,7 @@ where
     P: Model + DecodeModel + HasPkValue,
     C: Model + DecodeModel + FkPkAccess,
 {
-    filtered_on(
-        parent_qs,
-        child_fk.fk_field(),
-        crate::query::QuerySet::<C>::new(),
-        exec,
-    )
-    .await
+    filtered_on(parent_qs, child_fk.fk_field(), QuerySet::<C>::new(), exec).await
 }
 
 /// `fetch_with_prefetch` with a user-supplied **filtered** child
@@ -94,9 +90,9 @@ where
 /// As [`fetch_with_prefetch`]; [`ExecError::InListUnsplittable`] when the
 /// parents exceed one `IN` list and `child_qs` has a limit or offset.
 pub async fn fetch_with_prefetch_filtered<P, C>(
-    parent_qs: crate::query::QuerySet<P>,
-    child_fk: impl crate::core::ForeignKeyOf<C, P>,
-    child_qs: crate::query::QuerySet<C>,
+    parent_qs: QuerySet<P>,
+    child_fk: impl ForeignKeyOf<C, P>,
+    child_qs: QuerySet<C>,
     pool: &Pool,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
 where
@@ -108,9 +104,9 @@ where
 
 /// [`fetch_with_prefetch_filtered`] on any [`ReusableExecutor`].
 async fn filtered_on<P, C, E>(
-    parent_qs: crate::query::QuerySet<P>,
+    parent_qs: QuerySet<P>,
     child_fk_column: &'static str,
-    child_qs: crate::query::QuerySet<C>,
+    child_qs: QuerySet<C>,
     mut exec: E,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
 where
@@ -141,10 +137,10 @@ where
 /// `child_qs` narrowed to rows whose `child_fk_column` is one of `keys`.
 async fn reverse_children<C, E>(
     exec: &mut E,
-    child_qs: &crate::query::QuerySet<C>,
+    child_qs: &QuerySet<C>,
     child_fk_column: &'static str,
-    keys: Vec<crate::core::SqlValue>,
-) -> Result<super::Chunked<C>, ExecError>
+    keys: Vec<SqlValue>,
+) -> Result<Chunked<C>, ExecError>
 where
     E: ReusableExecutor,
     C: Model + DecodeModel,
@@ -153,14 +149,12 @@ where
     let split = batches.len() > 1;
     let mut rows = Vec::new();
     for keys in batches {
-        let narrowed = child_qs.clone().filter_op(
-            child_fk_column,
-            crate::core::Op::In,
-            crate::core::SqlValue::List(keys),
-        );
+        let narrowed = child_qs
+            .clone()
+            .filter_op(child_fk_column, Op::In, SqlValue::List(keys));
         rows.extend(narrowed.fetch_on(exec.again()).boxed().await?);
     }
-    Ok(super::Chunked { rows, split })
+    Ok(Chunked { rows, split })
 }
 
 /// Prefetch the relation `relation` of every parent: a many-to-many or a
@@ -182,7 +176,7 @@ where
 /// an unknown name and [`ExecError::PrefetchTargetMismatch`] when the
 /// relation does not point at `C`.
 pub async fn fetch_with_prefetch_related<P, C>(
-    parent_qs: crate::query::QuerySet<P>,
+    parent_qs: QuerySet<P>,
     relation: &str,
     pool: &Pool,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
@@ -190,7 +184,7 @@ where
     P: Model + DecodeModel + HasPkValue,
     C: Model + DecodeModel + HasPkValue,
 {
-    let child_qs = crate::query::QuerySet::<C>::new();
+    let child_qs = QuerySet::<C>::new();
     fetch_with_prefetch_related_filtered(parent_qs, relation, child_qs, pool).await
 }
 
@@ -200,7 +194,7 @@ where
 /// # Errors
 /// As [`fetch_with_prefetch_related`].
 pub async fn fetch_with_prefetch_related_on<P, C, E>(
-    parent_qs: crate::query::QuerySet<P>,
+    parent_qs: QuerySet<P>,
     relation: &str,
     exec: E,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
@@ -209,7 +203,7 @@ where
     P: Model + DecodeModel + HasPkValue,
     C: Model + DecodeModel + HasPkValue,
 {
-    let child_qs = crate::query::QuerySet::<C>::new();
+    let child_qs = QuerySet::<C>::new();
     related_filtered_on(parent_qs, relation, child_qs, exec).await
 }
 
@@ -219,9 +213,9 @@ where
 /// # Errors
 /// As [`fetch_with_prefetch_related`].
 pub async fn fetch_with_prefetch_related_filtered<P, C>(
-    parent_qs: crate::query::QuerySet<P>,
+    parent_qs: QuerySet<P>,
     relation: &str,
-    child_qs: crate::query::QuerySet<C>,
+    child_qs: QuerySet<C>,
     pool: &Pool,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
 where
@@ -233,9 +227,9 @@ where
 
 /// [`fetch_with_prefetch_related_filtered`] on any [`ReusableExecutor`].
 async fn related_filtered_on<P, C, E>(
-    parent_qs: crate::query::QuerySet<P>,
+    parent_qs: QuerySet<P>,
     relation: &str,
-    child_qs: crate::query::QuerySet<C>,
+    child_qs: QuerySet<C>,
     mut exec: E,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
 where
@@ -259,7 +253,7 @@ where
 pub(crate) async fn prefetch_related_of<P, C, E>(
     parents: &[P],
     relation: &str,
-    child_qs: &crate::query::QuerySet<C>,
+    child_qs: &QuerySet<C>,
     exec: E,
 ) -> Result<Vec<Vec<C>>, ExecError>
 where
@@ -290,7 +284,7 @@ enum Named {
         on: Option<&'static str>,
     },
     /// Targets linked through a junction keyed by the parent's pk.
-    M2m(&'static crate::core::M2MRelation),
+    M2m(&'static M2MRelation),
 }
 
 impl Named {
@@ -306,15 +300,12 @@ impl Named {
             if rel.child_schema.table != C::SCHEMA.table {
                 return Err(mismatch(rel.child_schema.table));
             }
-            let field = C::SCHEMA
-                .field(rel.child_fk_column)
-                .or_else(|| C::SCHEMA.field_by_column(rel.child_fk_column))
-                .ok_or_else(|| {
-                    ExecError::Query(crate::core::QueryError::UnknownField {
-                        model: C::SCHEMA.name,
-                        field: rel.child_fk_column.to_owned(),
-                    })
-                })?;
+            let field = rel.child_fk().ok_or_else(|| {
+                ExecError::Query(QueryError::UnknownField {
+                    model: C::SCHEMA.name,
+                    field: rel.child_fk_column.to_owned(),
+                })
+            })?;
             let on =
                 (Some(rel.self_pk_column) != P::SCHEMA.pk_column()).then_some(rel.self_pk_column);
             return Ok(Self::Reverse {
@@ -329,7 +320,7 @@ impl Named {
             }
             return Ok(Self::M2m(rel));
         }
-        Err(ExecError::Query(crate::core::QueryError::UnknownField {
+        Err(ExecError::Query(QueryError::UnknownField {
             model: P::SCHEMA.name,
             field: relation.to_owned(),
         }))
@@ -341,7 +332,7 @@ impl Named {
     async fn children_of<P, C, E>(
         self,
         parents: &[P],
-        child_qs: &crate::query::QuerySet<C>,
+        child_qs: &QuerySet<C>,
         mut exec: E,
     ) -> Result<Vec<Vec<C>>, ExecError>
     where
@@ -383,16 +374,19 @@ const M2M_ALIAS: &str = "__rustango_m2m";
 /// of `keys`, each target paired with that source: one row per link.
 async fn m2m_children<C, E>(
     exec: &mut E,
-    rel: &'static crate::core::M2MRelation,
-    child_qs: &crate::query::QuerySet<C>,
-    keys: Vec<crate::core::SqlValue>,
-) -> Result<Vec<(crate::core::SqlValue, C)>, ExecError>
+    rel: &'static M2MRelation,
+    child_qs: &QuerySet<C>,
+    keys: Vec<SqlValue>,
+) -> Result<Vec<(SqlValue, C)>, ExecError>
 where
     E: ReusableExecutor,
     C: Model + DecodeModel,
 {
     use crate::core::joins::aliased;
-    use crate::core::{Filter, Join, JoinKind, Op, SqlValue, WhereExpr};
+    use crate::core::Filter;
+    use crate::core::Join;
+    use crate::core::JoinKind;
+    use crate::core::WhereExpr;
     let pk = C::SCHEMA.pk_column().ok_or(ExecError::MissingPrimaryKey {
         table: C::SCHEMA.table,
     })?;
@@ -441,8 +435,8 @@ struct Stitch<C> {
     /// Each parent's index into `keys`; `None` for a NULL key.
     slots: Vec<Option<usize>>,
     /// Each distinct key in first-seen order, with how many parents carry it.
-    keys: Vec<(crate::core::SqlValue, usize)>,
-    at: std::collections::HashMap<StitchKey, usize>,
+    keys: Vec<(SqlValue, usize)>,
+    at: HashMap<StitchKey, usize>,
     /// Per fetch round, the children of each key, by key index.
     rounds: Vec<Vec<Vec<C>>>,
 }
@@ -452,8 +446,8 @@ impl<C> Stitch<C> {
         parents: &[P],
         on: Option<&'static str>,
     ) -> Result<Self, ExecError> {
-        let mut keys: Vec<(crate::core::SqlValue, usize)> = Vec::new();
-        let mut at = std::collections::HashMap::new();
+        let mut keys: Vec<(SqlValue, usize)> = Vec::new();
+        let mut at = HashMap::new();
         let mut slots = Vec::with_capacity(parents.len());
         if !parents.is_empty() {
             P::SCHEMA
@@ -464,7 +458,7 @@ impl<C> Stitch<C> {
         }
         for parent in parents {
             let pk = parent_key(parent, on)?;
-            if matches!(pk, crate::core::SqlValue::Null) {
+            if matches!(pk, SqlValue::Null) {
                 slots.push(None);
                 continue;
             }
@@ -484,7 +478,7 @@ impl<C> Stitch<C> {
     }
 
     /// The keys of the next child fetch; `None` once every copy is read.
-    fn next_keys(&self) -> Option<Vec<crate::core::SqlValue>> {
+    fn next_keys(&self) -> Option<Vec<SqlValue>> {
         let round = self.rounds.len();
         let batch: Vec<_> = self
             .keys
@@ -496,7 +490,7 @@ impl<C> Stitch<C> {
     }
 
     /// The children the last [`Self::next_keys`] read, each with its key.
-    fn push(&mut self, children: Vec<(crate::core::SqlValue, C)>) {
+    fn push(&mut self, children: Vec<(SqlValue, C)>) {
         let mut grouped: Vec<Vec<C>> = std::iter::repeat_with(Vec::new)
             .take(self.keys.len())
             .collect();
@@ -532,8 +526,7 @@ enum StitchKey {
 }
 
 impl StitchKey {
-    fn of(v: &crate::core::SqlValue) -> Self {
-        use crate::core::SqlValue;
+    fn of(v: &SqlValue) -> Self {
         match v {
             SqlValue::I16(n) => Self::Int(i64::from(*n)),
             SqlValue::I32(n) => Self::Int(i64::from(*n)),
@@ -546,9 +539,9 @@ impl StitchKey {
     }
 
     /// [`Self::of`], moving a string in rather than copying it.
-    fn owned(v: crate::core::SqlValue) -> Self {
+    fn owned(v: SqlValue) -> Self {
         match v {
-            crate::core::SqlValue::String(s) => Self::text(s),
+            SqlValue::String(s) => Self::text(s),
             other => Self::of(&other),
         }
     }
@@ -576,16 +569,14 @@ fn canonical_int(s: &str) -> Option<i64> {
 pub fn __reverse_fk_key<P: Model + HasPkValue, C: Model>(
     parent: &P,
     child_fk_column: &str,
-) -> Result<crate::core::SqlValue, ExecError> {
+) -> Result<SqlValue, ExecError> {
     parent_key(parent, target_column::<P, C>(child_fk_column))
 }
 
 /// The parent column `C.child_fk_column` points at, when not `P`'s pk.
 fn target_column<P: Model, C: Model>(child_fk_column: &str) -> Option<&'static str> {
     use crate::core::Relation;
-    let field = C::SCHEMA
-        .field(child_fk_column)
-        .or_else(|| C::SCHEMA.field_by_column(child_fk_column))?;
+    let field = C::SCHEMA.field_by_name_or_column(child_fk_column)?;
     let on = match field.relation? {
         Relation::Fk { on, .. } | Relation::O2O { on, .. } => on,
     };
@@ -596,7 +587,7 @@ fn target_column<P: Model, C: Model>(child_fk_column: &str) -> Option<&'static s
 fn parent_key<P: Model + HasPkValue>(
     parent: &P,
     on: Option<&'static str>,
-) -> Result<crate::core::SqlValue, ExecError> {
+) -> Result<SqlValue, ExecError> {
     match on {
         None => Ok(extract_pk_value(parent)),
         Some(column) => {
@@ -614,7 +605,7 @@ fn parent_key<P: Model + HasPkValue>(
 fn child_key<C: Model + HasPkValue>(
     child: &C,
     column: &'static str,
-) -> Result<crate::core::SqlValue, ExecError> {
+) -> Result<SqlValue, ExecError> {
     child
         .__rustango_column_value(column)
         .ok_or(ExecError::PrefetchColumnUnreadable {
@@ -627,13 +618,13 @@ fn child_key<C: Model + HasPkValue>(
 mod tests {
     use super::{child_key, parent_key, ExecError, HasPkValue, Stitch};
     use crate::core::{Model, ModelSchema, SqlValue};
+    use crate::orm::contenttypes::ContentType;
 
     /// A parent with a hand-written `HasPkValue`, which reads only its pk.
     struct HandWritten;
 
     impl Model for HandWritten {
-        const SCHEMA: &'static ModelSchema =
-            <crate::orm::contenttypes::ContentType as Model>::SCHEMA;
+        const SCHEMA: &'static ModelSchema = <ContentType as Model>::SCHEMA;
     }
 
     impl HasPkValue for HandWritten {
@@ -675,8 +666,7 @@ mod tests {
     struct Keyed(SqlValue);
 
     impl Model for Keyed {
-        const SCHEMA: &'static ModelSchema =
-            <crate::orm::contenttypes::ContentType as Model>::SCHEMA;
+        const SCHEMA: &'static ModelSchema = <ContentType as Model>::SCHEMA;
     }
 
     impl HasPkValue for Keyed {

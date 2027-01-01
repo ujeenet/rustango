@@ -8,11 +8,13 @@ use super::error::TenancyError;
 use super::operation::{OpReporter, OperationStep as Step};
 use super::pools::TenantPools;
 use super::provision_store::{self as store, Fate, KeptList, MediaList, RunText};
+use super::server_admin;
 use crate::core::tenant::{Org, StorageMode};
 use crate::media::Media;
-use crate::sql::{DialectKind, Pool};
+use crate::sql::{DialectKind, ExecError, Pool};
 use crate::storage::StorageRegistry;
 use crate::tenancy::TenantDb;
+use crate::{media, migrate};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
@@ -35,8 +37,8 @@ impl From<String> for Unlisted {
     }
 }
 
-impl From<crate::sql::ExecError> for Unlisted {
-    fn from(e: crate::sql::ExecError) -> Self {
+impl From<ExecError> for Unlisted {
+    fn from(e: ExecError) -> Self {
         if e.is_lock_wait() {
             Self::Locked
         } else {
@@ -268,7 +270,7 @@ async fn read<DB: TenantDb>(
         let exists = |table: &'static str| {
             let pool = &pool;
             async move {
-                crate::migrate::try_table_exists_here(pool, table)
+                migrate::try_table_exists_here(pool, table)
                     .await
                     .map_err(|e| Unlisted::Other(e.to_string()))
             }
@@ -287,14 +289,12 @@ async fn read<DB: TenantDb>(
         let mut conn = pool.acquire().await?;
         let rows: Vec<Media> = if conn.dialect().kind() == DialectKind::Postgres {
             // The wait ends with the transaction, also behind a pooler.
-            let mut tx = super::server_admin::drop_lock_wait()
-                .begin(&mut conn)
-                .await?;
+            let mut tx = server_admin::drop_lock_wait().begin(&mut conn).await?;
             let rows = Media::objects().fetch_on(&mut tx).await?;
             tx.commit().await?;
             rows
         } else {
-            super::server_admin::bound_lock_waits(&mut conn).await?;
+            server_admin::bound_lock_waits(&mut conn).await?;
             Media::objects().fetch_on(&mut conn).await?
         };
         let pending = rows
@@ -353,7 +353,7 @@ async fn delete_file(
     let Some(d) = storage.disk(disk) else {
         return Err(Failed::Unasked(format!("unknown disk `{disk}`")));
     };
-    let key = crate::media::generated_key(key).map_err(|e| Failed::Unasked(e.to_string()))?;
+    let key = media::generated_key(key).map_err(|e| Failed::Unasked(e.to_string()))?;
     match tokio::time::timeout(DELETE_WAIT, d.delete(key)).await {
         Ok(done) => done.map_err(|e| Failed::Disk(e.to_string())),
         Err(_) => Err(Failed::Disk(format!(
@@ -435,7 +435,7 @@ async fn delete_all(
             "{} uploads were still pending: their files may still arrive for {} minutes; their \
              keys are listed, delete them after that",
             doomed.pending.len(),
-            crate::media::UPLOAD_URL_MAX_TTL.as_secs() / 60
+            media::UPLOAD_URL_MAX_TTL.as_secs() / 60
         ));
     }
     report.media_pending = doomed.pending.into_iter().collect();
@@ -447,7 +447,7 @@ async fn schema_has_table(registry: &Pool, schema: &str, table: &str) -> Result<
     #[allow(unreachable_patterns)]
     match registry {
         #[cfg(feature = "postgres")]
-        Pool::Postgres(pg) => crate::migrate::try_table_exists_in_schema(pg, schema, table)
+        Pool::Postgres(pg) => migrate::try_table_exists_in_schema(pg, schema, table)
             .await
             .map_err(|e| e.to_string()),
         _ => {

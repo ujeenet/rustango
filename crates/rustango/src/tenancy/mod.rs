@@ -155,6 +155,7 @@ pub mod provision_store;
 pub mod provision_webhook;
 #[cfg(feature = "media")]
 mod purge_media;
+mod registry_audit;
 pub(crate) mod resolver;
 mod resolver_cache;
 #[cfg(any(feature = "mcp", feature = "sso"))]

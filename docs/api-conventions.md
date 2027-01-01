@@ -282,7 +282,7 @@ format = "problem"   # or in code: Cli::new().error_format(ErrorFormat::ProblemD
 
 A response your handler builds without `ApiError`, such as a bare `StatusCode::NOT_FOUND` or a plain-text 400, passes through untouched, and so does your router's own `.fallback()`. An app's 5xx message is replaced by fixed text unless `RUSTANGO_DISCLOSE_ERRORS` is on; the framework's own fixed messages, such as `under maintenance`, are kept, and `details` is kept. A page load in a browser gets an [HTML error page](html-views.md#error-pages) instead; `[errors] enabled = false` turns that off.
 
-Bad request bodies get the format when you extract with `rustango::http::{Json, Form, Query, Path}` instead of axum's. They work like axum's, answer a rejection as a tagged `ApiError`, and refuse a NUL byte with a 400:
+Bad request bodies get the format when you extract with `rustango::http::{Json, Form, Query, Path}` instead of axum's. They work like axum's, answer a rejection as a tagged `ApiError`, and refuse a NUL byte with a 400, as [`Params`](query-method.md) does:
 
 ```rust
 use rustango::http::{Json, Path};

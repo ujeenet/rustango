@@ -11,6 +11,8 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::response::Response;
+use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -121,13 +123,13 @@ async fn boot() -> Booted {
     }
 }
 
-async fn body_of(resp: axum::response::Response) -> String {
+async fn body_of(resp: Response) -> String {
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
 impl Booted {
-    async fn get(&self, uri: &str) -> axum::response::Response {
+    async fn get(&self, uri: &str) -> Response {
         self.app
             .clone()
             .oneshot(
@@ -145,16 +147,13 @@ impl Booted {
     /// handlers do.
     async fn record(&self, table: &'static str, pk: &str, verb: &str, extra: (&str, &str)) {
         let mut changes = serde_json::Map::new();
-        changes.insert(
-            extra.0.to_owned(),
-            serde_json::Value::String(extra.1.to_owned()),
-        );
+        changes.insert(extra.0.to_owned(), Value::String(extra.1.to_owned()));
         let entry = rustango::orm::audit::PendingEntry::new(
             table,
             pk.to_owned(),
             rustango::orm::audit::AuditOp::Action,
             rustango::orm::audit::AuditSource::Custom(format!("operator:1:{verb}")),
-            serde_json::Value::Object(changes),
+            Value::Object(changes),
         );
         rustango::orm::audit::emit_one(&self.registry, &entry)
             .await

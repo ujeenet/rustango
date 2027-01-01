@@ -3,6 +3,9 @@
 //! The shape of the tables is read on every call, never cached: one tenant
 //! admin router serves every tenant.
 
+use crate::sql;
+use crate::sql::row_total::{CountCap, RowTotal};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -15,12 +18,12 @@ use super::tables::{
     self, as_text, carried_columns, exactly, filter, is, is_null, matching, not_null, null_of,
     order, FAILED, JOBS,
 };
-use super::JobId;
+use super::{pg, JobId};
 use crate::core::{
     case, funcs, DeleteQuery, Expr, FieldType, LockMode, Model as _, ModelSchema, Op, OrderItem,
     RowChange, SelectQuery, SqlValue, WhereExpr, F,
 };
-use crate::sql::{Cancel, DialectKind, ExecError, Pool, PoolTx};
+use crate::sql::{AtomicOptions, Cancel, DialectKind, ExecError, Pool, PoolTx};
 
 /// The live table: waiting and running jobs.
 pub(crate) const LIVE: &str = JOBS.table;
@@ -142,11 +145,11 @@ impl Shape {
     /// tables: one catalog read when the first is missing. Never another
     /// schema's tables.
     pub(crate) async fn read(pool: &Pool) -> Result<Option<Self>, ExecError> {
-        let live = crate::sql::column_types(pool, LIVE).await?;
+        let live = sql::column_types(pool, LIVE).await?;
         if live.is_empty() {
             return Ok(None);
         }
-        let dead = crate::sql::column_types(pool, DEAD).await?;
+        let dead = sql::column_types(pool, DEAD).await?;
         if dead.is_empty() {
             return Ok(None);
         }
@@ -384,7 +387,7 @@ pub(crate) struct ListPage {
     /// A filter read all [`WINDOW`] rows before the page filled.
     pub(crate) window_full: bool,
     /// Rows in each state, up to the cap; with a filter, matches in the window.
-    pub(crate) counts: Vec<(JobsView, crate::sql::row_total::RowTotal)>,
+    pub(crate) counts: Vec<(JobsView, RowTotal)>,
     pub(crate) matched: Option<usize>,
 }
 
@@ -403,14 +406,14 @@ pub(crate) async fn list(
     pool: &Pool,
     shape: &Shape,
     q: &ListQuery,
-    cap: crate::sql::row_total::CountCap,
+    cap: CountCap,
 ) -> Result<ListPage, ExecError> {
     // PG: a read-only transaction with a statement limit. MySQL and MariaDB
     // take the limit in each statement; SQLite has none.
-    if pool.dialect().kind() == DialectKind::Postgres && !crate::sql::in_block(pool) {
+    if pool.dialect().kind() == DialectKind::Postgres && !sql::in_block(pool) {
         let (shape, q) = (shape.clone(), q.clone());
-        let opts = crate::sql::AtomicOptions::new().read_only_within(LIST_TIME_LIMIT);
-        return crate::sql::atomic_with(pool, opts, move |tx| {
+        let opts = AtomicOptions::new().read_only_within(LIST_TIME_LIMIT);
+        return sql::atomic_with(pool, opts, move |tx| {
             Box::pin(async move {
                 let mut tx = tx.lock().await?;
                 list_on(Reader::Tx(&mut tx), &shape, &q, cap).await
@@ -439,22 +442,18 @@ impl Reader<'_, '_> {
     {
         read.run_time_limit = Some(LIST_TIME_LIMIT);
         match self {
-            Self::Pool(pool) => crate::sql::select_rows_on(&read, *pool).await,
-            Self::Tx(tx) => crate::sql::select_rows_on(&read, &mut **tx).await,
+            Self::Pool(pool) => sql::select_rows_on(&read, *pool).await,
+            Self::Tx(tx) => sql::select_rows_on(&read, &mut **tx).await,
         }
     }
 
     /// How many rows `of` finds, up to `cap`, under the same limit.
-    async fn count(
-        &mut self,
-        mut of: SelectQuery,
-        cap: crate::sql::row_total::CountCap,
-    ) -> Result<crate::sql::row_total::RowTotal, ExecError> {
+    async fn count(&mut self, mut of: SelectQuery, cap: CountCap) -> Result<RowTotal, ExecError> {
         of.run_time_limit = Some(LIST_TIME_LIMIT);
         let counted = cap.bounded(of.computed(Vec::new()));
         let n = match self {
-            Self::Pool(pool) => crate::sql::count_rows_on(*pool, &counted).await?,
-            Self::Tx(tx) => crate::sql::count_rows_on(&mut **tx, &counted).await?,
+            Self::Pool(pool) => sql::count_rows_on(*pool, &counted).await?,
+            Self::Tx(tx) => sql::count_rows_on(&mut **tx, &counted).await?,
         };
         Ok(cap.total(n))
     }
@@ -469,8 +468,8 @@ impl Reader<'_, '_> {
         of.run_time_limit = Some(LIST_TIME_LIMIT);
         let query = run_list::summary_query(of);
         let types: Vec<run_list::SummaryCells> = match self {
-            Self::Pool(pool) => crate::sql::fetch_aggregate_rows_on(&query, *pool).await?,
-            Self::Tx(tx) => crate::sql::fetch_aggregate_rows_on(&query, &mut **tx).await?,
+            Self::Pool(pool) => sql::fetch_aggregate_rows_on(&query, *pool).await?,
+            Self::Tx(tx) => sql::fetch_aggregate_rows_on(&query, &mut **tx).await?,
         };
         Ok(types.into_iter().map(run_list::summary_of).collect())
     }
@@ -503,7 +502,7 @@ async fn list_on(
     mut on: Reader<'_, '_>,
     shape: &Shape,
     q: &ListQuery,
-    cap: crate::sql::row_total::CountCap,
+    cap: CountCap,
 ) -> Result<ListPage, ExecError> {
     let view = q.view;
     let filtered = q.filtered();
@@ -685,9 +684,9 @@ impl JobDetail {
 
 /// Locks taken before this, by the database's clock, belong to lost workers.
 pub(crate) async fn lease_cutoff(pool: &Pool) -> Result<DateTime<Utc>, ExecError> {
-    let age = chrono::Duration::from_std(super::pg::DEFAULT_RECLAIM_AFTER)
+    let age = chrono::Duration::from_std(pg::DEFAULT_RECLAIM_AFTER)
         .unwrap_or_else(|_| chrono::Duration::zero());
-    Ok(super::pg::db_now(pool).await? - age)
+    Ok(pg::db_now(pool).await? - age)
 }
 
 /// The rows of `key`'s job, by the column that holds its id.
@@ -761,7 +760,7 @@ pub(crate) async fn detail(
             F("id").into(),
             shape.started_or_null(view),
         ]);
-        let found: Vec<Row> = crate::sql::select_rows_on(&job, pool).await?;
+        let found: Vec<Row> = sql::select_rows_on(&job, pool).await?;
         if let Some(r) = found.into_iter().next() {
             let found = match (dead, r.7.is_some()) {
                 (true, _) => Found::Dead,
@@ -810,11 +809,11 @@ pub(crate) async fn cancel(pool: &Pool, key: Key) -> Result<Cancelled, ExecError
     let mut waiting = of_key("id", key);
     waiting.push(is_null("locked_at"));
     let waiting = DeleteQuery::new(&JOBS, WhereExpr::And(waiting));
-    if crate::sql::delete_pool(&waiting, pool).await? > 0 {
+    if sql::delete_pool(&waiting, pool).await? > 0 {
         return Ok(Cancelled::Done);
     }
     let still = matching(&JOBS, of_key("id", key)).projection(vec!["id"]);
-    let still: Vec<(i64,)> = crate::sql::select_rows_on(&still, pool).await?;
+    let still: Vec<(i64,)> = sql::select_rows_on(&still, pool).await?;
     Ok(if still.is_empty() {
         Cancelled::Gone
     } else {
@@ -847,16 +846,16 @@ pub(crate) async fn delete(
         DeleteQuery::new(&JOBS, WhereExpr::And(vec![row, spent, unheld]))
     };
     if !shape.runs {
-        return Ok(crate::sql::delete_pool(&gone, pool).await? > 0);
+        return Ok(sql::delete_pool(&gone, pool).await? > 0);
     }
     let blank = run_list::forget(key);
-    crate::sql::atomic(pool, move |tx| {
+    sql::atomic(pool, move |tx| {
         Box::pin(async move {
             let mut tx = tx.lock().await?;
-            if crate::sql::delete_tx(&gone, &mut tx).await? == 0 {
+            if sql::delete_tx(&gone, &mut tx).await? == 0 {
                 return Ok(false);
             }
-            crate::sql::update_tx(&blank, &mut tx).await?;
+            sql::update_tx(&blank, &mut tx).await?;
             Ok(true)
         })
     })
@@ -927,8 +926,8 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
     ]);
     let carried = Carried::of(&shape.dead, &shape.live).without("budget");
     // No gap locks on MySQL, so a retry never holds up a `bury`.
-    let opts = crate::sql::AtomicOptions::new().isolation(crate::sql::Isolation::ReadCommitted);
-    let outcome = crate::sql::atomic_with(pool, opts, move |tx| {
+    let opts = AtomicOptions::new().isolation(crate::sql::Isolation::ReadCommitted);
+    let outcome = sql::atomic_with(pool, opts, move |tx| {
         Box::pin(async move {
             let mut tx = tx.lock().await?;
             type Dead = (
@@ -940,7 +939,7 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
                 Option<String>,
                 Option<String>,
             );
-            let there: Vec<(i64,)> = crate::sql::select_rows_on(&check, &mut *tx).await?;
+            let there: Vec<(i64,)> = sql::select_rows_on(&check, &mut *tx).await?;
             let dead: Vec<Dead> = match there.first() {
                 Some(&(id,)) => {
                     let mut read = read.where_clause(is("id", id));
@@ -948,7 +947,7 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
                         silent_on_sqlite: true,
                         ..LockMode::default()
                     });
-                    crate::sql::select_rows_on(&read, &mut *tx).await?
+                    sql::select_rows_on(&read, &mut *tx).await?
                 }
                 None => Vec::new(),
             };
@@ -961,7 +960,7 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
                 return Ok(Retried::Stranded(col));
             }
             // It only rises, so an id at or below it stays below it.
-            let last = crate::sql::last_generated_id_tx(LIVE, "id", &mut tx).await?;
+            let last = sql::last_generated_id_tx(LIVE, "id", &mut tx).await?;
             if last.is_some_and(|last| last.is_none_or(|last| key.0 > last)) {
                 return Ok(Retried::IdAhead);
             }
@@ -984,7 +983,7 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
             }
             let dead = matching(&FAILED, vec![is("id", dead_id)]);
             let back = RowChange::Copy(tables::copy(dead, &JOBS, columns));
-            match crate::sql::change_on(&back, &mut *tx).await {
+            match sql::change_on(&back, &mut *tx).await {
                 Err(e) if e.is_unique_violation() => {
                     // Rolls back, and carries the dead row's unique key out.
                     return Err(Cancel::With((name, unique)));
@@ -992,7 +991,7 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
                 other => other?,
             };
             let gone = DeleteQuery::new(&FAILED, is("id", dead_id));
-            crate::sql::delete_tx(&gone, &mut tx).await?;
+            sql::delete_tx(&gone, &mut tx).await?;
             Ok(Retried::Done { max_attempts })
         })
     })
@@ -1011,7 +1010,7 @@ async fn holder(pool: &Pool, name: &str, unique: Option<String>) -> Result<Retri
     };
     let held = vec![exactly("name", name), is("unique_key", key)];
     let holder = matching(&JOBS, held).projection(vec!["id", "created_at"]);
-    let holder: Vec<(i64, DateTime<Utc>)> = crate::sql::select_rows_on(&holder, pool).await?;
+    let holder: Vec<(i64, DateTime<Utc>)> = sql::select_rows_on(&holder, pool).await?;
     // No holder: the id itself clashed (MySQL reports both as one error).
     Ok(holder
         .into_iter()
@@ -1035,8 +1034,7 @@ pub(crate) enum PayloadView {
 impl PayloadView {
     /// What `stored` shows to a user who `may_view` plain payloads.
     pub(crate) fn of(stored: &str, may_view: bool) -> Self {
-        let value: serde_json::Value =
-            serde_json::from_str(stored).unwrap_or(serde_json::Value::Null);
+        let value: Value = serde_json::from_str(stored).unwrap_or(Value::Null);
         if let Some(key_id) = super::sealed::sealed_key_id(&value) {
             return Self::Sealed {
                 key_id: key_id.to_owned(),
@@ -1059,9 +1057,11 @@ impl PayloadView {
 
 #[cfg(test)]
 mod tests {
+    use super::super::sealed;
     use super::*;
+    use crate::sql::Dialect;
 
-    fn dialects() -> [(&'static str, &'static dyn crate::sql::Dialect); 3] {
+    fn dialects() -> [(&'static str, &'static dyn Dialect); 3] {
         [
             ("pg", &crate::sql::Postgres),
             ("mysql", &crate::sql::MySql),
@@ -1085,7 +1085,7 @@ mod tests {
 
     /// The list's first read as SQL without its quotes, with its binds.
     fn window_sql(
-        d: &dyn crate::sql::Dialect,
+        d: &dyn Dialect,
         shape: &Shape,
         q: &ListQuery,
         limit: usize,
@@ -1097,7 +1097,7 @@ mod tests {
     }
 
     /// How a read under the list's time limit starts.
-    fn select(d: &dyn crate::sql::Dialect) -> String {
+    fn select(d: &dyn Dialect) -> String {
         let mut one = matching(&JOBS, Vec::new()).computed(Vec::new());
         one.run_time_limit = Some(LIST_TIME_LIMIT);
         let sql = d.compile_select(&one).expect("compiles").sql;
@@ -1187,7 +1187,7 @@ mod tests {
     #[test]
     fn a_sealed_payload_shows_its_key_and_size_and_is_never_opened() {
         let stored = r#"{"$rustango_sealed":1,"kid":"k1","ct":"c2VjcmV0LWNpcGhlcnRleHQ="}"#;
-        let before = super::super::sealed::opened_here();
+        let before = sealed::opened_here();
         for may in [true, false] {
             let view = PayloadView::of(stored, may);
             assert_eq!(
@@ -1199,7 +1199,7 @@ mod tests {
             );
             assert!(!format!("{view:?}").contains("c2VjcmV0"));
         }
-        assert_eq!(super::super::sealed::opened_here(), before);
+        assert_eq!(sealed::opened_here(), before);
     }
 
     #[test]
@@ -1276,7 +1276,7 @@ mod tests {
         let reads = async {
             tokio::join!(
                 async {
-                    let cap = crate::sql::row_total::CountCap::new(100);
+                    let cap = CountCap::new(100);
                     list(&pool, &shape, &q, cap).await.map(drop)
                 },
                 async { one.runs(run_list::by_ids(&[1])).await.map(drop) },
@@ -1323,9 +1323,7 @@ mod tests {
             "ANALYZE rustango_jobs_failed",
         ];
         for sql in fill {
-            crate::sql::raw_execute_pool(sql, Vec::new(), &pool)
-                .await
-                .unwrap();
+            sql::raw_execute_pool(sql, Vec::new(), &pool).await.unwrap();
         }
         let d = pool.dialect();
         let cursor = Cursor {
@@ -1343,7 +1341,7 @@ mod tests {
                 };
                 let (sql, binds) = window_sql(d, &shape(), &q, WINDOW);
                 let plan: Vec<(String,)> =
-                    crate::sql::raw_query_pool(&format!("EXPLAIN {sql}"), binds, &pool)
+                    sql::raw_query_pool(&format!("EXPLAIN {sql}"), binds, &pool)
                         .await
                         .unwrap();
                 let plan: Vec<String> = plan.into_iter().map(|r| r.0).collect();
@@ -1359,7 +1357,7 @@ mod tests {
                 assert!(!plan.contains("Seq Scan"), "{view:?}: {plan}");
             }
         }
-        let by_job: Vec<(String,)> = crate::sql::raw_query_pool(
+        let by_job: Vec<(String,)> = sql::raw_query_pool(
             "EXPLAIN SELECT id FROM rustango_jobs_failed WHERE job_id = 5",
             Vec::new(),
             &pool,
@@ -1373,16 +1371,16 @@ mod tests {
             "{by_job:?}"
         );
         // A concurrent build lets a burial through while it runs.
-        crate::sql::raw_execute_pool("DROP INDEX rustango_jobs_failed_job_idx", Vec::new(), &pool)
+        sql::raw_execute_pool("DROP INDEX rustango_jobs_failed_job_idx", Vec::new(), &pool)
             .await
             .unwrap();
         let build = tokio::spawn({
             let pool = pool.clone();
             async move { super::super::pg::PgJobQueue::ensure_table(&pool).await }
         });
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
         let start = std::time::Instant::now();
-        crate::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             "INSERT INTO rustango_jobs_failed (job_id, name, payload, attempts, error, failed_at) \
              VALUES (2000001, 'big:x', '{}'::jsonb, 1, 'e', now())",
             Vec::new(),
@@ -1391,7 +1389,7 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(2),
+            start.elapsed() < Duration::from_secs(2),
             "{:?}",
             start.elapsed()
         );

@@ -19,13 +19,14 @@
 //! function: `cargo-rustango` has no library target, and going through the
 //! binary is what a user does anyway.
 
+use std::fs;
 use std::path::PathBuf;
 
 /// Scaffold a project for `backend` and return its `docker-compose.yml`.
 fn compose_for(backend: &str) -> String {
     let work = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("compose-{backend}"));
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work).expect("create work dir");
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir_all(&work).expect("create work dir");
 
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_cargo-rustango"))
         .args(["new", "probe", "--backend", backend])
@@ -38,7 +39,7 @@ fn compose_for(backend: &str) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    std::fs::read_to_string(work.join("probe").join("docker-compose.yml"))
+    fs::read_to_string(work.join("probe").join("docker-compose.yml"))
         .expect("read generated docker-compose.yml")
 }
 

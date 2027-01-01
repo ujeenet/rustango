@@ -17,7 +17,7 @@
 use std::sync::OnceLock;
 
 use rustango::orm::contenttypes::{self, ContentType};
-use rustango::sql::{sqlx, Auto, Pool};
+use rustango::sql::{sqlx, Auto, Pool, SqlitePool};
 use rustango::Model;
 use tokio::sync::Mutex;
 
@@ -53,7 +53,7 @@ pub struct Author {
 
 async fn sqlite_pool() -> Pool {
     let pool = Pool::Sqlite(
-        rustango::sql::SqlitePool::connect("sqlite::memory:")
+        SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite memory pool"),
     );
@@ -73,7 +73,7 @@ async fn sqlite_pool() -> Pool {
 /// across pools and makes any cross-tenant assertion vacuous.
 async fn sqlite_pool_with_offset(offset: usize) -> Pool {
     let pool = Pool::Sqlite(
-        rustango::sql::SqlitePool::connect("sqlite::memory:")
+        SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite memory pool"),
     );

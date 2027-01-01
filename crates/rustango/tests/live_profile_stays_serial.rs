@@ -14,6 +14,7 @@
 //! invariant on. The real fix is a database per test process, which
 //! would make the profile — and this guard — unnecessary.
 
+use std::fs;
 use std::path::Path;
 
 fn nextest_toml() -> String {
@@ -22,7 +23,7 @@ fn nextest_toml() -> String {
         .canonicalize()
         .expect("repo root resolves from the crate manifest directory")
         .join(".config/nextest.toml");
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
 /// `test-threads` as declared in `[profile.live]`, or `None`.
@@ -89,7 +90,7 @@ fn the_docs_still_point_at_the_profile() {
         .join("../../docs/testing.md")
         .canonicalize()
         .expect("docs/testing.md exists");
-    let docs = std::fs::read_to_string(path).expect("read docs/testing.md");
+    let docs = fs::read_to_string(path).expect("read docs/testing.md");
     assert!(
         docs.contains("--profile live"),
         "docs/testing.md stopped naming `--profile live`; either the guidance \

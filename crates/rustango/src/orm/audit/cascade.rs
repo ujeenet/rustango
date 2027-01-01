@@ -2,14 +2,16 @@
 //! removes, `update` rows for the ones `SET NULL` / `SET DEFAULT` changes.
 //! Read before the delete, written after it for the rows it took or changed.
 
+use crate::sql;
+use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::core::{
-    CountQuery, DeleteQuery, Filter, ModelEntry, ModelSchema, OnDeleteAction, Op, Relation,
-    SelectQuery, SqlValue, WhereExpr,
+    CountQuery, DeleteQuery, Filter, LockMode, ModelEntry, ModelSchema, OnDeleteAction, Op,
+    Relation, SelectQuery, SqlValue, WhereExpr,
 };
-use crate::sql::{ExecError, PoolTx};
+use crate::sql::{ExecError, PoolTx, TruncateMode};
 
 use super::{emit_many_tx, pk_in, AuditOp, CascadeReader, PendingEntry, BULK_AUDIT_CHUNK};
 
@@ -286,12 +288,14 @@ pub(crate) fn cascade_tables(table: &str) -> Vec<(&'static str, Cascaded)> {
 
 /// The rows a hard delete of `rows` of `model` takes with it through
 /// `ON DELETE CASCADE`, or sets through `SET NULL` / `SET DEFAULT`, per child
-/// table and chunk of keys, read locked in `tx`.
+/// table and chunk of keys. `lock` holds the followed rows until `tx` ends:
+/// for a check before a delete, not for a page that only counts.
 #[cfg(feature = "admin")]
 pub(crate) async fn cascaded_rows(
     tx: &mut PoolTx<'_>,
     model: &'static ModelSchema,
     rows: WhereExpr,
+    lock: bool,
 ) -> Result<Vec<(&'static ModelSchema, WhereExpr, Cascaded)>, ExecError> {
     let mut out = Vec::new();
     // Per edge, the keys already followed: a cycle ends when no key is new.
@@ -300,8 +304,13 @@ pub(crate) async fn cascaded_rows(
     while let Some((parent, rows)) = frontier.pop() {
         for edge in cascade_edges(parent.table) {
             let child = edge.child.schema();
-            let keys: Vec<SqlValue> = column_values(tx, parent, rows.clone(), edge.on)
-                .await?
+            let select = SelectQuery::new(parent).where_clause(rows.clone());
+            let found = if lock {
+                locked_values(tx, select, edge.on).await?
+            } else {
+                values_of(tx, select, edge.on).await?
+            };
+            let keys: Vec<SqlValue> = found
                 .into_iter()
                 .filter(|k| !matches!(k, SqlValue::Null))
                 .filter(|k| seen.insert((child.table, edge.fk_column, format!("{k:?}"))))
@@ -390,9 +399,9 @@ fn truncate_reach(
 pub(crate) async fn truncate_counts(
     tx: &mut PoolTx<'_>,
     table: &str,
-    mode: crate::sql::TruncateMode,
+    mode: TruncateMode,
 ) -> Result<Vec<Reached>, ExecError> {
-    let every_fk = mode == crate::sql::TruncateMode::Cascade;
+    let every_fk = mode == TruncateMode::Cascade;
     let mut out = Vec::new();
     for (schema, set) in truncate_reach(table, every_fk) {
         let before = row_count(tx, schema, set).await?;
@@ -419,7 +428,7 @@ async fn row_count(
             SqlValue::Bool(false),
         )));
     }
-    crate::sql::count_rows_on(&mut *tx, &CountQuery::from_select(select)).await
+    sql::count_rows_on(&mut *tx, &CountQuery::from_select(select)).await
 }
 
 /// One bulk entry per audited table the truncate of `table` changed: a
@@ -435,11 +444,11 @@ pub(crate) async fn emit_truncated(
             let (operation, changes) = match r.set {
                 None => (
                     AuditOp::Delete,
-                    serde_json::json!({ "bulk": "truncate", "cascade_from": table }),
+                    json!({ "bulk": "truncate", "cascade_from": table }),
                 ),
                 Some(column) => (
                     AuditOp::Update,
-                    serde_json::json!({ "bulk": "truncate", "cascade_from": table, "set": column }),
+                    json!({ "bulk": "truncate", "cascade_from": table, "set": column }),
                 ),
             };
             entries.push(PendingEntry::new(
@@ -508,8 +517,8 @@ async fn delete_chunk(
     seen: &mut HashSet<(&'static str, String)>,
 ) -> Result<u64, ExecError> {
     let pending = snapshot(tx, query, seen).await?;
-    let plan = tx.render(|d| crate::sql::compile_delete_plan(d, query))?;
-    let affected = crate::sql::run_delete_statements_tx(tx, plan).await?;
+    let plan = tx.render(|d| sql::compile_delete_plan(d, query))?;
+    let affected = sql::run_delete_statements_tx(tx, plan).await?;
     emit_set(tx, pending.set, seen).await?;
     emit_removed(tx, pending.removed).await?;
     Ok(affected)
@@ -675,12 +684,21 @@ pub(super) async fn locked_values(
     mut select: SelectQuery,
     column: &'static str,
 ) -> Result<Vec<SqlValue>, ExecError> {
-    select.projection = Some(vec![column]);
-    select.lock_mode = Some(crate::core::LockMode {
+    select.lock_mode = Some(LockMode {
         silent_on_sqlite: true,
-        ..crate::core::LockMode::default()
+        ..LockMode::default()
     });
-    let rows = crate::sql::fetch_values_list_on(tx, &select).await?;
+    values_of(tx, select, column).await
+}
+
+/// `column` of `select`'s rows.
+async fn values_of(
+    tx: &mut PoolTx<'_>,
+    mut select: SelectQuery,
+    column: &'static str,
+) -> Result<Vec<SqlValue>, ExecError> {
+    select.projection = Some(vec![column]);
+    let rows = sql::fetch_values_list_on(tx, &select).await?;
     Ok(rows
         .into_iter()
         .filter_map(|r| r.into_iter().next())
@@ -692,9 +710,11 @@ mod tx_source_tests {
     use crate::core::Model as _;
     use crate::orm::audit::{fetch_for_entity, with_tenant_source, writing_to_tenant, AuditSource};
     use crate::orm::shortcuts::PkShortcuts as _;
+    use crate::sql;
     #[cfg(feature = "postgres")]
     use crate::sql::CounterPool as _;
-    use crate::sql::Pool;
+    use crate::sql::{ForeignKey, Pool};
+    use crate::testkit::matrix;
 
     #[derive(crate::Model, Debug, Clone)]
     #[rustango(table = "audit_txsrc_shelf", app = "audit_txsrc")]
@@ -715,15 +735,15 @@ mod tx_source_tests {
         #[rustango(primary_key)]
         pub id: i64,
         #[rustango(on_delete = "cascade")]
-        pub shelf: crate::sql::ForeignKey<Shelf>,
+        pub shelf: ForeignKey<Shelf>,
         #[rustango(max_length = 32)]
         pub title: String,
     }
 
     async fn setup(pool: &Pool) {
-        crate::testkit::matrix::drop_table(pool, Book::SCHEMA.table).await;
-        crate::testkit::matrix::fresh_table::<Shelf>(pool).await;
-        crate::testkit::matrix::fresh_table::<Book>(pool).await;
+        matrix::drop_table(pool, Book::SCHEMA.table).await;
+        matrix::fresh_table::<Shelf>(pool).await;
+        matrix::fresh_table::<Book>(pool).await;
         crate::orm::audit::ensure_table(pool).await.unwrap();
         crate::orm::audit::AuditLog::delete_where("entity_table", Book::SCHEMA.table, pool)
             .await
@@ -731,7 +751,7 @@ mod tx_source_tests {
         Shelf { id: 1 }.insert(pool).await.unwrap();
         let mut book = Book {
             id: 1,
-            shelf: crate::sql::ForeignKey::new(1_i64),
+            shelf: ForeignKey::new(1_i64),
             title: "b".into(),
         };
         book.insert(pool).await.unwrap();
@@ -760,9 +780,9 @@ mod tx_source_tests {
             writing_to_tenant("a".into(), Some(pool), async {
                 match via {
                     Via::DeleteTx | Via::DeleteOnTx => {
-                        let mut tx = crate::sql::transaction_pool(pool).await.unwrap();
+                        let mut tx = sql::transaction_pool(pool).await.unwrap();
                         if matches!(via, Via::DeleteTx) {
-                            crate::sql::delete_tx(&query(), &mut tx).await.unwrap();
+                            sql::delete_tx(&query(), &mut tx).await.unwrap();
                         } else {
                             let qs = Shelf::objects().filter("id", 1_i64);
                             qs.delete_on(&mut tx).await.unwrap();
@@ -772,7 +792,7 @@ mod tx_source_tests {
                     Via::ConnBegin => {
                         let mut conn = pool.acquire().await.unwrap();
                         let mut tx = conn.begin().await.unwrap();
-                        crate::sql::delete_tx(&query(), &mut tx).await.unwrap();
+                        sql::delete_tx(&query(), &mut tx).await.unwrap();
                         tx.commit().await.unwrap();
                     }
                     Via::DeleteOnConn => {

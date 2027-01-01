@@ -14,16 +14,45 @@
 //!   `name()` for error messages and logs.
 
 use std::borrow::Cow;
+use std::fmt;
 
 use crate::core::{
-    AggregateQuery, BulkInsertQuery, BulkUpdateQuery, ConflictClause, CountQuery, DeleteQuery,
-    FieldType, InsertQuery, ModelSchema, Op, SelectQuery, SqlValue, UpdateQuery,
+    AggregateQuery, ArrayElem, BulkInsertQuery, BulkUpdateQuery, ConflictClause, CountQuery,
+    DeleteQuery, FieldType, InsertQuery, ModelSchema, Op, RangeElem, SelectQuery, SqlValue,
+    UpdateQuery,
 };
 use crate::core::{DateKind, WeekStart};
 use crate::query::DateTimeKind;
 
 use super::server::{AdminRight, Collation, DatabaseName, ServerAccount};
-use super::{CompiledStatement, SqlError};
+use super::{reserved, CompiledStatement, SqlError};
+
+/// `default` minus the casts PostgreSQL writes after it (`'{}'::jsonb`,
+/// `'x'::character varying`). A `::` inside quotes or parentheses stays, and
+/// so does an expression that goes on after its cast.
+pub(crate) fn strip_pg_cast(default: &str) -> &str {
+    let (mut depth, mut quoted) = (0_i32, false);
+    let bytes = default.as_bytes();
+    for (i, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'\'' => quoted = !quoted,
+            b'(' if !quoted => depth += 1,
+            b')' if !quoted => depth -= 1,
+            b':' if !quoted && depth == 0 && bytes.get(i + 1) == Some(&b':') => {
+                let (value, casts) = default.split_at(i);
+                let type_name = |c: char| c.is_alphanumeric() || " _:.,()[]\"".contains(c);
+                return if casts.chars().all(type_name) {
+                    value
+                } else {
+                    default
+                }
+                .trim();
+            }
+            _ => {}
+        }
+    }
+    default.trim()
+}
 
 /// Write `<col> ?| ARRAY[$1, $2, …]`, shared by both default
 /// JSON-key methods.
@@ -75,6 +104,37 @@ pub(crate) fn push_quoted_with(out: &mut String, name: &str, q: char) {
         }
     }
     out.push(q);
+}
+
+/// The `ON CONFLICT` clause Postgres and SQLite share; `excluded` is the
+/// word for the row that lost, in the dialect's usual case.
+pub(crate) fn write_on_conflict(out: &mut String, conflict: &ConflictClause, excluded: &str) {
+    let ConflictClause::DoUpdate {
+        target,
+        update_columns,
+    } = conflict
+    else {
+        out.push_str(" ON CONFLICT DO NOTHING");
+        return;
+    };
+    out.push_str(" ON CONFLICT (");
+    for (i, col) in target.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        push_quoted_with(out, col, '"');
+    }
+    out.push_str(") DO UPDATE SET ");
+    for (i, col) in update_columns.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        push_quoted_with(out, col, '"');
+        out.push_str(" = ");
+        out.push_str(excluded);
+        out.push('.');
+        push_quoted_with(out, col, '"');
+    }
 }
 
 /// `name` as `(schema, table)`: a dotted name splits at its first dot.
@@ -203,16 +263,16 @@ impl DialectKind {
     /// Whether `word` is reserved here: it must be quoted as an identifier.
     pub(crate) fn is_reserved(self, word: &str) -> bool {
         let list = match self {
-            Self::Postgres => super::reserved::POSTGRES,
-            Self::Mysql => super::reserved::MYSQL,
-            Self::Sqlite => super::reserved::SQLITE,
+            Self::Postgres => reserved::POSTGRES,
+            Self::Mysql => reserved::MYSQL,
+            Self::Sqlite => reserved::SQLITE,
         };
         list.iter().any(|w| w.eq_ignore_ascii_case(word))
     }
 }
 
-impl std::fmt::Display for DialectKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for DialectKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
     }
 }
@@ -272,7 +332,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     }
 
     /// Quote text as an inline string literal, for the few spots
-    /// that take no bind. The default doubles `'`; MySQL also escapes `\`.
+    /// that take no bind. The default doubles `'`; MySQL and Postgres also escape `\`.
     fn quote_literal(&self, text: &str) -> String {
         format!("'{}'", text.replace('\'', "''"))
     }
@@ -558,7 +618,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// one value, so every length shares one statement and no bind cap
     /// applies; `None` binds each element.
     #[doc(hidden)]
-    fn list_bind(&self, first: &crate::core::SqlValue) -> Option<ListBind> {
+    fn list_bind(&self, first: &SqlValue) -> Option<ListBind> {
         use crate::core::SqlValue as V;
         matches!(
             first,
@@ -968,14 +1028,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
             FieldType::Decimal => "NUMERIC",
             FieldType::Binary => "BYTEA",
             FieldType::Time => "TIME",
-            FieldType::Array(crate::core::ArrayElem::Text) => "text[]",
-            FieldType::Array(crate::core::ArrayElem::Int) => "integer[]",
-            FieldType::Array(crate::core::ArrayElem::BigInt) => "bigint[]",
-            FieldType::Range(crate::core::RangeElem::Int) => "int4range",
-            FieldType::Range(crate::core::RangeElem::BigInt) => "int8range",
-            FieldType::Range(crate::core::RangeElem::Numeric) => "numrange",
-            FieldType::Range(crate::core::RangeElem::Date) => "daterange",
-            FieldType::Range(crate::core::RangeElem::DateTime) => "tstzrange",
+            FieldType::Array(ArrayElem::Text) => "text[]",
+            FieldType::Array(ArrayElem::Int) => "integer[]",
+            FieldType::Array(ArrayElem::BigInt) => "bigint[]",
+            FieldType::Range(RangeElem::Int) => "int4range",
+            FieldType::Range(RangeElem::BigInt) => "int8range",
+            FieldType::Range(RangeElem::Numeric) => "numrange",
+            FieldType::Range(RangeElem::Date) => "daterange",
+            FieldType::Range(RangeElem::DateTime) => "tstzrange",
             FieldType::HStore => "hstore",
             // `vector(N)` carries a runtime value in the type, so it has
             // no fixed CAST spelling; bulk_update casts its NULLs itself.
@@ -1275,7 +1335,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         qualified_col: &str,
         placeholder: &str,
         word: bool,
-    ) -> Result<(), super::SqlError> {
+    ) -> Result<(), SqlError> {
         sql.push_str(qualified_col);
         sql.push_str(if word { " %> " } else { " % " });
         sql.push_str(placeholder);
@@ -1296,7 +1356,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         sql: &mut String,
         qualified_col: &str,
         placeholder: &str,
-    ) -> Result<(), super::SqlError> {
+    ) -> Result<(), SqlError> {
         sql.push_str("to_tsvector(");
         sql.push_str(qualified_col);
         sql.push_str(") @@ plainto_tsquery(");
@@ -1319,7 +1379,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         qualified_col: &str,
         placeholder: &str,
         op: &'static str,
-    ) -> Result<(), super::SqlError> {
+    ) -> Result<(), SqlError> {
         sql.push_str(qualified_col);
         sql.push(' ');
         sql.push_str(op);
@@ -1342,7 +1402,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         qualified_col: &str,
         placeholder: &str,
         op: &'static str,
-    ) -> Result<(), super::SqlError> {
+    ) -> Result<(), SqlError> {
         sql.push_str(qualified_col);
         sql.push(' ');
         sql.push_str(op);
@@ -1909,6 +1969,28 @@ mod quote_with_tests {
         assert_eq!(super::quote_with("a\"b\"", '"'), "\"a\"\"b\"\"\"");
         assert_eq!(super::quote_with("\"", '"'), "\"\"\"\"");
         assert_eq!(super::quote_with("", '`'), "``");
+    }
+}
+
+#[cfg(test)]
+mod strip_pg_cast_tests {
+    use super::strip_pg_cast;
+
+    /// Only a cast at the very end is cut.
+    #[test]
+    fn strip_pg_cast_keeps_quoted_and_nested_colons() {
+        assert_eq!(strip_pg_cast(r#"'{"a":1}'::jsonb"#), r#"'{"a":1}'"#);
+        assert_eq!(strip_pg_cast("'a::b'::text"), "'a::b'");
+        assert_eq!(strip_pg_cast("'it''s'::character varying"), "'it''s'");
+        assert_eq!(strip_pg_cast("'1.5'::numeric(10,2)::text"), "'1.5'");
+        assert_eq!(strip_pg_cast("'{}'::text[]"), "'{}'");
+        for kept in [
+            "(now() + '1 day'::interval)",
+            "'a'::text || 'b'::text",
+            "now()",
+        ] {
+            assert_eq!(strip_pg_cast(kept), kept);
+        }
     }
 }
 

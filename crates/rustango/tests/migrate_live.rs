@@ -8,8 +8,11 @@
 
 use rustango::migrate;
 use rustango::prelude::*;
-use rustango::sql::sqlx;
+use rustango::sql::{sqlx, PgPool, Pool};
+use rustango::testkit::sql;
 use rustango::{Auto, Model};
+use std::env;
+use std::sync::OnceLock;
 use tokio::sync::Mutex;
 
 #[derive(Model, Debug, PartialEq, Eq, Clone)]
@@ -28,7 +31,7 @@ pub struct MigUser {
 #[rustango(table = "mig_auto_user")]
 pub struct AutoUser {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 32)]
     name: String,
 }
@@ -49,20 +52,20 @@ pub struct MigPost {
 #[rustango(table = "mig_pair", unique_together = "a, b")]
 pub struct MigPair {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     a: i64,
     b: i64,
 }
 
 fn live_lock() -> &'static Mutex<()> {
-    static M: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+async fn pool() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .expect("connect to DATABASE_URL"),
     )
@@ -505,17 +508,15 @@ async fn concurrent_migrates_bootstrap_one_ledger() {
     let dir = tempfile::tempdir().expect("tempdir");
     let ledger = "mig_race_ledger";
     for _ in 0..5 {
-        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {ledger}"))
+        sql::query(&format!("DROP TABLE IF EXISTS {ledger}"))
             .execute(&pg)
             .await
             .unwrap();
         // A pool each, as separate replicas have.
         let mut replicas = Vec::new();
         for _ in 0..8 {
-            let url = std::env::var("DATABASE_URL").unwrap();
-            replicas.push(rustango::sql::Pool::from(
-                rustango::sql::PgPool::connect(&url).await.unwrap(),
-            ));
+            let url = env::var("DATABASE_URL").unwrap();
+            replicas.push(Pool::from(PgPool::connect(&url).await.unwrap()));
         }
         let runs: Vec<_> = replicas
             .into_iter()
@@ -528,7 +529,7 @@ async fn concurrent_migrates_bootstrap_one_ledger() {
             run.await.unwrap().expect("every replica migrates");
         }
     }
-    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {ledger}"))
+    sql::query(&format!("DROP TABLE IF EXISTS {ledger}"))
         .execute(&pg)
         .await
         .unwrap();
@@ -545,7 +546,7 @@ async fn legacy_bootstrap_waits_for_a_pool_migrate() {
     };
     let (slow, legacy) = ("mig_lock_slow_ledger", "mig_lock_legacy_ledger");
     for t in [slow, legacy] {
-        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {t}"))
+        sql::query(&format!("DROP TABLE IF EXISTS {t}"))
             .execute(&pg)
             .await
             .unwrap();
@@ -567,7 +568,7 @@ async fn legacy_bootstrap_waits_for_a_pool_migrate() {
         snapshot: Default::default(),
     };
     migrate::file::write(&dir.path().join("0001_slow.json"), &mig).unwrap();
-    let runner = rustango::sql::Pool::from(pg.clone());
+    let runner = Pool::from(pg.clone());
     let path = dir.path().to_path_buf();
     let run = tokio::spawn(async move { migrate::migrate_with_ledger(&runner, &path, slow).await });
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -584,7 +585,7 @@ async fn legacy_bootstrap_waits_for_a_pool_migrate() {
         "no wait for the lock: {waited:?}"
     );
     for t in [slow, legacy] {
-        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {t}"))
+        sql::query(&format!("DROP TABLE IF EXISTS {t}"))
             .execute(&pg)
             .await
             .unwrap();

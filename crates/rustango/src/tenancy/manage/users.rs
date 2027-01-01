@@ -9,16 +9,22 @@
 //! `update_pool`) drives every backend-uniform query path so the same
 //! verb body runs on PG / MySQL / SQLite.
 
+use super::{args, operators};
+#[cfg(feature = "passkey")]
+use crate::auth::passkey;
+use crate::auth::User;
+use crate::core::Model;
+use crate::tenancy;
 use std::io::Write;
 
 use crate::core::Column as _;
-use crate::sql::{Auto, FetcherPool, UpdaterPool as _};
+use crate::sql::{Auto, ExecError, FetcherPool, Pool, UpdaterPool as _};
 
 use crate::tenancy::error::TenancyError;
-use crate::tenancy::manage::args::{parse, Parsed, Spec};
-use crate::tenancy::manage_interactive;
+use crate::tenancy::manage::args::{ask_required, parse, positional_or_ask, Parsed, Spec};
 use crate::tenancy::pools::TenantPools;
-use crate::tenancy::TenantDb;
+use crate::tenancy::{manage_interactive, Operator};
+use crate::tenancy::{password, TenantDb};
 
 /// Switches every new-password verb takes.
 const PASSWORD_SWITCHES: [&str; 3] = ["--generate", "--password-stdin", "--skip-validation"];
@@ -42,7 +48,7 @@ fn password_error(verb: &str, e: manage_interactive::NewPasswordError) -> Tenanc
     match e {
         E::Io(e) => TenancyError::Io(e),
         e @ (E::Mismatch | E::Invalid(_)) => TenancyError::Validation(format!("{verb}: {e}")),
-        e => super::args::usage_error(format!("{verb}: {e}")),
+        e => args::usage_error(format!("{verb}: {e}")),
     }
 }
 
@@ -53,17 +59,128 @@ fn new_password(verb: &str, parsed: &Parsed, prompt: &str) -> Result<(String, bo
     let stdin = parsed.has("--password-stdin");
     if parsed.has("--generate") {
         if password.is_some() || stdin {
-            return Err(super::args::usage_error(format!(
+            return Err(args::usage_error(format!(
                 "{verb}: --generate and --password are mutually exclusive"
             )));
         }
-        return Ok((crate::tenancy::password::generate(20), true));
+        return Ok((password::generate(20), true));
     }
     let err = |e| password_error(verb, e);
     let input = PasswordInput::from_flags(password, stdin).map_err(err)?;
     manage_interactive::read_new_password(input, parsed.has("--skip-validation"), prompt)
         .map(|p| (p, false))
         .map_err(err)
+}
+
+// ---------- one account's password ----------
+
+/// The row a password verb writes: a tenant's user or an operator.
+struct Account<'a> {
+    model: &'static crate::core::ModelSchema,
+    id: Auto<i64>,
+    username: &'a str,
+    password_hash: &'a str,
+}
+
+impl<'a> From<&'a User> for Account<'a> {
+    fn from(u: &'a User) -> Self {
+        Self {
+            model: <User as Model>::SCHEMA,
+            id: u.id,
+            username: &u.username,
+            password_hash: &u.password_hash,
+        }
+    }
+}
+
+impl<'a> From<&'a Operator> for Account<'a> {
+    fn from(o: &'a Operator) -> Self {
+        Self {
+            model: <Operator as Model>::SCHEMA,
+            id: o.id,
+            username: &o.username,
+            password_hash: &o.password_hash,
+        }
+    }
+}
+
+async fn named_user(
+    pool: &Pool,
+    verb: &str,
+    slug: &str,
+    username: &str,
+) -> Result<User, TenancyError> {
+    let rows = User::objects()
+        .where_(User::username.eq(username.to_owned()))
+        .fetch(pool)
+        .await?;
+    rows.into_iter().next().ok_or_else(|| {
+        TenancyError::Validation(format!("{verb}: no user `{username}` in tenant `{slug}`"))
+    })
+}
+
+async fn named_operator(
+    registry: &Pool,
+    verb: &str,
+    username: &str,
+) -> Result<Operator, TenancyError> {
+    let rows = Operator::objects()
+        .where_(Operator::username.eq(username.to_owned()))
+        .fetch(registry)
+        .await?;
+    rows.into_iter()
+        .next()
+        .ok_or_else(|| TenancyError::Validation(format!("{verb}: no operator named `{username}`")))
+}
+
+fn refuse_same(verb: &str, current: &str, new: &str) -> Result<(), TenancyError> {
+    if current == new {
+        return Err(TenancyError::Validation(format!(
+            "{verb}: the new password must differ from the current one"
+        )));
+    }
+    Ok(())
+}
+
+async fn verify_current(
+    verb: &str,
+    account: &Account<'_>,
+    current: &str,
+) -> Result<(), TenancyError> {
+    if password::is_current(current, account.password_hash).await? {
+        return Ok(());
+    }
+    Err(TenancyError::Validation(format!(
+        "{verb}: current password did not match"
+    )))
+}
+
+/// `plain` over the hash just read, so a change that landed meanwhile
+/// stands; the row's id, for its audit entry.
+async fn store_password(
+    pool: &Pool,
+    verb: &str,
+    account: Account<'_>,
+    plain: &str,
+) -> Result<i64, TenancyError> {
+    let hash = password::hash_async(plain).await?;
+    let (model, id) = (account.model, &account.id);
+    let old = account.password_hash;
+    if !crate::auth::passwords::store_password_change(pool, model, id, old, &hash).await? {
+        return Err(TenancyError::Validation(format!(
+            "{verb}: `{}`'s password changed meanwhile; try again",
+            account.username
+        )));
+    }
+    Ok(id.require()?)
+}
+
+/// A shell's act on tenant user `id`. The verbs write it last: a failed row
+/// must not hide a generated password.
+async fn audit_user(pool: &Pool, id: i64, action: &str) -> Result<(), TenancyError> {
+    let table = <User as Model>::SCHEMA.table;
+    crate::auth::account_audit::record_cli(pool, table, id, action).await?;
+    Ok(())
 }
 
 // ---------- create-operator ----------
@@ -84,38 +201,22 @@ pub(super) async fn create_operator_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 1,
         },
     )?;
-    let username_arg = parsed.positional(0).cloned();
-    // Prompt for missing values when stdin is a TTY; programmatic
-    // callers that pass `None` on a non-interactive stream still get
-    // the original Validation error.
-    let username = match username_arg {
-        Some(u) => u,
-        None => manage_interactive::ask("Username: ")
-            .map_err(TenancyError::Io)?
-            .ok_or_else(|| {
-                super::args::usage_error(
-                    "create-operator requires a username positional argument".into(),
-                )
-            })?,
-    };
+    let username = positional_or_ask(
+        parsed.positional(0),
+        "Username: ",
+        "create-operator requires a username positional argument",
+    )?;
     let (plain, generated) = new_password("create-operator", &parsed, "Password: ")?;
 
-    // Reject duplicate username up front.
     let registry = pools.registry_pool();
-    let existing: Vec<crate::tenancy::Operator> = crate::tenancy::Operator::objects()
-        .where_(crate::tenancy::Operator::username.eq(username.clone()))
-        .fetch(&registry)
-        .await?;
-    if !existing.is_empty() {
-        return Err(TenancyError::Validation(format!(
-            "operator `{username}` already exists in the registry"
-        )));
-    }
+    let username = crate::tenancy::operators::free_username(&registry, &username)
+        .await
+        .map_err(operators::explain)?;
 
-    let mut op = crate::tenancy::Operator {
+    let mut op = Operator {
         id: Auto::default(),
         username: username.clone(),
-        password_hash: crate::tenancy::password::hash_async(&plain).await?,
+        password_hash: password::hash_async(&plain).await?,
         active: true,
         created_at: chrono::Utc::now(),
         password_changed_at: None,
@@ -123,26 +224,19 @@ pub(super) async fn create_operator_cmd<W: Write + Send, DB: TenantDb>(
     };
     op.insert(&registry).await?;
     let id = op.id.require()?;
+    writeln!(w, "created operator `{username}` (id {id})")?;
     if generated {
-        writeln!(w, "created operator `{username}` (id {id})")?;
         manage_interactive::print_secret_once(w, "generated password", &plain)?;
-    } else {
-        writeln!(w, "created operator `{username}` (id {id})")?;
     }
-    Ok(())
+    operators::audit_operator(&registry, id, "operator_create").await
 }
 
 // ---------- create-user ----------
 
 /// The error of a refused new user: a taken name or email in words, by the key
 /// that refused it; any other error as it came.
-fn refused_user(
-    e: crate::sql::ExecError,
-    slug: &str,
-    username: &str,
-    email: Option<&str>,
-) -> TenancyError {
-    let model = <crate::auth::User as crate::core::Model>::SCHEMA;
+fn refused_user(e: ExecError, slug: &str, username: &str, email: Option<&str>) -> TenancyError {
+    let model = <User as Model>::SCHEMA;
     let clash = if e.is_unique_violation() {
         e.clashing_columns(model)
     } else {
@@ -174,47 +268,30 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 2,
         },
     )?;
-    let slug_arg = parsed.positional(0).cloned();
-    let username_arg = parsed.positional(1).cloned();
     let email = parsed
         .value("--email")?
         .map(str::trim)
         .filter(|e| !e.is_empty())
         .map(str::to_owned);
     let mut is_superuser = parsed.has("--superuser");
-    let slug = match slug_arg {
-        Some(s) => s,
-        None => manage_interactive::ask("Tenant slug: ")
-            .map_err(TenancyError::Io)?
-            .ok_or_else(|| {
-                super::args::usage_error(
-                    "create-user requires a tenant slug as the first positional argument".into(),
-                )
-            })?,
-    };
-    let username = match username_arg {
-        Some(u) => u,
-        None => manage_interactive::ask("Username: ")
-            .map_err(TenancyError::Io)?
-            .ok_or_else(|| {
-                super::args::usage_error(
-                    "create-user requires a username as the second positional argument".into(),
-                )
-            })?,
-    };
+    let slug = positional_or_ask(
+        parsed.positional(0),
+        "Tenant slug: ",
+        "create-user requires a tenant slug as the first positional argument",
+    )?;
+    let username = positional_or_ask(
+        parsed.positional(1),
+        "Username: ",
+        "create-user requires a username as the second positional argument",
+    )?;
     let (plain, generated) = new_password("create-user", &parsed, "Password: ")?;
 
     // Look up the tenant.
-    let registry = pools.registry_pool();
-    let orgs: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
-        .fetch(&registry)
-        .await?;
-    orgs.into_iter().next().ok_or_else(|| {
+    super::api::find_org(pools, &slug).await?.ok_or_else(|| {
         TenancyError::Validation(format!("create-user: no tenant with slug `{slug}`"))
     })?;
 
-    let hash = crate::tenancy::password::hash_async(&plain).await?;
+    let hash = password::hash_async(&plain).await?;
 
     // Open a tenant-scoped Pool enum (handles schema-mode on
     // PG, database-mode on any backend). Then drive the read/write
@@ -229,8 +306,7 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
     let mut auto_promoted = false;
     if !is_superuser {
         // `?`, not a default: a failed read is not "no users".
-        let existing: Vec<crate::auth::User> =
-            crate::auth::User::objects().limit(1).fetch(&scoped).await?;
+        let existing: Vec<User> = User::objects().limit(1).fetch(&scoped).await?;
         if existing.is_empty() {
             is_superuser = true;
             auto_promoted = true;
@@ -244,13 +320,8 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
         email: email.as_deref(),
     }
     .insert(&scoped)
-    .await;
-    let user = match user {
-        Err(TenancyError::Exec(e)) => {
-            return Err(refused_user(e, &slug, &username, email.as_deref()));
-        }
-        user => user?,
-    };
+    .await
+    .map_err(|e| refused_user(e, &slug, &username, email.as_deref()))?;
     let row_id: i64 = user.id.require()?;
     if auto_promoted {
         writeln!(
@@ -265,7 +336,7 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
             "created user `{username}` in tenant `{slug}` (id {row_id}, superuser={is_superuser})"
         )?;
     }
-    let field = crate::tenancy::login_field();
+    let field = tenancy::login_field();
     writeln!(w, "  signs in with: {}", field.label().to_lowercase())?;
     #[cfg(feature = "sso")]
     if field == crate::auth::login_field::LoginField::Email && email.is_none() {
@@ -326,12 +397,11 @@ pub(super) async fn set_superuser_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 2,
         },
     )?;
-    let slug = parsed.required(0, USAGE)?;
-    let username = parsed.required(1, USAGE)?;
+    let slug = ask_required(&parsed, 0, "Tenant slug: ", USAGE)?;
+    let username = ask_required(&parsed, 1, "Username: ", USAGE)?;
     // `--on --off` was last-wins; refused now, like every on/off verb.
     let on = parsed.on_off()?.unwrap_or(true);
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    use crate::auth::User;
     let affected = User::objects()
         .where_(User::username.eq(username.clone()))
         .update()
@@ -376,8 +446,7 @@ pub(super) async fn revoke_passkey_cmd<W: Write + Send, DB: TenantDb>(
     let slug = parsed.required(0, USAGE)?;
     let username = parsed.required(1, USAGE)?;
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    let fail = |e: crate::sql::ExecError| TenancyError::Validation(format!("revoke-passkey: {e}"));
-    use crate::auth::User;
+    let fail = |e: ExecError| TenancyError::Validation(format!("revoke-passkey: {e}"));
     let user = User::objects()
         .where_(User::username.eq(username.clone()))
         .fetch(&pool)
@@ -393,7 +462,7 @@ pub(super) async fn revoke_passkey_cmd<W: Write + Send, DB: TenantDb>(
     let uid = user.id.require()?;
     match parsed.value("--credential")? {
         Some(cred) => {
-            if !crate::auth::passkey::revoke::<User>(&pool, uid, cred)
+            if !passkey::revoke::<User>(&pool, uid, cred)
                 .await
                 .map_err(fail)?
             {
@@ -404,7 +473,7 @@ pub(super) async fn revoke_passkey_cmd<W: Write + Send, DB: TenantDb>(
             writeln!(w, "revoked passkey `{cred}` of user `{username}` in tenant `{slug}` and ended their sessions")?;
         }
         None => {
-            let n = crate::auth::passkey::revoke_all::<User>(&pool, uid)
+            let n = passkey::revoke_all::<User>(&pool, uid)
                 .await
                 .map_err(fail)?;
             writeln!(w, "revoked {n} passkey(s) of user `{username}` in tenant `{slug}` and ended their sessions")?;
@@ -422,8 +491,6 @@ pub(super) async fn reset_user_totp_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    use crate::auth::User;
-    use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
     const USAGE: &str = "reset-user-totp <slug> <username>";
     let parsed = parse(
         args,
@@ -438,7 +505,7 @@ pub(super) async fn reset_user_totp_cmd<W: Write + Send, DB: TenantDb>(
     let slug = parsed.required(0, USAGE)?;
     let username = parsed.required(1, USAGE)?;
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    let fail = |e: crate::sql::ExecError| TenancyError::Validation(format!("reset-user-totp: {e}"));
+    let fail = |e: ExecError| TenancyError::Validation(format!("reset-user-totp: {e}"));
     let user = User::objects()
         .where_(User::username.eq(username.clone()))
         .fetch(&pool)
@@ -451,27 +518,14 @@ pub(super) async fn reset_user_totp_cmd<W: Write + Send, DB: TenantDb>(
                 "reset-user-totp: no user `{username}` in tenant `{slug}`"
             ))
         })?;
-    if crate::tenancy::reset_user_totp(&pool, &user)
-        .await
-        .map_err(fail)?
-        == 0
-    {
+    if tenancy::reset_user_totp(&pool, &user).await.map_err(fail)? == 0 {
         writeln!(
             w,
             "`{username}` in tenant `{slug}` has no two-factor device; their sessions are ended"
         )?;
         return Ok(());
     }
-    let entry = PendingEntry::new(
-        "rustango_users",
-        user.id.require()?.to_string(),
-        AuditOp::Action,
-        AuditSource::Custom("cli".into()),
-        serde_json::json!({ "action": "totp_reset" }),
-    );
-    crate::orm::audit::emit_one(&pool, &entry)
-        .await
-        .map_err(fail)?;
+    audit_user(&pool, user.id.require()?, "totp_reset").await?;
     writeln!(
         w,
         "two-factor device removed for `{username}` in tenant `{slug}`; their sessions are ended"
@@ -503,30 +557,18 @@ pub(super) async fn reset_password_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 2,
         },
     )?;
-    let slug = parsed.required(0, USAGE)?;
-    let username = parsed.required(1, USAGE)?;
+    let slug = ask_required(&parsed, 0, "Tenant slug: ", USAGE)?;
+    let username = ask_required(&parsed, 1, "Username: ", USAGE)?;
     let (plain, generated) = new_password("reset-password", &parsed, "New password: ")?;
-    let hash = crate::tenancy::password::hash_async(&plain).await?;
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    use crate::auth::User;
-    let affected = User::objects()
-        .where_(User::username.eq(username.clone()))
-        .update()
-        .set_typed(User::password_hash.set(hash))
-        .set_typed(User::password_changed_at.set(Some(chrono::Utc::now())))
-        .execute(&pool)
-        .await
-        .map_err(|e| TenancyError::Validation(format!("reset-password: {e}")))?;
-    if affected == 0 {
-        return Err(TenancyError::Validation(format!(
-            "reset-password: no user `{username}` in tenant `{slug}`"
-        )));
-    }
+    let user = named_user(&pool, "reset-password", &slug, &username).await?;
+    let account = Account::from(&user);
+    let id = store_password(&pool, "reset-password", account, &plain).await?;
     writeln!(w, "password reset for user `{username}` in tenant `{slug}`")?;
     if generated {
         manage_interactive::print_secret_once(w, "generated password", &plain)?;
     }
-    Ok(())
+    audit_user(&pool, id, "password_reset").await
 }
 
 // ---------- reset-operator-password ----------
@@ -551,41 +593,17 @@ pub(super) async fn reset_operator_password_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 1,
         },
     )?;
-    let username = parsed.required(0, USAGE)?;
+    let username = ask_required(&parsed, 0, "Username: ", USAGE)?;
     let (plain, generated) = new_password("reset-operator-password", &parsed, "New password: ")?;
-    let hash = crate::tenancy::password::hash_async(&plain).await?;
-    // Route the operator-password rotate through the ORM so the SQL
-    // gets per-dialect placeholders + identifier quoting + `NOW()` is
-    // a value we set on the Rust side (chrono::Utc::now()) instead of
-    // a PG-only SQL function.
     let registry = pools.registry_pool();
-    let existing: Vec<crate::tenancy::Operator> = crate::tenancy::Operator::objects()
-        .where_(crate::tenancy::Operator::username.eq(username.clone()))
-        .fetch(&registry)
-        .await?;
-    let op = existing.into_iter().next().ok_or_else(|| {
-        TenancyError::Validation(format!(
-            "reset-operator-password: no operator named `{username}`"
-        ))
-    })?;
-    if !crate::auth::passwords::store_password_change(
-        &registry,
-        <crate::tenancy::Operator as crate::core::Model>::SCHEMA,
-        &op.id,
-        &op.password_hash,
-        &hash,
-    )
-    .await?
-    {
-        return Err(TenancyError::Validation(format!(
-            "reset-operator-password: `{username}`'s password changed meanwhile; try again"
-        )));
-    }
+    let op = named_operator(&registry, "reset-operator-password", &username).await?;
+    let account = Account::from(&op);
+    let id = store_password(&registry, "reset-operator-password", account, &plain).await?;
     writeln!(w, "password reset for operator `{username}`")?;
     if generated {
         manage_interactive::print_secret_once(w, "generated password", &plain)?;
     }
-    Ok(())
+    operators::audit_operator(&registry, id, "operator_reset_password").await
 }
 
 // ---------- change-password ----------
@@ -620,38 +638,13 @@ pub(super) async fn change_password_cmd<W: Write + Send, DB: TenantDb>(
     let username = parsed.required(1, USAGE)?;
     let cur_plain = current_password("change-password", &parsed)?;
     let (new_plain, generated) = new_password("change-password", &parsed, "New password: ")?;
+    refuse_same("change-password", &cur_plain, &new_plain)?;
 
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    // Read the existing user row via the tri-dialect ORM.
-    use crate::sql::FetcherPool as _;
-    let users: Vec<crate::auth::User> = crate::auth::User::objects()
-        .where_(crate::auth::User::username.eq(username.clone()))
-        .fetch(&pool)
-        .await?;
-    let Some(user) = users.into_iter().next() else {
-        return Err(TenancyError::Validation(format!(
-            "change-password: no user `{username}` in tenant `{slug}`"
-        )));
-    };
-    if !crate::tenancy::password::verify_async(&cur_plain, &user.password_hash).await? {
-        return Err(TenancyError::Validation(
-            "change-password: current password did not match".into(),
-        ));
-    }
-    let hash = crate::tenancy::password::hash_async(&new_plain).await?;
-    if !crate::auth::passwords::store_password_change(
-        &pool,
-        <crate::auth::User as crate::core::Model>::SCHEMA,
-        &user.id,
-        &user.password_hash,
-        &hash,
-    )
-    .await?
-    {
-        return Err(TenancyError::Validation(format!(
-            "change-password: `{username}`'s password changed meanwhile; try again"
-        )));
-    }
+    let user = named_user(&pool, "change-password", &slug, &username).await?;
+    let account = Account::from(&user);
+    verify_current("change-password", &account, &cur_plain).await?;
+    let id = store_password(&pool, "change-password", account, &new_plain).await?;
     writeln!(
         w,
         "password changed for user `{username}` in tenant `{slug}`"
@@ -659,7 +652,7 @@ pub(super) async fn change_password_cmd<W: Write + Send, DB: TenantDb>(
     if generated {
         manage_interactive::print_secret_once(w, "generated password", &new_plain)?;
     }
-    Ok(())
+    audit_user(&pool, id, "password_change").await
 }
 
 // ---------- change-operator-password ----------
@@ -689,43 +682,18 @@ pub(super) async fn change_operator_password_cmd<W: Write + Send, DB: TenantDb>(
     let cur_plain = current_password("change-operator-password", &parsed)?;
     let (new_plain, generated) =
         new_password("change-operator-password", &parsed, "New password: ")?;
+    refuse_same("change-operator-password", &cur_plain, &new_plain)?;
 
-    // ORM lookup + save path so the change-password verb works on any
-    // backend the registry runs on.
     let registry = pools.registry_pool();
-    let existing: Vec<crate::tenancy::Operator> = crate::tenancy::Operator::objects()
-        .where_(crate::tenancy::Operator::username.eq(username.clone()))
-        .fetch(&registry)
-        .await?;
-    let op = existing.into_iter().next().ok_or_else(|| {
-        TenancyError::Validation(format!(
-            "change-operator-password: no operator named `{username}`"
-        ))
-    })?;
-    if !crate::tenancy::password::verify_async(&cur_plain, &op.password_hash).await? {
-        return Err(TenancyError::Validation(
-            "change-operator-password: current password did not match".into(),
-        ));
-    }
-    let hash = crate::tenancy::password::hash_async(&new_plain).await?;
-    if !crate::auth::passwords::store_password_change(
-        &registry,
-        <crate::tenancy::Operator as crate::core::Model>::SCHEMA,
-        &op.id,
-        &op.password_hash,
-        &hash,
-    )
-    .await?
-    {
-        return Err(TenancyError::Validation(format!(
-            "change-operator-password: `{username}`'s password changed meanwhile; try again"
-        )));
-    }
+    let op = named_operator(&registry, "change-operator-password", &username).await?;
+    let account = Account::from(&op);
+    verify_current("change-operator-password", &account, &cur_plain).await?;
+    let id = store_password(&registry, "change-operator-password", account, &new_plain).await?;
     writeln!(w, "password changed for operator `{username}`")?;
     if generated {
         manage_interactive::print_secret_once(w, "generated password", &new_plain)?;
     }
-    Ok(())
+    operators::audit_operator(&registry, id, "change_password").await
 }
 
 /// Open a short-lived `PgPool` scoped to `slug`'s tenant — schema
@@ -747,14 +715,7 @@ pub(super) async fn scoped_tenant<DB: TenantDb>(
     registry_url: &str,
     slug: &str,
 ) -> Result<(rustango::sql::Pool, crate::core::tenant::Org), TenancyError> {
-    let orgs: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.to_owned()))
-        .fetch(&pools.registry_pool())
-        .await?;
-    let org = orgs
-        .into_iter()
-        .next()
-        .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))?;
+    let org = crate::tenancy::decommission::tenant(pools.registry(), slug).await?;
     use crate::core::tenant::StorageMode;
     let mode = org.storage_mode;
     match mode {

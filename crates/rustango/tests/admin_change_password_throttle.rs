@@ -6,7 +6,9 @@
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
+use axum::{body, Router};
 use rustango::admin::{AdminUser, Builder};
+use rustango::auth::password_validators;
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::sql::Pool;
 #[allow(dead_code)]
@@ -16,12 +18,7 @@ use tower::ServiceExt as _;
 
 const CSRF: &str = "csrftokencsrftoken";
 
-async fn post(
-    app: &axum::Router,
-    uri: &str,
-    cookie: &str,
-    body: String,
-) -> axum::response::Response {
+async fn post(app: &Router, uri: &str, cookie: &str, body: String) -> axum::response::Response {
     app.clone()
         .oneshot(
             Request::builder()
@@ -36,12 +33,12 @@ async fn post(
         .unwrap()
 }
 
-async fn boot(name: &str) -> (axum::Router, String) {
+async fn boot(name: &str) -> (Router, String) {
     let (app, session, _) = boot_with_pool(name).await;
     (app, session)
 }
 
-async fn boot_with_pool(name: &str) -> (axum::Router, String, Pool) {
+async fn boot_with_pool(name: &str) -> (Router, String, Pool) {
     let p = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
@@ -134,7 +131,7 @@ async fn new_password_length_counts_characters_not_bytes() {
     );
     let r = post(&app, "/account/password", &session, body).await;
     let html = String::from_utf8(
-        axum::body::to_bytes(r.into_body(), usize::MAX)
+        body::to_bytes(r.into_body(), usize::MAX)
             .await
             .unwrap()
             .to_vec(),
@@ -151,7 +148,7 @@ async fn new_password_length_counts_characters_not_bytes() {
     }
     let hint = format!(
         "At least {} characters",
-        rustango::auth::password_validators::BUILTIN_FORM_MIN_LENGTH
+        password_validators::BUILTIN_FORM_MIN_LENGTH
     );
     assert!(html.contains(&hint), "{html}");
 }
@@ -172,7 +169,7 @@ async fn a_failed_update_hides_the_driver_error() {
         &format!("current_password={pw_correct_horse}&new_password={pw_another_pass_9}&new_password_confirm={pw_another_pass_9}", pw_correct_horse = secrets::password("correct-horse"), pw_another_pass_9 = secrets::password("another-pass-9"));
     let r = post(&app, "/account/password", &session, body.to_owned()).await;
     let html = String::from_utf8(
-        axum::body::to_bytes(r.into_body(), usize::MAX)
+        body::to_bytes(r.into_body(), usize::MAX)
             .await
             .unwrap()
             .to_vec(),
@@ -195,6 +192,6 @@ fn new_password_inputs(html: &str) -> Vec<&str> {
 fn min_length_attr() -> String {
     format!(
         r#"minlength="{}""#,
-        rustango::auth::password_validators::BUILTIN_FORM_MIN_LENGTH
+        password_validators::BUILTIN_FORM_MIN_LENGTH
     )
 }

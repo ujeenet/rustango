@@ -192,7 +192,10 @@ fn build_503(cfg: &MaintenanceLayer) -> Response<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body;
+    use axum::http::Request;
     use axum::routing::get;
+    use serde_json::Value;
     use tower::ServiceExt;
 
     fn app(flag: MaintenanceFlag) -> Router {
@@ -206,12 +209,7 @@ mod tests {
     async fn flag_off_passes_through() {
         let flag = MaintenanceFlag::new();
         let resp = app(flag)
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(resp.status(), 200);
@@ -221,12 +219,7 @@ mod tests {
     async fn flag_on_returns_503_with_retry_after() {
         let flag = MaintenanceFlag::with_state(true);
         let resp = app(flag)
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -247,10 +240,8 @@ mod tests {
                 .unwrap(),
             "no-store"
         );
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["error"], "service_unavailable");
         assert_eq!(v["message"], "under maintenance");
     }
@@ -260,7 +251,7 @@ mod tests {
         let flag = MaintenanceFlag::with_state(true);
         let resp = app(flag)
             .oneshot(
-                axum::http::Request::builder()
+                Request::builder()
                     .uri("/health")
                     .body(Body::empty())
                     .unwrap(),
@@ -278,12 +269,7 @@ mod tests {
         // OFF -> 200
         let r1 = app
             .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(r1.status(), 200);
@@ -292,12 +278,7 @@ mod tests {
         flag.enable();
         let r2 = app
             .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(r2.status(), 503);
@@ -305,12 +286,7 @@ mod tests {
         // Flip OFF -> 200 again
         flag.disable();
         let r3 = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(r3.status(), 200);
@@ -325,18 +301,11 @@ mod tests {
                 MaintenanceLayer::new(flag).body(r#"{"error":"deploying","eta_minutes":2}"#),
             );
         let resp = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["eta_minutes"], 2);
     }
 
@@ -347,12 +316,7 @@ mod tests {
             .route("/", get(|| async { "ok" }))
             .maintenance(MaintenanceLayer::new(flag).retry_after(Duration::from_secs(123)));
         let resp = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
         let v = resp

@@ -7,6 +7,8 @@
     feature = "testkit"
 ))]
 
+use chrono::Utc;
+use rustango::testkit::matrix;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -25,7 +27,7 @@ pub struct Post {
     #[rustango(max_length = 32)]
     pub title: String,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<chrono::DateTime<Utc>>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -42,9 +44,9 @@ pub struct Comment {
 const CSRF: &str = "tvfk-csrf-token-tvfk-csrf-token-tvfk-csrf-x";
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Comment::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Post>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Comment>(pool).await;
+    matrix::drop_table(pool, Comment::SCHEMA.table).await;
+    matrix::fresh_table::<Post>(pool).await;
+    matrix::fresh_table::<Comment>(pool).await;
 }
 
 async fn post_comment(pool: &Pool, post_id: i64) -> (StatusCode, String) {
@@ -90,7 +92,7 @@ async fn a_soft_deleted_fk_target_is_refused(pool: &Pool) {
     let mut gone = Post {
         id: Auto::default(),
         title: "gone".into(),
-        deleted_at: Some(chrono::Utc::now()),
+        deleted_at: Some(Utc::now()),
     };
     gone.insert(pool).await.expect("gone");
     let (live, gone) = (*live.id.get().unwrap(), *gone.id.get().unwrap());

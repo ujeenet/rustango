@@ -5,7 +5,10 @@
 //! pre-filled, blank on edit keeps it. Audit rows and logs name the
 //! fields that changed, never their values.
 
+use crate::core::Model;
 use crate::core::TextEnum as _;
+use crate::http::Path;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -21,12 +24,11 @@ use super::flash::{redirect, Flash};
 use super::{inject_op_brand, render, urlencoding_lite, ConsoleState};
 use crate::core::tenant::BackendKind;
 use crate::sql::{DialectKind, LoginPassword};
-use crate::tenancy::auth;
 use crate::tenancy::db_server::{
     self, DbServer, DbServerError, DbServerSpec, PasswordChange, TlsMode,
 };
+use crate::tenancy::{auth, registry_audit};
 
-const TABLE: &str = "rustango_db_servers";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Why an edit was not saved.
@@ -56,7 +58,7 @@ fn registry_backend(state: &ConsoleState) -> BackendKind {
 }
 
 /// A row for the templates: no password, only whether one is saved.
-fn view(s: &DbServer) -> serde_json::Value {
+fn view(s: &DbServer) -> Value {
     serde_json::json!({
         "name": s.name,
         "backend": s.backend.as_str(),
@@ -133,10 +135,7 @@ fn render_list(
     ctx.insert("prefill", &prefill(form));
     ctx.insert("error", &error);
     ctx.insert("notice", &notice);
-    super::insert_field_text(
-        &mut ctx,
-        <crate::tenancy::DbServer as crate::core::Model>::SCHEMA,
-    );
+    super::insert_field_text(&mut ctx, <crate::tenancy::DbServer as Model>::SCHEMA);
     render(state, "op_db_servers.html", &ctx)
 }
 
@@ -215,11 +214,16 @@ fn explain(e: &DbServerError, name: &str) -> String {
 }
 
 async fn audit(state: &ConsoleState, op: &auth::Operator, name: &str, verb: &str, fields: &[&str]) {
-    let extra = fields
-        .iter()
-        .map(|f| ((*f).to_owned(), serde_json::Value::Bool(true)))
-        .collect();
-    super::emit_registry_audit(&state.registry, TABLE, name, op, verb, extra).await;
+    let extra = registry_audit::names(fields);
+    super::emit_registry_audit(
+        &state.registry,
+        DbServer::SCHEMA.table,
+        name,
+        op,
+        verb,
+        extra,
+    )
+    .await;
 }
 
 pub(super) async fn create(
@@ -241,22 +245,7 @@ pub(super) async fn create(
     .await;
     match outcome {
         Ok(row) => {
-            let mut fields = vec!["name", "backend"];
-            for (f, set) in [
-                ("host", row.host.is_some()),
-                ("port", row.port.is_some()),
-                ("admin_user", row.admin_user.is_some()),
-                ("admin_password", row.has_password()),
-                ("tls_mode", row.tls_mode.is_some()),
-                ("maintenance_db", row.maintenance_db.is_some()),
-                ("sqlite_dir", row.sqlite_dir.is_some()),
-                ("active", true),
-            ] {
-                if set {
-                    fields.push(f);
-                }
-            }
-            audit(&state, &op, &row.name, "db_server_add", &fields).await;
+            audit(&state, &op, &row.name, "db_server_add", &row.set_fields()).await;
             redirect(
                 "/db-servers",
                 Flash::Notice(&format!("saved `{}` — test it before you use it", row.name)),
@@ -272,7 +261,7 @@ pub(super) async fn create(
 pub(super) async fn edit_form(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Path(name): crate::http::Path<String>,
+    Path(name): Path<String>,
     Query(q): Query<MessagesQuery>,
 ) -> Response<Body> {
     match db_server::get(&state.registry, &name).await {
@@ -305,17 +294,14 @@ fn render_edit(
     ctx.insert("prefill", &form.map(prefill));
     ctx.insert("error", &error);
     ctx.insert("notice", &notice);
-    super::insert_field_text(
-        &mut ctx,
-        <crate::tenancy::DbServer as crate::core::Model>::SCHEMA,
-    );
+    super::insert_field_text(&mut ctx, <crate::tenancy::DbServer as Model>::SCHEMA);
     render(state, "op_db_server_edit.html", &ctx)
 }
 
 pub(super) async fn edit_submit(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Path(name): crate::http::Path<String>,
+    Path(name): Path<String>,
     crate::http::Form(form): crate::http::Form,
 ) -> Response<Body> {
     let row = match db_server::get(&state.registry, &name).await {
@@ -371,7 +357,7 @@ pub(super) async fn edit_submit(
 pub(super) async fn delete(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Path(name): crate::http::Path<String>,
+    Path(name): Path<String>,
 ) -> Response<Body> {
     // The deployment's resolver decides which tenants use the server; a
     // stand-in could miss one.
@@ -384,7 +370,8 @@ pub(super) async fn delete(
             ),
         );
     };
-    match db_server::remove(&state.registry, &name, &pools.tenant_secrets()).await {
+    let (secrets, template) = (pools.tenant_secrets(), pools.tenant_url_template());
+    match db_server::remove_with(&state.registry, &name, &secrets, template.as_deref()).await {
         Ok(()) => {
             audit(&state, &op, &name, "db_server_delete", &[]).await;
             redirect(
@@ -486,7 +473,7 @@ impl ServerProbe {
 pub(super) async fn test(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Path(name): crate::http::Path<String>,
+    Path(name): Path<String>,
 ) -> Response<Body> {
     axum::Json(server_probe(&state, &op, &name).await).into_response()
 }

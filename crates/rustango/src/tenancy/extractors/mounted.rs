@@ -108,6 +108,8 @@ impl<'a> MountedTenantContext<'a> {
             session: &c.session_secret,
             operator: &c.operator_secret,
             registry: c.pools.registry_pool(),
+            #[cfg(feature = "sso")]
+            jti: &c.jti,
         })
     }
 

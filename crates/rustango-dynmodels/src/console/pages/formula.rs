@@ -12,7 +12,7 @@ use crate::check::not_in_formula;
 use crate::formula::{fit, lower, lower_condition, DynResult, Source};
 use crate::resolvers::ForAdmin;
 use crate::text::Asked;
-use crate::{aggregates, DynColumn, DynCondition, DynExpr, DynFunction, DynValue, DynWhen};
+use crate::{aggregates, DynColumn, DynCondition, DynExpr, DynFunction, DynRow, DynValue, DynWhen};
 
 /// What a look says when the database gives an error.
 pub(super) const CANNOT: &str =
@@ -171,7 +171,7 @@ impl FormulaBox {
         let first = first.order_by_asc(key).limit(ROWS).fetch(pool).await;
         let first = first.map_err(broke)?;
         let ty = t.spec.column(key).map(|c| c.ty);
-        let id = |row: &crate::DynRow| {
+        let id = |row: &DynRow| {
             let v = match row.get(key)? {
                 Value::Number(n) => DynValue::Int(n.as_i64()?),
                 Value::String(s) => DynValue::Text(s.clone()),
@@ -190,7 +190,7 @@ impl FormulaBox {
             tracing::warn!(target: "rustango::dynmodels", error = %e, "a look at a formula");
             unfit(CANNOT.to_owned())
         })?;
-        let of = |row: &crate::DynRow| {
+        let of = |row: &DynRow| {
             let id = id(row)?.to_display_string();
             let its = given
                 .iter()

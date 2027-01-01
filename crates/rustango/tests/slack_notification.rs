@@ -7,6 +7,7 @@
 
 #![cfg(all(feature = "notifications", feature = "http-client"))]
 
+use axum::http::StatusCode;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -38,7 +39,7 @@ async fn spawn_capture_server() -> (String, Arc<Mutex<Vec<Value>>>) {
             post(
                 |State(state): State<Arc<Mutex<Vec<Value>>>>, Json(body): Json<Value>| async move {
                     state.lock().await.push(body);
-                    axum::http::StatusCode::OK
+                    StatusCode::OK
                 },
             ),
         )
@@ -97,7 +98,7 @@ async fn webhook_callback_surfaces_non_2xx_as_error() {
 
     let app = Router::new().route(
         "/hook",
-        post(|| async { (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
+        post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
     );
     tokio::spawn(async move {
         axum::serve(listener, app).await.expect("serve");

@@ -1,5 +1,9 @@
 //! Which serializer each action reads a body with and renders a row with.
 
+#[cfg(feature = "serializer")]
+use crate::api::serializer::ModelSerializer;
+#[cfg(feature = "serializer")]
+use crate::sql::DecodeModel;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -128,8 +132,8 @@ impl ViewSet {
     #[must_use]
     pub fn list_serializer<S>(mut self) -> Self
     where
-        S: crate::api::serializer::ModelSerializer + Send + Sync + 'static,
-        S::Model: crate::sql::DecodeModel,
+        S: ModelSerializer + Send + Sync + 'static,
+        S::Model: DecodeModel,
     {
         self.serializers.list = Some(super::bridge::<S>());
         self
@@ -140,8 +144,8 @@ impl ViewSet {
     #[must_use]
     pub fn retrieve_serializer<S>(mut self) -> Self
     where
-        S: crate::api::serializer::ModelSerializer + Send + Sync + 'static,
-        S::Model: crate::sql::DecodeModel,
+        S: ModelSerializer + Send + Sync + 'static,
+        S::Model: DecodeModel,
     {
         self.serializers.retrieve = Some(super::bridge::<S>());
         self
@@ -152,8 +156,8 @@ impl ViewSet {
     #[must_use]
     pub fn create_serializer<S>(mut self) -> Self
     where
-        S: crate::api::serializer::ModelSerializer + Send + Sync + 'static,
-        S::Model: crate::sql::DecodeModel,
+        S: ModelSerializer + Send + Sync + 'static,
+        S::Model: DecodeModel,
     {
         self.serializers.create = Some(super::bridge::<S>());
         self
@@ -164,8 +168,8 @@ impl ViewSet {
     #[must_use]
     pub fn update_serializer<S>(mut self) -> Self
     where
-        S: crate::api::serializer::ModelSerializer + Send + Sync + 'static,
-        S::Model: crate::sql::DecodeModel,
+        S: ModelSerializer + Send + Sync + 'static,
+        S::Model: DecodeModel,
     {
         self.serializers.update = Some(super::bridge::<S>());
         self

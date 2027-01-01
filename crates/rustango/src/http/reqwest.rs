@@ -5,7 +5,15 @@
 //! is not a breaking change there. The hooks that take a reqwest client
 //! or builder live here and may break in any release.
 
+#[cfg(any(
+    feature = "oauth2",
+    feature = "http-client",
+    feature = "azure-identity"
+))]
+use std::fmt;
 use std::sync::{Arc, LazyLock, Once};
+#[cfg(any(feature = "http-client", feature = "webhook-delivery"))]
+use std::time::Duration;
 
 pub use ::reqwest::{Client, ClientBuilder, Method, StatusCode, Url};
 
@@ -13,13 +21,19 @@ pub use ::reqwest::{Client, ClientBuilder, Method, StatusCode, Url};
 /// identity. Redirect, proxy and address checks are set after it runs.
 pub type ClientConfig = Arc<dyn Fn(ClientBuilder) -> ClientBuilder + Send + Sync>;
 
+/// The `User-Agent` of [`client_builder`]; some APIs refuse a call without one.
+const USER_AGENT: &str = concat!("rustango/", env!("CARGO_PKG_VERSION"));
+
 /// A client builder on rustls with the ring provider and the pinned
 /// webpki roots, the same on every host (a distroless image has no OS
 /// trust store). Roots added with `tls_certs_merge` join the pinned ones.
+/// It sends `rustango/<version>` as the `User-Agent` unless you set your own.
 #[must_use]
 pub fn client_builder() -> ClientBuilder {
     install_provider();
-    Client::builder().tls_certs_only(roots().iter().cloned())
+    Client::builder()
+        .user_agent(USER_AGENT)
+        .tls_certs_only(roots().iter().cloned())
 }
 
 fn roots() -> &'static [::reqwest::Certificate] {
@@ -46,6 +60,21 @@ pub fn pinned_root_count() -> usize {
 #[must_use]
 pub fn client() -> Client {
     client_builder().build().expect("reqwest client builds")
+}
+
+/// A `Retry-After` in seconds or as an HTTP date; a past date is zero.
+/// The caller sets the cap.
+#[cfg(any(feature = "http-client", feature = "webhook-delivery"))]
+pub(crate) fn retry_after(
+    headers: &::reqwest::header::HeaderMap,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<Duration> {
+    let v = headers.get(::reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    let secs = v.trim().parse::<u64>().ok().or_else(|| {
+        let now = u64::try_from(now.timestamp()).unwrap_or(0);
+        crate::text::http_date::parse_http_date(v).map(|at| at.saturating_sub(now))
+    })?;
+    Some(Duration::from_secs(secs))
 }
 
 /// reqwest 0.13 builds no client until a rustls crypto provider is the
@@ -114,7 +143,12 @@ pub(crate) fn chain(e: &(dyn std::error::Error + 'static)) -> String {
 }
 
 /// [`chain`] without the URL, which may carry a signature or token.
-#[cfg(any(feature = "azure-identity", feature = "storage-s3"))]
+#[cfg(any(
+    feature = "http-client",
+    feature = "webhook-delivery",
+    feature = "azure-identity",
+    feature = "storage-s3"
+))]
 pub(crate) fn chain_without_url(e: ::reqwest::Error) -> String {
     chain(&e.without_url())
 }
@@ -157,8 +191,8 @@ pub(crate) enum BodyError {
     feature = "http-client",
     feature = "azure-identity"
 ))]
-impl std::fmt::Display for BodyError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for BodyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooLarge { max } => write!(f, "response body exceeds {max} bytes"),
             Self::Read(e) => write!(f, "read body: {e}"),

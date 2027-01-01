@@ -266,16 +266,17 @@ impl<'r> History<'r> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ledger::ReadState;
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
-    fn row(id: &str, body: serde_json::Value) -> Row {
+    fn row(id: &str, body: Value) -> Row {
         Row {
             app: "project".into(),
             id: id.into(),
             checksum: String::new(),
             applied_body: body.to_string(),
-            state: super::super::ledger::ReadState::Known(super::super::ledger::RowState::Applied),
+            state: ReadState::Known(RowState::Applied),
             unit_plan: super::super::ledger::Stored::plan(&[]),
             pos: 0,
             started_unit: None,
@@ -352,7 +353,6 @@ mod tests {
     /// applied row means rolling back to it.
     #[test]
     fn an_unfinished_row_is_not_applied() {
-        use super::super::ledger::ReadState;
         for state in [
             ReadState::Known(RowState::Failed),
             ReadState::Known(RowState::Running),
@@ -370,7 +370,6 @@ mod tests {
     /// A state a newer release wrote is refused, never taken as pending.
     #[test]
     fn a_newer_release_state_is_refused() {
-        use super::super::ledger::ReadState;
         let mut last = mig("0002_b", &["0001_a"]);
         last.state = ReadState::Newer("paused".into());
         let rows = [mig("0001_a", &[]), last];
@@ -412,7 +411,7 @@ mod tests {
         assert_eq!(h.descendants(0), [1, 2, 3]);
     }
 
-    fn table_op(name: &str, fk_to: Option<&str>) -> serde_json::Value {
+    fn table_op(name: &str, fk_to: Option<&str>) -> Value {
         let mut fields =
             vec![json!({"column": "id", "ty": "i64", "primary_key": true, "nullable": false})];
         let mut indexes = Vec::new();
@@ -425,7 +424,7 @@ mod tests {
                "table": {"name": name, "scope": "tenant", "fields": fields}})
     }
 
-    fn in_app(app: &str, id: &str, ops: serde_json::Value) -> Row {
+    fn in_app(app: &str, id: &str, ops: Value) -> Row {
         let mut r = row(
             id,
             json!({"engine": 2, "format": 1, "id": id, "app": app, "target": "tenant",
@@ -449,7 +448,7 @@ mod tests {
             in_app("blog", "0002_b", json!([table_op("tag", None)])),
             {
                 let mut r = squash("0002_squash", &["0001_a", "0002_b"]);
-                let mut v: serde_json::Value = serde_json::from_str(&r.applied_body).unwrap();
+                let mut v: Value = serde_json::from_str(&r.applied_body).unwrap();
                 v["app"] = json!("blog");
                 v["state"] = json!({"tables": {
                     "post": {"name": "post", "scope": "tenant", "columns": [

@@ -567,7 +567,10 @@ fn build_argv<R: LineSource + ?Sized, W: Write>(
                 default,
             } => {
                 let v = prompt_value(reader, writer, &format!("  {label}"), *default)?;
-                if !v.is_empty() {
+                // The parser takes such a value only after `=`.
+                if v.starts_with("--") {
+                    argv.push(format!("{flag}={v}"));
+                } else if !v.is_empty() {
                     argv.push((*flag).to_owned());
                     argv.push(v);
                 }
@@ -589,6 +592,12 @@ fn build_argv<R: LineSource + ?Sized, W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "sqlite")]
+    use crate::sql::{sqlx, SqlitePool};
+    #[cfg(feature = "sqlite")]
+    use crate::tenancy::bootstrap;
+    #[cfg(feature = "sqlite")]
+    use std::fs;
     use std::io::Cursor;
 
     #[test]
@@ -712,13 +721,9 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn picking_an_action_runs_it() {
-        use crate::sql::sqlx;
-
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = crate::sql::SqlitePool::connect(&url)
-            .await
-            .expect("connect");
+        let pool = SqlitePool::connect(&url).await.expect("connect");
         let pools = TenantPools::<sqlx::Sqlite>::new(pool);
         let migrations = tempfile::tempdir().expect("migrations");
 
@@ -739,7 +744,7 @@ mod tests {
             &pools,
             &url,
             migrations.path(),
-            crate::tenancy::bootstrap::init_tenancy,
+            bootstrap::init_tenancy,
             &mut Cursor::new("list-tenants\nn\n"),
             &mut out,
         )
@@ -764,14 +769,11 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_menu_offers_the_project_engine_verbs() {
-        use crate::sql::sqlx;
-        let pool = crate::sql::SqlitePool::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
         let pools = TenantPools::<sqlx::Sqlite>::new(pool);
         let project = tempfile::tempdir().expect("tempdir");
         let dir = project.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let menu = |dir: std::path::PathBuf| {
             let pools = &pools;
             async move {
@@ -780,7 +782,7 @@ mod tests {
                     pools,
                     "sqlite::memory:",
                     &dir,
-                    crate::tenancy::bootstrap::init_tenancy,
+                    bootstrap::init_tenancy,
                     &mut Cursor::new("q\n"),
                     &mut out,
                 )
@@ -796,7 +798,7 @@ mod tests {
             "{v1}"
         );
 
-        std::fs::write(
+        fs::write(
             dir.join("0001_initial.json"),
             r#"{"app": "project", "engine": 2, "format": 1, "id": "0001_initial", "operations": []}"#,
         )
@@ -805,6 +807,79 @@ mod tests {
         assert!(offers(&v2, "dbmigrate apply"), "{v2}");
         for verb in ["migrate", "migrate-registry", "migrate-tenants"] {
             assert!(!offers(&v2, verb), "engine v2 menu offers `{verb}`:\n{v2}");
+        }
+    }
+
+    /// Whatever the menu writes, the verb takes it and asks for the rest: no
+    /// pick may end in a usage error, with every option answered or none.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn every_menu_pick_asks_for_what_is_missing() {
+        use crate::manage_interactive::script;
+        // A server needs a host and user or a directory, so none answered is
+        // refused; the rest read no terminal or start the menu's own loops.
+        const OTHER: &[&str] = &["add-db-server", "edit-db-server", "edit-tenant", "wizard"];
+        const NO_WORDS: &[&str] = &[
+            "list-tenants",
+            "list-runs",
+            "audit-log",
+            "list-db-servers",
+            "list-operators",
+            "seed-permissions",
+            "audit-cleanup",
+            "prewarm-pools",
+            "migrate",
+            "migrate-registry",
+            "migrate-tenants",
+        ];
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
+        let pool = SqlitePool::connect(&url).await.expect("connect");
+        let pools = TenantPools::<sqlx::Sqlite>::new(pool);
+        let dir = tmp.path().join("migrations");
+        fs::create_dir_all(&dir).unwrap();
+        let init = bootstrap::init_tenancy;
+        super::super::run_with_writer(
+            &pools,
+            &url,
+            &dir,
+            vec!["migrate-registry".to_owned()],
+            &mut Vec::new(),
+        )
+        .await
+        .expect("migrate-registry");
+
+        for action in flatten(false) {
+            if OTHER.contains(&action.verb) {
+                continue;
+            }
+            for answer in ["\n", "y\n"] {
+                let answers = answer.repeat(action.asks.len());
+                let argv =
+                    build_argv(action, &mut Cursor::new(answers), &mut Vec::new()).expect("argv");
+                // A number is a slug, a name and a run id.
+                script::answer(&["1", "1", "1", "1"]);
+                let shown = argv.join(" ");
+                let done = Box::pin(super::super::dispatch(
+                    &pools,
+                    &url,
+                    &dir,
+                    argv,
+                    &mut Vec::new(),
+                    init,
+                ))
+                .await;
+                // `y` is no storage mode, kind or number of days.
+                let refused_value = matches!(&done, Err(TenancyError::Usage(e))
+                    if answer != "\n" && e.to_string().contains("`y`"));
+                assert!(
+                    refused_value || !matches!(done, Err(TenancyError::Usage(_))),
+                    "`{shown}`: {done:?}"
+                );
+                if !refused_value && !NO_WORDS.contains(&action.verb) {
+                    assert!(!script::asked().is_empty(), "`{shown}` asked nothing");
+                }
+            }
         }
     }
 
@@ -824,13 +899,9 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_verb_that_prompts_for_itself_completes() {
-        use crate::sql::sqlx;
-
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = crate::sql::SqlitePool::connect(&url)
-            .await
-            .expect("connect");
+        let pool = SqlitePool::connect(&url).await.expect("connect");
         let pools = TenantPools::<sqlx::Sqlite>::new(pool);
         let migrations = tempfile::tempdir().expect("migrations");
 
@@ -853,7 +924,7 @@ mod tests {
             &pools,
             &url,
             migrations.path(),
-            crate::tenancy::bootstrap::init_tenancy,
+            bootstrap::init_tenancy,
             &mut Cursor::new("drop-tenant\nn\n"),
             &mut out,
         )
@@ -876,13 +947,9 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_loop_ends_when_asked() {
-        use crate::sql::sqlx;
-
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = crate::sql::SqlitePool::connect(&url)
-            .await
-            .expect("connect");
+        let pool = SqlitePool::connect(&url).await.expect("connect");
         let pools = TenantPools::<sqlx::Sqlite>::new(pool);
         let migrations = tempfile::tempdir().expect("migrations");
 
@@ -892,7 +959,7 @@ mod tests {
             &pools,
             &url,
             migrations.path(),
-            crate::tenancy::bootstrap::init_tenancy,
+            bootstrap::init_tenancy,
             &mut Cursor::new("q\n"),
             &mut out,
         )
@@ -918,6 +985,19 @@ mod tests {
         let input = "main\n".to_owned() + &"\n".repeat(action.asks.len());
         let argv = build_argv(action, &mut Cursor::new(input), &mut sink).expect("argv");
         assert_eq!(argv, vec!["create-tenant", "--server", "main"]);
+    }
+
+    /// The parser refuses `--flag --value`, so the menu writes it with `=`.
+    #[test]
+    fn an_answer_that_looks_like_a_flag_stays_a_value() {
+        let action = GROUPS
+            .iter()
+            .flat_map(|g| g.actions)
+            .find(|a| a.verb == "edit-tenant")
+            .expect("in the menu");
+        let mut input = Cursor::new("--odd--\n\n");
+        let argv = build_argv(action, &mut input, &mut Vec::new()).expect("argv");
+        assert_eq!(argv, vec!["edit-tenant", "--display-name=--odd--"]);
     }
 
     /// Values become `--flag value`; an empty answer drops the flag entirely

@@ -184,7 +184,8 @@ envelope. Use `.context_object_name("posts")` if you'd rather loop over `posts`
 than `object_list` in the template.
 
 The page size defaults to 20. A client may ask for `?page_size=N`, capped by
-`.max_page_size(n)` (default 100); a page past row `.max_offset(n)` (default 10 000, `0` lifts it) answers 400. `.bulk_actions(true)` lets the list accept a
+`.max_page_size(n)` (default 100); a page past row `.max_offset(n)` (default 10 000, `0` lifts it) answers 400. Any other page past the end
+shows the last page. `.bulk_actions(true)` lets the list accept a
 POST with an `action` field and the selected pks: `delete_selected` is built in,
 `.action(...)` adds your own, and `.with_delete_confirmation(true)` shows a
 confirm page first. `.with_fk_display(true)` adds a `<column>_display` value for
@@ -334,6 +335,13 @@ UpdateView::for_model(Post::SCHEMA, &["title", "body"])
 
 A listed field the POST leaves out keeps its stored value. The one exception is
 a `bool`: browsers send nothing for an unticked checkbox, so it saves `false`.
+
+A field sent back as the form showed it also keeps its stored value, so the
+microseconds of a time or an empty text are not lost. New text is saved with LF line
+breaks. When nothing changed, the user still goes to the success page.
+
+The three form views refuse to mount on `rustango_orgs` and `rustango_org_hosts`:
+they cannot check that a host is free. Use a ViewSet or the admin for those.
 
 **DeleteView** — `GET /posts/{pk}/delete` renders a confirmation page
 (`posts_confirm_delete.html`, with `object`); `POST` deletes and `303`s.
@@ -590,7 +598,7 @@ Rows are exposed as plain maps keyed by column name (`{{ post.title }}`), with
 SQL `NULL` as `null`, which renders as empty text. Use `.context_object_name("posts" / "post")` to
 add a friendlier alias alongside `object_list` / `object`.
 
-Each entry in `form.fields` carries `name`, `column`, `ty`, `required`,
+Each entry in `form.fields` carries `name`, `column`, `ty`, `required`, `nullable`,
 `max_length` and `value`. `form.errors` is keyed by field name and holds one
 message per field, not a list. With `LocaleMiddleware`, every page also has
 [`LANG` and `LANG_DIR`](i18n.md#the-language-in-templates-lang-and-lang_dir). Every view also stamps `csrf_token` and
@@ -1012,7 +1020,7 @@ The cookie is `HttpOnly` and `SameSite=Lax`, but not `Secure`. Keep secrets out 
 
 ### CSV downloads
 
-`CsvResponse` makes the browser offer a "Save as" box. Build the body with `csv_from_json_rows`, which quotes fields and also defuses cells that start with `=`, `+`, `-` or `@`, so a spreadsheet cannot run them as formulas.
+`CsvResponse` makes the browser offer a "Save as" box. Build the body with `csv_from_json_rows`, which quotes fields and also defuses cells that start with `=`, `+`, `-` or `@` (also the wide Japanese forms), a tab or a line break, so a spreadsheet cannot run them as formulas.
 
 ```rust
 use rustango::http::csv_response::CsvResponse;

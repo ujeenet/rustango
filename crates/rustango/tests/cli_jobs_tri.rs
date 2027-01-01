@@ -12,9 +12,14 @@
     feature = "testkit"
 ))]
 
+#[cfg(feature = "tenancy")]
+use rustango::testkit::matrix;
+use rustango::testkit::matrix::Backend;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+use std::{env, fs};
 
 use axum::{routing::get, Extension, Router};
 use rustango::email::{BoxedMailer, Email, FileMailer};
@@ -116,10 +121,10 @@ async fn build(init: JobsInit, log: PathBuf) -> Result<Logged, rustango::jobs::J
 #[tokio::test]
 #[ignore = "started by the cases below as a child process"]
 async fn child() {
-    let Ok(mode) = std::env::var(CHILD) else {
+    let Ok(mode) = env::var(CHILD) else {
         return;
     };
-    let out = PathBuf::from(std::env::var(OUT).unwrap());
+    let out = PathBuf::from(env::var(OUT).unwrap());
     let log = out.join("log");
     let mailer: BoxedMailer = Arc::new(FileMailer::new(out.join("mail")));
     let _ = GIVEN.set(mailer.clone());
@@ -209,7 +214,7 @@ async fn serve_and_stop(url: &str, mode: &str) {
         .unwrap()
         .port();
     let err = out.path().join("stderr");
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = Command::new(env::current_exe().unwrap())
         .args(["--ignored", "--exact", "child", "--nocapture"])
         .env(CHILD, mode)
         .env(OUT, out.path())
@@ -220,7 +225,7 @@ async fn serve_and_stop(url: &str, mode: &str) {
         .stderr(std::fs::File::create(&err).unwrap())
         .spawn()
         .unwrap();
-    let stderr = || std::fs::read_to_string(&err).unwrap_or_default();
+    let stderr = || fs::read_to_string(&err).unwrap_or_default();
     let same = until("the server", async || {
         if let Ok(Some(s)) = child.try_wait() {
             panic!("the server exited with {s}: {}", stderr());
@@ -237,18 +242,18 @@ async fn serve_and_stop(url: &str, mode: &str) {
         assert_eq!(sent, Some((200, "queued".into())), "{}", stderr());
         let mail = out.path().join("mail");
         until("the job's mail", async || {
-            std::fs::read_dir(&mail).ok()?.next().map(|_| ())
+            fs::read_dir(&mail).ok()?.next().map(|_| ())
         })
         .await;
     }
-    let killed = std::process::Command::new("kill")
+    let killed = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
         .status()
         .unwrap();
     assert!(killed.success());
     let status = until("the server to stop", async || child.try_wait().unwrap()).await;
     assert_eq!(status.code(), Some(0), "{}", stderr());
-    let log = std::fs::read_to_string(out.path().join("log")).unwrap();
+    let log = fs::read_to_string(out.path().join("log")).unwrap();
     let want = if mode == "tenancy" {
         "hook\n"
     } else {
@@ -258,10 +263,7 @@ async fn serve_and_stop(url: &str, mode: &str) {
 }
 
 /// A fresh database URL for `backend`, or `None` when it is not configured.
-async fn url(
-    backend: rustango::testkit::matrix::Backend,
-) -> Option<(String, Option<tempfile::TempDir>)> {
-    use rustango::testkit::matrix::Backend;
+async fn url(backend: Backend) -> Option<(String, Option<tempfile::TempDir>)> {
     if backend == Backend::Sqlite {
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}?mode=rwc", dir.path().join("app.db").display());
@@ -272,7 +274,7 @@ async fn url(
     Some((backend.url()?, None))
 }
 
-async fn case(backend: rustango::testkit::matrix::Backend, mode: &str) {
+async fn case(backend: Backend, mode: &str) {
     let Some((url, _dir)) = url(backend).await else {
         backend.skip_arm(&format!("cli_jobs_{mode}"));
         return;
@@ -283,9 +285,8 @@ async fn case(backend: rustango::testkit::matrix::Backend, mode: &str) {
         let pool = rustango::sql::Pool::connect(&url).await.unwrap();
         // Another suite's hosts reference the orgs table: drop them first.
         use rustango::core::Model as _;
-        rustango::testkit::matrix::drop_table(&pool, rustango::tenancy::OrgHost::SCHEMA.table)
-            .await;
-        rustango::testkit::matrix::fresh_table::<rustango::core::tenant::Org>(&pool).await;
+        matrix::drop_table(&pool, rustango::tenancy::OrgHost::SCHEMA.table).await;
+        matrix::fresh_table::<rustango::core::tenant::Org>(&pool).await;
         pool.close().await;
     }
     serve_and_stop(&url, mode).await;

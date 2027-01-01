@@ -1,4 +1,4 @@
-{% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
+{% include "error.html" %}
 {% if used_by | length > 0 or hidden > 0 %}
 <div class="alert alert-warning" role="alert"><div><p><strong>This {{ what }} is still used, so it cannot be dropped.</strong> First drop the links, or change the questions, that use it:</p>
 <ul>{% for t in used_by %}<li><a href="{{ t.url }}">{{ t.label }}</a></li>{% endfor %}{% if hidden > 0 %}<li>{{ hidden }} more that you may not see. Ask a superuser.</li>{% endif %}</ul></div></div>

@@ -1,18 +1,20 @@
 //! App code that runs inside a ViewSet's write, and what it may do there.
 
+use crate::forms::FormErrors;
 use std::any::Any;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use std::{error, fmt};
 
 use axum::http::{request::Parts, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 
 use super::links::SentLinks;
 use super::{json_server_error, write_failure, ViewSet, WriteAction};
-use crate::core::{Column, Model, ModelSchema, SelectQuery, SqlValue, UserId};
+use crate::core::{Column, Model, ModelSchema, SelectQuery, SqlValue, UserId, WriteKind};
 use crate::http::api_errors::ApiError;
 use crate::sql::{AfterCommit, DecodeModel, ExecError, PoolTx};
 
@@ -132,8 +134,8 @@ pub enum HookError {
 }
 crate::sql::retry_error!(HookError, [Db]);
 
-impl std::fmt::Display for HookError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for HookError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Api(e) => e.fmt(f),
             Self::Db(e) => e.fmt(f),
@@ -142,8 +144,8 @@ impl std::fmt::Display for HookError {
     }
 }
 
-impl std::error::Error for HookError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl error::Error for HookError {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
             Self::Api(e) => Some(e),
             Self::Db(e) => Some(e),
@@ -165,8 +167,8 @@ impl From<ExecError> for HookError {
 }
 
 /// A `422` with the errors by field, as a serializer answers.
-impl From<crate::forms::FormErrors> for HookError {
-    fn from(errs: crate::forms::FormErrors) -> Self {
+impl From<FormErrors> for HookError {
+    fn from(errs: FormErrors) -> Self {
         Self::Api(ApiError::invalid(&errs))
     }
 }
@@ -278,7 +280,7 @@ impl<'a, M: Model> WriteCtx<'a, M> {
     pub fn after_commit<F, Err>(&mut self, work: F)
     where
         F: Future<Output = Result<(), Err>> + Send + 'static,
-        Err: std::fmt::Display + 'static,
+        Err: fmt::Display + 'static,
     {
         let table = M::SCHEMA.table;
         self.call.after.push(Box::pin(async move {
@@ -441,7 +443,7 @@ impl ViewSet {
 
     /// Whether a write of this kind runs app code, or stores links, in its
     /// transaction.
-    pub(super) fn runs_in_tx(&self, kind: crate::core::WriteKind) -> bool {
+    pub(super) fn runs_in_tx(&self, kind: WriteKind) -> bool {
         self.hooked.bridge.is_some()
             || self
                 .serializers
@@ -451,7 +453,6 @@ impl ViewSet {
 
     /// App code needs the write in one transaction, its audit entry included.
     pub(super) fn assert_hooks_fit(&self) {
-        use crate::core::WriteKind;
         let table = self.schema.table;
         if let Some(bridge) = &self.hooked.bridge {
             let theirs = bridge.schema();

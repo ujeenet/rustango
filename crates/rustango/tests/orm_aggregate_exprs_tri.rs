@@ -14,8 +14,9 @@ use rustango::core::{
 };
 use rustango::query::AggregateBuilder;
 use rustango::sql::{DialectKind, ExecError, ForeignKey, Pool, SqlError};
-use rustango::{tri_dialect_test, Model};
+use rustango::{sql, tri_dialect_test, Model};
 use std::collections::HashMap;
+use std::f64::consts;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "oagg_shop")]
@@ -561,9 +562,7 @@ async fn sales_per_month_of_a_plain_date(pool: &Pool) {
             .annotate("n", count_all().into())
             .compile()
             .expect("compile");
-        rustango::sql::fetch_aggregate_pool(&q, pool)
-            .await
-            .expect("typed")
+        sql::fetch_aggregate_pool(&q, pool).await.expect("typed")
     };
     let mut rows = rows;
     rows.sort();
@@ -640,7 +639,7 @@ async fn a_key_with_binds_groups_sorts_and_filters(pool: &Pool) {
     let nulls = rustango::core::NullsOrder::Last;
     let by = rustango::core::OrderItem::expr_with_nulls(key.clone(), false, nulls);
     q.order_by.push(by);
-    let rows = rustango::sql::fetch_aggregate_dict(&q, pool).await;
+    let rows = sql::fetch_aggregate_dict(&q, pool).await;
     let rows = rows.expect("having");
     let got: Vec<_> = rows.iter().map(row).collect();
     assert_eq!(got, [want[1].clone(), want[0].clone()]);
@@ -754,7 +753,7 @@ async fn a_session_time_zone_changes_nothing(pool: &Pool) {
         DialectKind::Postgres => Some(("SET LOCAL TIME ZONE 'America/New_York'", "SELECT 1")),
         _ => None,
     };
-    let mut tx = rustango::sql::write_transaction(pool).await.expect("begin");
+    let mut tx = sql::write_transaction(pool).await.expect("begin");
     if let Some((set, _)) = zone {
         raw_execute_tx(set, Vec::new(), &mut tx)
             .await
@@ -821,7 +820,7 @@ pub struct Angle {
 const ANGLES: [(Option<f64>, i32, &str); 6] = [
     (Some(0.0), 0, "0"),
     (Some(-0.5), 1, "-90.250"),
-    (Some(std::f64::consts::FRAC_PI_4), -180, "180"),
+    (Some(consts::FRAC_PI_4), -180, "180"),
     (Some(1.0e6), 360, "0.001"),
     (Some(-1.0e-9), i32::MAX, "99999.999"),
     (None, 1, "1"),
@@ -896,7 +895,7 @@ async fn trigonometry_agrees(pool: &Pool) {
             ("deg_n", degrees(F("n")), |_, n, _| n.to_degrees()),
             ("rad_d", radians(F("d")), |_, _, d| d.to_radians()),
             ("deg_d", degrees(F("d")), |_, _, d| d.to_degrees()),
-            ("rad_lit", radians(180_i64), |_, _, _| std::f64::consts::PI),
+            ("rad_lit", radians(180_i64), |_, _, _| consts::PI),
         ],
         false,
     )
@@ -959,7 +958,7 @@ async fn trigonometry_agrees(pool: &Pool) {
         vec![
             ("sin_n", sin(F("n")), |_, n, _| n.sin()),
             ("cos_d", cos(F("d")), |_, _, d| d.cos()),
-            ("west", atan2(0_i64, -1_i64), |_, _, _| std::f64::consts::PI),
+            ("west", atan2(0_i64, -1_i64), |_, _, _| consts::PI),
         ],
         false,
     )

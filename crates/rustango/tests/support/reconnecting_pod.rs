@@ -3,6 +3,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+#[cfg(feature = "postgres")]
+use std::time::Instant;
 
 use rustango::core::tenant::Org;
 use rustango::tenancy::{TenantDb, TenantPools};
@@ -31,7 +34,7 @@ impl ReconnectingPod {
                             }
                         }
                     }
-                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                    tokio::time::sleep(Duration::from_millis(2)).await;
                 }
                 pools.invalidate(&org.slug).await;
             }
@@ -65,8 +68,8 @@ pub async fn race_the_drop<F: std::future::Future>(
         .unwrap();
     let watcher = rustango::sql::PgPool::connect(admin_url).await.unwrap();
     let seen = async {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while std::time::Instant::now() < deadline {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
             let waiting: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' \
                  AND query ~* '^(ALTER|DROP) DATABASE' AND strpos(query, $1) > 0",
@@ -78,9 +81,9 @@ pub async fn race_the_drop<F: std::future::Future>(
             if waiting > 0 {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
     };
     tokio::pin!(purge);
     let out = tokio::select! {

@@ -10,8 +10,11 @@
 //!
 //! SQLite + a temp file (so every pool connection sees the same DB).
 
+use rustango::testkit::sql;
+use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::{env, fs, process};
 
 use rustango::migrate::{
     self, file, Migration, Operation, SchemaChange, SchemaSnapshot, TableSnapshot,
@@ -24,9 +27,9 @@ const LEDGER: &str = "__rustango_system_migrations__";
 
 async fn sqlite_pool() -> (Pool, PathBuf) {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let mut path = std::env::temp_dir();
-    path.push(format!("rustango_fakeinit_{}_{n}.db", std::process::id()));
-    let _ = std::fs::remove_file(&path);
+    let mut path = env::temp_dir();
+    path.push(format!("rustango_fakeinit_{}_{n}.db", process::id()));
+    let _ = fs::remove_file(&path);
     let url = format!("sqlite:{}?mode=rwc", path.display());
     let sq = rustango::sql::SqlitePool::connect(&url)
         .await
@@ -35,7 +38,7 @@ async fn sqlite_pool() -> (Pool, PathBuf) {
 }
 
 fn snapshot_with_table(table: &str) -> SchemaSnapshot {
-    let t: TableSnapshot = serde_json::from_value(serde_json::json!({
+    let t: TableSnapshot = serde_json::from_value(json!({
         "name": table,
         "model": "T",
         "fields": [
@@ -50,7 +53,7 @@ fn snapshot_with_tables(tables: &[&str]) -> SchemaSnapshot {
     let ts = tables
         .iter()
         .map(|table| {
-            serde_json::from_value(serde_json::json!({
+            serde_json::from_value(json!({
                 "name": table,
                 "model": "T",
                 "fields": [
@@ -79,17 +82,17 @@ fn mig(name: &str, snapshot: SchemaSnapshot, forward: Vec<Operation>) -> Migrati
 
 fn write_dir(mig: &Migration) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let mut dir = std::env::temp_dir();
-    dir.push(format!("rustango_fakeinit_dir_{}_{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let mut dir = env::temp_dir();
+    dir.push(format!("rustango_fakeinit_dir_{}_{n}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
     file::write(&dir.join(format!("{}.json", mig.name)), mig).unwrap();
     dir
 }
 
 async fn ledger_has(pool: &Pool, name: &str) -> bool {
     let sq = pool.as_sqlite().expect("sqlite pool");
-    let count: i64 = rustango::testkit::sql::query(&format!(
+    let count: i64 = sql::query(&format!(
         "SELECT COUNT(*) AS c FROM {LEDGER} WHERE name = ?"
     ))
     .bind(name)
@@ -103,8 +106,8 @@ async fn ledger_has(pool: &Pool, name: &str) -> bool {
 
 fn cleanup(pool: Pool, path: &Path, dir: &Path) {
     drop(pool);
-    let _ = std::fs::remove_file(path);
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = fs::remove_file(path);
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// The reconcile case: a pure-`CreateTable` migration whose table already
@@ -124,13 +127,13 @@ async fn fake_initial_records_without_running_when_table_exists() {
 
     // Simulate the old `ensure_table` era: the table already exists, with data.
     let sq = pool.as_sqlite().expect("sqlite pool");
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         "CREATE TABLE {table} (id INTEGER PRIMARY KEY, note TEXT)"
     ))
     .execute(sq)
     .await
     .unwrap();
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         "INSERT INTO {table} (id, note) VALUES (1, 'pre-existing')"
     ))
     .execute(sq)
@@ -147,13 +150,12 @@ async fn fake_initial_records_without_running_when_table_exists() {
     );
 
     // The pre-existing row survived — the CREATE never ran and no data was lost.
-    let note: String =
-        rustango::testkit::sql::query(&format!("SELECT note FROM {table} WHERE id = 1"))
-            .fetch_one(sq)
-            .await
-            .unwrap()
-            .try_get("note")
-            .unwrap();
+    let note: String = sql::query(&format!("SELECT note FROM {table} WHERE id = 1"))
+        .fetch_one(sq)
+        .await
+        .unwrap()
+        .try_get("note")
+        .unwrap();
     assert_eq!(note, "pre-existing");
 
     // Idempotent: a second run is a no-op (already in ledger).
@@ -187,7 +189,7 @@ async fn fake_initial_creates_normally_when_table_absent() {
 
     // The table was actually created (a real INSERT works).
     let sq = pool.as_sqlite().expect("sqlite pool");
-    rustango::testkit::sql::query(&format!("INSERT INTO {table} (id) VALUES (1)"))
+    sql::query(&format!("INSERT INTO {table} (id) VALUES (1)"))
         .execute(sq)
         .await
         .expect("table should have been created by the runner");
@@ -219,13 +221,13 @@ async fn fake_initial_creates_only_missing_tables_on_partial_state() {
 
     // Only t1 pre-exists, and it holds data that must survive.
     let sq = pool.as_sqlite().expect("sqlite pool");
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         "CREATE TABLE {t1} (id INTEGER PRIMARY KEY, note TEXT)"
     ))
     .execute(sq)
     .await
     .unwrap();
-    rustango::testkit::sql::query(&format!("INSERT INTO {t1} (id, note) VALUES (1, 'kept')"))
+    sql::query(&format!("INSERT INTO {t1} (id, note) VALUES (1, 'kept')"))
         .execute(sq)
         .await
         .unwrap();
@@ -237,18 +239,17 @@ async fn fake_initial_creates_only_missing_tables_on_partial_state() {
     assert!(ledger_has(&pool, name).await);
 
     // t2 was actually created...
-    rustango::testkit::sql::query(&format!("INSERT INTO {t2} (id) VALUES (1)"))
+    sql::query(&format!("INSERT INTO {t2} (id) VALUES (1)"))
         .execute(sq)
         .await
         .expect("the missing table must have been created");
     // ...and t1's data was left untouched.
-    let note: String =
-        rustango::testkit::sql::query(&format!("SELECT note FROM {t1} WHERE id = 1"))
-            .fetch_one(sq)
-            .await
-            .unwrap()
-            .try_get("note")
-            .unwrap();
+    let note: String = sql::query(&format!("SELECT note FROM {t1} WHERE id = 1"))
+        .fetch_one(sq)
+        .await
+        .unwrap()
+        .try_get("note")
+        .unwrap();
     assert_eq!(note, "kept");
 
     cleanup(pool, &path, &dir);
@@ -287,13 +288,13 @@ async fn fake_initial_handles_create_table_plus_indexes() {
 
     // Pre-existing (ensure_table-era) table with data.
     let sq = pool.as_sqlite().expect("sqlite pool");
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         "CREATE TABLE {table} (id INTEGER PRIMARY KEY, note TEXT)"
     ))
     .execute(sq)
     .await
     .unwrap();
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         "INSERT INTO {table} (id, note) VALUES (1, 'pre-existing')"
     ))
     .execute(sq)
@@ -306,13 +307,12 @@ async fn fake_initial_handles_create_table_plus_indexes() {
     assert_eq!(applied.len(), 1);
     assert!(ledger_has(&pool, name).await);
 
-    let note: String =
-        rustango::testkit::sql::query(&format!("SELECT note FROM {table} WHERE id = 1"))
-            .fetch_one(sq)
-            .await
-            .unwrap()
-            .try_get("note")
-            .unwrap();
+    let note: String = sql::query(&format!("SELECT note FROM {table} WHERE id = 1"))
+        .fetch_one(sq)
+        .await
+        .unwrap()
+        .try_get("note")
+        .unwrap();
     assert_eq!(note, "pre-existing");
 
     cleanup(pool, &path, &dir);
@@ -347,7 +347,7 @@ async fn fake_initial_refuses_index_on_foreign_table() {
 
     let sq = pool.as_sqlite().expect("sqlite pool");
     for t in [created, other] {
-        rustango::testkit::sql::query(&format!("CREATE TABLE {t} (id INTEGER PRIMARY KEY)"))
+        sql::query(&format!("CREATE TABLE {t} (id INTEGER PRIMARY KEY)"))
             .execute(sq)
             .await
             .unwrap();

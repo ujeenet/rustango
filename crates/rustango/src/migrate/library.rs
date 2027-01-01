@@ -24,14 +24,18 @@
 //! # fn main() {}
 //! ```
 
+use super::file::Migration;
+use crate::text_file;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
 use super::v2::load::Loaded;
-use super::v2::{Code, LoadError};
-use super::MigrateError;
+use super::v2::{json, load, Code, LoadError};
+use super::{engine, file, MigrateError, ProjectEngine};
 use crate::sql::Pool;
 
 /// The marker's file name, in the library's app folder. JSON, but not
@@ -191,12 +195,12 @@ pub enum LibraryError {
     Io {
         path: PathBuf,
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
 }
 
 impl LibraryError {
-    fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Self + '_ {
+    fn io(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
         move |source| Self::Io {
             path: path.to_path_buf(),
             source,
@@ -213,7 +217,7 @@ fn is_label(s: &str) -> bool {
 
 /// A migration id, so a safe file name.
 fn is_id(s: &str) -> bool {
-    super::v2::load::check_name(s, s).is_ok()
+    load::check_name(s, s).is_ok()
 }
 
 impl Marker {
@@ -227,16 +231,16 @@ impl Marker {
         if !path.is_file() {
             return Ok(None);
         }
-        let text = crate::text_file::read(&path).map_err(LibraryError::io(&path))?;
+        let text = text_file::read(&path).map_err(LibraryError::io(&path))?;
         Self::parse(&text)
             .map(Some)
             .map_err(|source| LibraryError::Marker { path, source })
     }
 
     fn parse(text: &str) -> Result<Self, MarkerError> {
-        let v: serde_json::Value = serde_json::from_str(text)?;
+        let v: Value = serde_json::from_str(text)?;
         // The format first: a newer marker may have keys this one refuses.
-        let format = v.get("format").and_then(serde_json::Value::as_u64);
+        let format = v.get("format").and_then(Value::as_u64);
         match format {
             Some(f) if (1..=u64::from(MARKER_FORMAT)).contains(&f) => {}
             Some(f) => return Err(MarkerError::Format(f)),
@@ -376,7 +380,7 @@ impl Library {
                 name: (*name).to_owned(),
             });
         }
-        let project = super::v2::load::load_embedded(&[files]).map_err(load)?;
+        let project = load::load_embedded(&[files]).map_err(load)?;
         let mut all: Vec<&Loaded> = project.files.iter().chain(project.kept.values()).collect();
         all.sort_by(|a, b| a.file.id.cmp(&b.file.id));
         let Some(first) = all.first() else {
@@ -400,7 +404,7 @@ impl Library {
             });
         }
         let mut first_in: BTreeMap<String, String> = BTreeMap::new();
-        let states = super::v2::load::replay_with(&project, |_, i, st| {
+        let states = load::replay_with(&project, |_, i, st| {
             for t in st.tables.keys() {
                 first_in
                     .entry(t.to_string())
@@ -501,7 +505,7 @@ impl Library {
             krate: krate(),
             source: Box::new(e),
         };
-        let root = super::file::project_root_of(dir);
+        let root = file::project_root_of(dir);
         let folder = root.join(&m.app).join("migrations");
         let old = Marker::read(&folder)?;
         if let Some(old) = &old {
@@ -524,14 +528,14 @@ impl Library {
                 }
             }
         }
-        let engine = super::ProjectEngine::of_project(dir).map_err(project_err)?;
-        if let super::ProjectEngine::Mixed { v1, v2 } = engine {
+        let engine = ProjectEngine::of_project(dir).map_err(project_err)?;
+        if let ProjectEngine::Mixed { v1, v2 } = engine {
             return Err(project_err(MigrateError::MixedEngine { v1, v2 }));
         }
         // Only real v1 files, or the server, hold the project on engine v1; a
         // fresh one takes the files.
         let v1 = v1_files(dir).map_err(project_err)?;
-        let server_v1_only = server_v1 && matches!(engine, super::ProjectEngine::V1);
+        let server_v1_only = server_v1 && matches!(engine, ProjectEngine::V1);
         let marker_only = !v1.is_empty() || server_v1_only;
         let mut taken = Vec::new();
         let mut todo: Vec<(PathBuf, &str)> = Vec::new();
@@ -570,7 +574,7 @@ impl Library {
                 }
             }
         }
-        std::fs::create_dir_all(&folder).map_err(LibraryError::io(&folder))?;
+        fs::create_dir_all(&folder).map_err(LibraryError::io(&folder))?;
         let mut written = Vec::new();
         for (path, text) in todo {
             write_whole(&path, text)?;
@@ -598,27 +602,27 @@ fn write_whole(path: &Path, text: &str) -> Result<(), LibraryError> {
         .and_then(|n| n.to_str())
         .unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.tmp"));
-    std::fs::write(&tmp, text).map_err(LibraryError::io(&tmp))?;
-    std::fs::rename(&tmp, path).map_err(LibraryError::io(path))
+    fs::write(&tmp, text).map_err(LibraryError::io(&tmp))?;
+    fs::rename(&tmp, path).map_err(LibraryError::io(path))
 }
 
 /// The engine v1 migrations in the project around `dir`.
-fn v1_files(dir: &Path) -> Result<Vec<super::file::Migration>, MigrateError> {
+fn v1_files(dir: &Path) -> Result<Vec<Migration>, MigrateError> {
     let mut out = Vec::new();
     for folder in super::file::project_migration_dirs(dir) {
-        let v1 = super::engine::read_folder(&folder)?
+        let v1 = engine::read_folder(&folder)?
             .iter()
             .any(|f| f.engine == super::engine::FileEngine::V1);
         if v1 {
-            out.extend(super::file::list_dir(&folder)?);
+            out.extend(file::list_dir(&folder)?);
         }
     }
     Ok(out)
 }
 
 /// Every table the v1 migrations `migs` leave, in any scope.
-fn v1_tables(migs: &[super::file::Migration]) -> BTreeSet<String> {
-    let all: Vec<&super::file::Migration> = migs.iter().collect();
+fn v1_tables(migs: &[Migration]) -> BTreeSet<String> {
+    let all: Vec<&Migration> = migs.iter().collect();
     super::make::legacy_chain_snapshot(&all, &super::snapshot::SchemaSnapshot::default())
         .tables
         .into_iter()
@@ -653,7 +657,7 @@ impl LibraryEntry {
     /// The app label of its first file, read without loading the chain.
     fn app(&self) -> Option<String> {
         let (_, text) = self.files.first()?;
-        let v = super::v2::json::parse(text).ok()?;
+        let v = json::parse(text).ok()?;
         v.get("app")?.as_str().map(str::to_owned)
     }
 }
@@ -695,7 +699,7 @@ fn json_files(folder: &Path) -> Result<Vec<PathBuf>, LibraryError> {
     if !folder.is_dir() {
         return Ok(Vec::new());
     }
-    let mut out: Vec<PathBuf> = std::fs::read_dir(folder)
+    let mut out: Vec<PathBuf> = fs::read_dir(folder)
         .map_err(LibraryError::io(folder))?
         .filter_map(Result::ok)
         .map(|e| e.path())
@@ -707,12 +711,12 @@ fn json_files(folder: &Path) -> Result<Vec<PathBuf>, LibraryError> {
 
 /// The engine v2 checksum of the file at `path`; `None` when it does not parse.
 fn checksum_at(path: &Path) -> Result<Option<String>, LibraryError> {
-    let text = crate::text_file::read(path).map_err(LibraryError::io(path))?;
+    let text = text_file::read(path).map_err(LibraryError::io(path))?;
     Ok(checksum_of(&text))
 }
 
 fn checksum_of(text: &str) -> Option<String> {
-    let v = super::v2::json::parse(text).ok()?;
+    let v = json::parse(text).ok()?;
     super::v2::checksum::checksum(&v).ok()
 }
 
@@ -926,7 +930,7 @@ pub(crate) fn refuse_project_owned(
             .find_map(|t| owned(t).map(|m| (t.clone(), m, format!("{}#/state", l.at))));
         let hit = match hit {
             Some(h) => Some(h),
-            None => super::v2::load::written_tables(l)?
+            None => load::written_tables(l)?
                 .into_iter()
                 .find_map(|(t, at)| owned(&t).map(|m| (t, m, at))),
         };
@@ -954,11 +958,11 @@ fn refuse_owned_elsewhere(dir: &Path, folder: &Path, m: &Marker) -> Result<(), L
         if f == folder {
             continue;
         }
-        let raw = crate::migrate::engine::read_folder(&f)
+        let raw = engine::read_folder(&f)
             .map_err(|e| LoadError::new(Code::Io, f.display().to_string(), e.to_string()))?;
         loaded.extend(
             raw.iter()
-                .filter_map(|r| super::v2::load::load_file(&r.path, &r.text).ok()),
+                .filter_map(|r| load::load_file(&r.path, &r.text).ok()),
         );
     }
     refuse_project_owned(&loaded, std::slice::from_ref(m))

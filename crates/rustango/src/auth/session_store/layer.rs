@@ -5,10 +5,13 @@
 //! The cookie is always `HttpOnly`; `Secure` and `SameSite=Lax` by default.
 //! Under tenancy the store is scoped to the request's tenant.
 
+#[cfg(feature = "csrf")]
+use crate::forms::csrf::CsrfLayer;
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Request;
@@ -17,9 +20,10 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use tower::Service;
 
-use super::{Session, SessionError, SessionStore};
+use super::{Session, SessionError, SessionOwner, SessionStore};
 use crate::cache::keyspace::KeySpace;
 use crate::http::cookies::{Cookie, SameSite};
+use crate::middleware::after::take_ready;
 
 /// Default session cookie name, apart from the tenancy and admin cookies.
 const DEFAULT_COOKIE: &str = "rustango_sid";
@@ -40,7 +44,7 @@ struct CookieSpec {
 }
 
 impl CookieSpec {
-    fn issue(&self, id: &str, ttl: std::time::Duration) -> Option<HeaderValue> {
+    fn issue(&self, id: &str, ttl: Duration) -> Option<HeaderValue> {
         let mut c = Cookie::new(&self.name, id)
             .path(&self.path)
             .http_only()
@@ -56,12 +60,10 @@ impl CookieSpec {
         c.header_value()
     }
 
+    /// With the attributes it was set with: a browser keeps a `__Host-` or
+    /// `SameSite=None` cookie otherwise.
     fn remove(&self) -> Option<HeaderValue> {
-        let mut c = Cookie::deletion(&self.name, &self.path);
-        if let Some(d) = &self.domain {
-            c = c.domain(d);
-        }
-        c.header_value()
+        self.issue("", Duration::ZERO)
     }
 }
 
@@ -167,8 +169,8 @@ impl SessionLayer {
     pub fn with_csrf(
         self,
         cfg: crate::forms::csrf::CsrfConfig,
-    ) -> tower::layer::util::Stack<crate::forms::csrf::CsrfLayer, Self> {
-        tower::layer::util::Stack::new(crate::forms::csrf::CsrfLayer::session_bound(cfg), self)
+    ) -> tower::layer::util::Stack<CsrfLayer, Self> {
+        tower::layer::util::Stack::new(CsrfLayer::session_bound(cfg), self)
     }
 }
 
@@ -211,7 +213,7 @@ where
     }
 
     fn call(&mut self, req: Request<Body>) -> Self::Future {
-        let mut inner = self.inner.clone();
+        let mut inner = take_ready(&mut self.inner);
         let store = self.store.clone();
         let cookie = Arc::clone(&self.cookie);
         let allow_global = self.allow_global;
@@ -347,7 +349,7 @@ impl CurrentSession {
 
     /// The user [`Self::login`] bound this session to.
     #[must_use]
-    pub fn user(&self) -> Option<super::SessionOwner> {
+    pub fn user(&self) -> Option<SessionOwner> {
         self.lock().session.user()
     }
 
@@ -370,7 +372,7 @@ impl CurrentSession {
     ///
     /// # Errors
     /// A cache or serialization error.
-    pub async fn login(&self, user: impl Into<super::SessionOwner>) -> Result<(), SessionError> {
+    pub async fn login(&self, user: impl Into<SessionOwner>) -> Result<(), SessionError> {
         #[cfg_attr(not(feature = "csrf"), allow(unused_mut))]
         let (old, mut session) = {
             let st = self.lock();
@@ -509,12 +511,15 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for CurrentSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache::{BoxedCache, InMemoryCache};
+    use crate::cache::{BoxedCache, CacheError, InMemoryCache};
     use axum::routing::{get, post};
+    use axum::{body, Router};
+    use std::sync::atomic;
+    use std::sync::atomic::AtomicBool;
     use tower::ServiceExt as _;
 
-    fn app(store: SessionStore) -> axum::Router {
-        axum::Router::new()
+    fn app(store: SessionStore) -> Router {
+        Router::new()
             .route(
                 "/set",
                 get(|s: CurrentSession| async move {
@@ -528,9 +533,7 @@ mod tests {
                     format!(
                         "{:?} {:?}",
                         s.get::<i64>("n"),
-                        s.user()
-                            .as_ref()
-                            .map(crate::auth::session_store::SessionOwner::as_str)
+                        s.user().as_ref().map(SessionOwner::as_str)
                     )
                 }),
             )
@@ -591,7 +594,7 @@ mod tests {
     }
 
     async fn send(
-        app: &axum::Router,
+        app: &Router,
         method: &str,
         uri: &str,
         sid: Option<&str>,
@@ -610,9 +613,7 @@ mod tests {
             .headers()
             .get(header::SET_COOKIE)
             .map(|v| v.to_str().unwrap().to_owned());
-        let body = axum::body::to_bytes(res.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let body = body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
         (String::from_utf8(body.to_vec()).unwrap(), set)
     }
 
@@ -742,51 +743,37 @@ mod tests {
     /// A logout landing inside a session read (armed by the handler).
     struct LogoutMidRead {
         inner: InMemoryCache,
-        armed: Arc<std::sync::atomic::AtomicBool>,
+        armed: Arc<AtomicBool>,
     }
 
     #[async_trait::async_trait]
     impl crate::cache::Cache for LogoutMidRead {
-        async fn get(&self, key: &str) -> Result<Option<String>, crate::cache::CacheError> {
+        async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
             let v = self.inner.get(key).await?;
             if key.starts_with("session:")
                 && !key.contains("gen:")
-                && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst)
+                && self.armed.swap(false, atomic::Ordering::SeqCst)
             {
                 self.inner.delete(key).await?;
             }
             Ok(v)
         }
-        async fn set(
-            &self,
-            k: &str,
-            v: &str,
-            t: Option<std::time::Duration>,
-        ) -> Result<(), crate::cache::CacheError> {
+        async fn set(&self, k: &str, v: &str, t: Option<Duration>) -> Result<(), CacheError> {
             self.inner.set(k, v, t).await
         }
-        async fn touch(
-            &self,
-            k: &str,
-            t: Option<std::time::Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+        async fn touch(&self, k: &str, t: Option<Duration>) -> Result<bool, CacheError> {
             self.inner.touch(k, t).await
         }
-        async fn replace(
-            &self,
-            k: &str,
-            v: &str,
-            t: Option<std::time::Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+        async fn replace(&self, k: &str, v: &str, t: Option<Duration>) -> Result<bool, CacheError> {
             self.inner.replace(k, v, t).await
         }
-        async fn delete(&self, key: &str) -> Result<(), crate::cache::CacheError> {
+        async fn delete(&self, key: &str) -> Result<(), CacheError> {
             self.inner.delete(key).await
         }
-        async fn exists(&self, key: &str) -> Result<bool, crate::cache::CacheError> {
+        async fn exists(&self, key: &str) -> Result<bool, CacheError> {
             self.inner.exists(key).await
         }
-        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+        async fn clear(&self) -> Result<(), CacheError> {
             self.inner.clear().await
         }
     }
@@ -795,33 +782,31 @@ mod tests {
     /// the session stays gone and the cookie is not sent back.
     #[tokio::test]
     async fn a_logout_racing_a_dirty_save_wins() {
-        let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let armed = Arc::new(AtomicBool::new(false));
         let cache: BoxedCache = Arc::new(LogoutMidRead {
             inner: InMemoryCache::new(),
             armed: armed.clone(),
         });
         let store = SessionStore::new(cache);
-        let routes = |armed: Arc<std::sync::atomic::AtomicBool>| {
+        let routes = |armed: Arc<AtomicBool>| {
             let arm = move |s: CurrentSession| {
                 let armed = armed.clone();
                 async move {
                     s.set("n", 2);
-                    armed.store(true, std::sync::atomic::Ordering::SeqCst);
+                    armed.store(true, atomic::Ordering::SeqCst);
                     "dirty"
                 }
             };
-            axum::Router::new()
-                .route("/dirty", post(arm.clone()))
-                .route(
-                    "/rotate",
-                    post(move |s: CurrentSession| {
-                        let arm = arm.clone();
-                        async move {
-                            s.cycle_id();
-                            arm(s).await
-                        }
-                    }),
-                )
+            Router::new().route("/dirty", post(arm.clone())).route(
+                "/rotate",
+                post(move |s: CurrentSession| {
+                    let arm = arm.clone();
+                    async move {
+                        s.cycle_id();
+                        arm(s).await
+                    }
+                }),
+            )
         };
         let app = app(store.clone())
             .merge(routes(armed).layer(SessionLayer::new(store.clone()).allow_global()));
@@ -863,7 +848,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn no_tenant_context_is_refused_under_tenancy() {
-        let app = axum::Router::new()
+        let app = Router::new()
             .route("/get", get(|| async { "ok" }))
             .layer(SessionLayer::new(store()));
         let req = Request::builder().uri("/get").body(Body::empty()).unwrap();
@@ -892,9 +877,7 @@ mod tests {
         let res = send_as("/set", acme(), None).await;
         let id = sid(res.headers()[header::SET_COOKIE].to_str().unwrap());
         let body = |res: Response<Body>| async move {
-            let b = axum::body::to_bytes(res.into_body(), 1 << 16)
-                .await
-                .unwrap();
+            let b = body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
             String::from_utf8(b.to_vec()).unwrap()
         };
         assert_eq!(
@@ -913,11 +896,7 @@ mod tests {
     }
 
     #[cfg(feature = "csrf")]
-    async fn csrf_post(
-        app: &axum::Router,
-        sid: Option<&str>,
-        extra: &[(&str, String)],
-    ) -> StatusCode {
+    async fn csrf_post(app: &Router, sid: Option<&str>, extra: &[(&str, String)]) -> StatusCode {
         let mut req = Request::builder().method("POST").uri("/act");
         if let Some(id) = sid {
             req = req.header("cookie", format!("{DEFAULT_COOKIE}={id}"));
@@ -938,7 +917,7 @@ mod tests {
     #[tokio::test]
     async fn session_bound_csrf_checks_the_session_token() {
         use crate::forms::csrf::CsrfConfig;
-        let app = axum::Router::new()
+        let app = Router::new()
             .route(
                 "/token",
                 get(|s: CurrentSession| async move { s.csrf_token() }),
@@ -994,5 +973,25 @@ mod tests {
             csrf_post(&app, Some(&fresh), &[hdr(&token)]).await,
             StatusCode::FORBIDDEN
         );
+    }
+
+    /// A browser ignores the removal of a `__Host-` cookie without `Secure`, and
+    /// of a `SameSite=None` one sent as Lax.
+    #[tokio::test]
+    async fn the_cookie_is_removed_with_the_attributes_it_was_set_with() {
+        let layer = SessionLayer::new(store())
+            .cookie_name("__Host-sid")
+            .same_site(SameSite::None);
+        let gone = layer.cookie.remove().expect("a header");
+        let gone = gone.to_str().unwrap();
+        for part in [
+            "__Host-sid=;",
+            "Max-Age=0",
+            "Path=/",
+            "Secure",
+            "SameSite=None",
+        ] {
+            assert!(gone.contains(part), "{part} missing from {gone}");
+        }
     }
 }

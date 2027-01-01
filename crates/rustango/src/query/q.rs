@@ -28,7 +28,7 @@
 
 use std::ops::{BitAnd, BitOr, BitXor, Not};
 
-use crate::core::{Filter, Op, SqlValue, WhereExpr};
+use crate::core::{Filter, Op, SqlValue, TypedExpr, WhereExpr};
 
 /// Composable boolean predicate. Build one with a lookup constructor
 /// (`Q::eq`, `Q::ilike`, `Q::in_`, …), then combine with `&`, `|`, `^`
@@ -93,7 +93,8 @@ impl Q {
 
     /// `column LIKE value`, case-sensitive. The value is bound as-is,
     /// with no wildcards added. Pass `"%alice%"` yourself, or use
-    /// [`Self::contains`].
+    /// [`Self::contains`]. A `\` in the pattern escapes on PostgreSQL and
+    /// MySQL and is a plain letter on SQLite.
     #[must_use]
     pub fn like(column: &'static str, value: impl Into<SqlValue>) -> Self {
         Self::predicate(column, Op::Like, value.into())
@@ -319,9 +320,9 @@ impl From<Q> for WhereExpr {
     }
 }
 
-impl<M: crate::core::Model> From<Q> for crate::core::TypedExpr<M> {
+impl<M: crate::core::Model> From<Q> for TypedExpr<M> {
     fn from(q: Q) -> Self {
-        crate::core::TypedExpr::from_where_expr(q.0)
+        TypedExpr::from_where_expr(q.0)
     }
 }
 

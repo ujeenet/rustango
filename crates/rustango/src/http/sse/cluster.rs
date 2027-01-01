@@ -1,6 +1,8 @@
 //! [`ClusterEventBus`]: a [`KeyedEventBus`] across processes, over
 //! PostgreSQL `LISTEN`/`NOTIFY` or a table any database polls.
 
+#[cfg(feature = "postgres")]
+use crate::serve_core;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -9,7 +11,7 @@ use tokio::sync::watch;
 
 use super::{KeyedEventBus, Subscription};
 use crate::auth::signed_cookie::SessionSecret;
-use crate::sql::Pool;
+use crate::sql::{ExecError, Pool};
 
 mod table;
 pub use table::ensure_events_table;
@@ -124,7 +126,7 @@ impl EventChannel {
     }
 }
 
-fn db(e: crate::sql::ExecError) -> BusError {
+fn db(e: ExecError) -> BusError {
     BusError::Db(e.to_string())
 }
 
@@ -257,7 +259,7 @@ where
         let wire = |secret| wire_channel(secret, &scope, &channel.name);
         let mut wires = vec![wire(&channel.secret)];
         wires.extend(channel.previous.as_ref().map(wire));
-        let listener = crate::serve_core::on_main(listen::listen(&pg, &wires)).await?;
+        let listener = serve_core::on_main(listen::listen(&pg, &wires)).await?;
         let local = KeyedEventBus::new(channel.capacity);
         let (bump, resync) = watch::channel(0);
         let channel = wires[0].as_str().into();
@@ -268,7 +270,7 @@ where
             resync,
             transport: Transport::Listen(
                 pool.clone(),
-                Arc::new(AbortOnDrop(crate::serve_core::spawn_on_main(feed))),
+                Arc::new(AbortOnDrop(serve_core::spawn_on_main(feed))),
             ),
         })
     }
@@ -332,19 +334,14 @@ where
     /// [`Self::publish`] that keeps the driver's error, for an `atomic`
     /// block that decides by it whether to run again.
     #[cfg(feature = "mcp")]
-    pub(crate) async fn publish_in_block(
-        &self,
-        key: &K,
-        event: &T,
-    ) -> Result<(), crate::sql::ExecError> {
-        let refused =
-            |e: BusError| crate::sql::ExecError::Driver(sqlx::Error::Protocol(e.to_string()));
+    pub(crate) async fn publish_in_block(&self, key: &K, event: &T) -> Result<(), ExecError> {
+        let refused = |e: BusError| ExecError::Driver(sqlx::Error::Protocol(e.to_string()));
         let payload = encode(key, event).map_err(refused)?;
         self.allowed().await.map_err(refused)?;
         self.send(&payload).await
     }
 
-    async fn send(&self, payload: &str) -> Result<(), crate::sql::ExecError> {
+    async fn send(&self, payload: &str) -> Result<(), ExecError> {
         match &self.transport {
             #[cfg(feature = "postgres")]
             Transport::Listen(pool, _) => {
@@ -451,6 +448,7 @@ async fn refuse_registry(_: &Pool) -> Result<(), BusError> {
 
 #[cfg(feature = "postgres")]
 mod listen {
+    use crate::sql::PgPool;
     use std::hash::Hash;
     use std::time::Duration;
 
@@ -460,10 +458,7 @@ mod listen {
 
     use super::{BusError, KeyedEventBus};
 
-    pub(super) async fn listen(
-        pg: &crate::sql::PgPool,
-        channels: &[String],
-    ) -> Result<PgListener, BusError> {
+    pub(super) async fn listen(pg: &PgPool, channels: &[String]) -> Result<PgListener, BusError> {
         // A listener keeps its own connection, on the pool's options and hook.
         let own = crate::sql::pg_listener_pool(pg);
         let mut listener = PgListener::connect_with(&own)
@@ -479,7 +474,7 @@ mod listen {
     /// Deliver each notification locally. A lost connection is
     /// re-opened, then every subscriber is told to resync.
     pub(super) async fn feed<K, T>(
-        pg: crate::sql::PgPool,
+        pg: PgPool,
         channels: Vec<String>,
         local: KeyedEventBus<K, T>,
         bump: watch::Sender<u64>,
@@ -494,14 +489,17 @@ mod listen {
                 Ok(Some(note)) => super::deliver(&local, note.channel(), note.payload()),
                 Ok(None) | Err(_) => {
                     tracing::warn!(target: "rustango::sse::pg", channel, "event bus connection lost; reconnecting");
-                    let mut wait = Duration::from_millis(100);
+                    let mut tries = 0;
                     listener = loop {
                         match listen(&pg, &channels).await {
                             Ok(l) => break l,
                             Err(e) => {
                                 tracing::warn!(target: "rustango::sse::pg", channel, error = %e, "event bus reconnect failed");
-                                tokio::time::sleep(wait).await;
-                                wait = (wait * 2).min(Duration::from_secs(10));
+                                tries += 1;
+                                let (first, max) =
+                                    (Duration::from_millis(100), Duration::from_secs(10));
+                                tokio::time::sleep(crate::backoff::jittered(first, max, tries))
+                                    .await;
                             }
                         }
                     };
@@ -514,6 +512,8 @@ mod listen {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
+    #[cfg(feature = "tenancy")]
+    use crate::core::tenant::TenantSlug;
     use std::time::Duration;
 
     use super::*;
@@ -613,8 +613,8 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[test]
     fn tenant_scopes_differ() {
-        let a = EventScope::tenant("app", &crate::core::tenant::TenantSlug::new(1, "acme"));
-        let b = EventScope::tenant("app", &crate::core::tenant::TenantSlug::new(2, "acme"));
+        let a = EventScope::tenant("app", &TenantSlug::new(1, "acme"));
+        let b = EventScope::tenant("app", &TenantSlug::new(2, "acme"));
         assert_ne!(a, b, "a reused slug is a new scope");
     }
 }

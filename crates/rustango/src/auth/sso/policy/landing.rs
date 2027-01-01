@@ -3,6 +3,11 @@
 
 use super::identity::{claim_matches, Identity};
 use super::models::SsoLandingRule;
+use crate::admin::derived_fields::DeriveContext;
+#[cfg(feature = "tenancy")]
+use crate::auth::grants;
+#[cfg(feature = "tenancy")]
+use crate::auth::grants::HolderKind;
 use crate::core::Model as _;
 use crate::query::QuerySet;
 use crate::sql::{FetcherPool as _, Pool};
@@ -64,7 +69,7 @@ impl LandingMatch {
 /// # Errors
 /// A scheme, a host, a control character, a `.` or `..` segment, or too long.
 pub(crate) fn landing_path(url: &str) -> Result<String, String> {
-    use crate::auth::decorators::{has_dot_segment, resolved_path, safe_next};
+    use crate::http::local_path::{has_dot_segment, resolved_path, safe_next};
     const MAX: usize = 500;
     let err = || Err("landing_url: a path on this site starting with `/`".to_owned());
     let Some(path) = safe_next(url) else {
@@ -170,8 +175,7 @@ impl LandingRules {
     ) -> Option<String> {
         // Framework roles grant nothing while an app source replaces them.
         #[cfg(feature = "tenancy")]
-        let roles_count =
-            !crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser);
+        let roles_count = !grants::replaced(HolderKind::TenantUser);
         #[cfg(not(feature = "tenancy"))]
         let roles_count = true;
         self.rules
@@ -195,9 +199,9 @@ fn skipped(id: i64, tenant: &str) {
 
 /// Admin hook: a rule saves only in the shape [`LandingRules::load`] reads.
 pub(crate) fn admin_landing_rule<'a>(
-    ctx: crate::admin::derived_fields::DeriveContext<'a>,
+    ctx: DeriveContext<'a>,
 ) -> crate::admin::derived_fields::DeriveFuture<'a> {
-    let crate::admin::derived_fields::DeriveContext { values, before, .. } = ctx;
+    let DeriveContext { values, before, .. } = ctx;
     use crate::core::SqlValue;
     // The submitted value (an emptied field included), else the stored one.
     let get = |values: &[(&'static str, SqlValue)], col: &str| -> Option<String> {
@@ -219,7 +223,7 @@ pub(crate) fn admin_landing_rule<'a>(
         ))
     });
     #[cfg(feature = "tenancy")]
-    let roles_replaced = crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser);
+    let roles_replaced = grants::replaced(HolderKind::TenantUser);
     #[cfg(not(feature = "tenancy"))]
     let roles_replaced = false;
     let checked = checked.and_then(|(m, url)| match m {
@@ -260,7 +264,10 @@ inventory::submit! {
 
 #[cfg(test)]
 mod tests {
+    use super::super::identity;
     use super::*;
+    use crate::admin::access::AdminGrant;
+    use crate::auth::oauth2::NormalizedUser;
     use serde_json::json;
 
     fn rule(id: i64, matcher: LandingMatch, url: &str) -> LandingRule {
@@ -278,8 +285,8 @@ mod tests {
         }
     }
 
-    fn profile() -> crate::auth::oauth2::NormalizedUser {
-        crate::auth::oauth2::NormalizedUser {
+    fn profile() -> NormalizedUser {
+        NormalizedUser {
             provider: "oidc".into(),
             provider_user_id: "sub-1".into(),
             email: None,
@@ -294,7 +301,7 @@ mod tests {
         let profile = profile();
         let mut token = claims.as_object().cloned().unwrap_or_default();
         token.insert("sub".into(), json!("sub-1"));
-        super::super::identity::test_identity(profile, Some(token), false)
+        identity::test_identity(profile, Some(token), false)
     }
 
     fn ok(s: &str) -> Option<String> {
@@ -424,7 +431,7 @@ mod tests {
         let mut p = profile();
         p.raw = json!({"dept": "eng"});
         let token = json!({"sub": "sub-1"}).as_object().cloned();
-        let signed = super::super::identity::test_identity(p, token, false).with_jwks();
+        let signed = identity::test_identity(p, token, false).with_jwks();
         let m = LandingMatch::Claim {
             name: "dept".into(),
             value: "eng".into(),
@@ -447,7 +454,7 @@ mod tests {
         let token = json!({"sub": "sub-1", "tid": "t1", "dept": "eng"})
             .as_object()
             .cloned();
-        let ms = super::super::identity::test_identity(profile, token, true);
+        let ms = identity::test_identity(profile, token, true);
         let m = LandingMatch::Claim {
             name: "dept".into(),
             value: "eng".into(),
@@ -471,11 +478,9 @@ mod tests {
             ("match_value", s(" ops ")),
             ("landing_url", s(" /admin/ops ")),
         ];
-        admin_landing_rule(crate::admin::derived_fields::DeriveContext::new(
-            &mut ok, None,
-        ))
-        .await
-        .unwrap();
+        admin_landing_rule(DeriveContext::new(&mut ok, None))
+            .await
+            .unwrap();
         let get = |c: &str| ok.iter().find(|(k, _)| *k == c).unwrap().1.clone();
         assert_eq!(get("match_kind"), s("role"));
         assert_eq!(get("match_name"), V::Null);
@@ -496,11 +501,9 @@ mod tests {
                 ("landing_url", s(url)),
             ];
             assert!(
-                admin_landing_rule(crate::admin::derived_fields::DeriveContext::new(
-                    &mut bad, None
-                ))
-                .await
-                .is_err(),
+                admin_landing_rule(DeriveContext::new(&mut bad, None))
+                    .await
+                    .is_err(),
                 "{kind} {url}"
             );
         }
@@ -508,20 +511,14 @@ mod tests {
         let before = json!({"match_kind": "any", "landing_url": "/admin"});
         let mut edit = vec![("match_value", s("x"))];
         assert!(
-            admin_landing_rule(crate::admin::derived_fields::DeriveContext::new(
-                &mut edit,
-                Some(&before)
-            ))
-            .await
-            .is_err()
+            admin_landing_rule(DeriveContext::new(&mut edit, Some(&before)))
+                .await
+                .is_err()
         );
         let mut edit = vec![("landing_url", s("/admin/x"))];
-        admin_landing_rule(crate::admin::derived_fields::DeriveContext::new(
-            &mut edit,
-            Some(&before),
-        ))
-        .await
-        .unwrap();
+        admin_landing_rule(DeriveContext::new(&mut edit, Some(&before)))
+            .await
+            .unwrap();
     }
 
     /// Only a superuser adds, changes, deletes or views a rule: rules name roles and claims.
@@ -537,9 +534,9 @@ mod tests {
             p.extensions
                 .insert(crate::admin::access::AdminRequest::TenantUsers);
             p.extensions.insert(if scoped {
-                crate::admin::access::AdminGrant::none()
+                AdminGrant::none()
             } else {
-                crate::admin::access::AdminGrant::Ungated
+                AdminGrant::Ungated
             });
             p
         };

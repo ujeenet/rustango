@@ -3,12 +3,19 @@
 //! types follow the one type mapping.
 
 use super::render::{create_table_sql_for, Unit};
+use super::session::Session;
 use super::state::{ColumnDef, TableState, Target};
+use super::{checksum, run};
 use crate::core::{framework_table, SqlValue};
 use crate::migrate::MigrateError;
 #[cfg(feature = "tenancy")]
+use crate::sql::logins;
+#[cfg(feature = "tenancy")]
 use crate::sql::{raw_execute_on, raw_query_on, PoolConn};
-use crate::sql::{raw_execute_pool, raw_query_pool, DialectKind, Pool};
+use crate::sql::{raw_execute_pool, raw_query_pool, Dialect, DialectKind, Pool, PoolTx};
+use crate::{migrate, sql};
+use std::collections::BTreeMap;
+use std::time::Duration;
 
 /// Where a migration stands in the ledger. Pending = no row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +128,7 @@ impl Row {
     ///
     /// # Errors
     /// A session a newer release wrote, naming that release.
-    pub(crate) fn ddl_session(&self) -> Result<Option<super::session::Session>, MigrateError> {
+    pub(crate) fn ddl_session(&self) -> Result<Option<Session>, MigrateError> {
         self.session
             .as_ref()
             .map(|s| self.decode("DDL session", s))
@@ -196,12 +203,12 @@ pub(crate) struct Ledger {
 impl Ledger {
     /// The default ledger: `__rustango_migrations_v2` and `_v2_events`.
     pub(crate) fn default_names() -> Self {
-        Self::for_base(crate::migrate::LEDGER_TABLE)
+        Self::for_base(migrate::LEDGER_TABLE)
     }
 
     /// The v2 ledger of the v1 ledger name `base`: one per app sharing a database.
     pub(crate) fn for_base(base: &str) -> Self {
-        let table = crate::migrate::v2_ledger(base);
+        let table = migrate::v2_ledger(base);
         Self {
             events: format!("{table}_events"),
             progress: format!("{table}_progress"),
@@ -399,7 +406,7 @@ pub(crate) type CachedTenant = (String, String, Option<String>, Option<String>);
 /// Driver failures.
 #[cfg(feature = "tenancy")]
 pub(crate) async fn cache_ensure(registry: &Pool) -> Result<(), MigrateError> {
-    if !crate::migrate::try_table_exists_here(registry, TENANT_CACHE).await? {
+    if !migrate::try_table_exists_here(registry, TENANT_CACHE).await? {
         raw_execute_pool(
             &create_table_sql_for(registry.dialect(), &tenant_cache_table()),
             Vec::new(),
@@ -460,7 +467,7 @@ pub(crate) async fn cache_one(
     registry: &Pool,
     slug: &str,
 ) -> Result<Option<(String, Option<String>)>, MigrateError> {
-    if !crate::migrate::try_table_exists_here(registry, TENANT_CACHE).await? {
+    if !migrate::try_table_exists_here(registry, TENANT_CACHE).await? {
         return Ok(None);
     }
     let d = registry.dialect();
@@ -490,7 +497,7 @@ pub(crate) async fn cache_runs(
 ) -> Result<Vec<(String, String, Option<String>)>, MigrateError> {
     use std::sync::atomic::Ordering::Relaxed;
     if !seen.load(Relaxed) {
-        if !crate::migrate::try_table_exists_here(registry, TENANT_CACHE).await? {
+        if !migrate::try_table_exists_here(registry, TENANT_CACHE).await? {
             return Ok(Vec::new());
         }
         seen.store(true, Relaxed);
@@ -514,7 +521,7 @@ pub(crate) async fn cache_runs(
 /// Driver failures.
 #[cfg(feature = "tenancy")]
 pub(crate) async fn cache_all(registry: &Pool) -> Result<Vec<CachedTenant>, MigrateError> {
-    if !crate::migrate::try_table_exists_here(registry, TENANT_CACHE).await? {
+    if !migrate::try_table_exists_here(registry, TENANT_CACHE).await? {
         return Ok(Vec::new());
     }
     let sql = format!(
@@ -550,11 +557,34 @@ fn fleet_runs_table() -> TableState {
     )
 }
 
+/// What a fleet run does.
+#[cfg(feature = "tenancy")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FleetRun {
+    /// Every tenant, the registry too.
+    Up,
+    /// One tenant or the registry alone.
+    UpPart,
+    Down,
+}
+
+#[cfg(feature = "tenancy")]
+impl FleetRun {
+    /// The record's `direction`.
+    fn direction(self) -> &'static str {
+        match self {
+            Self::Up | Self::UpPart => "up",
+            Self::Down => "down",
+        }
+    }
+}
+
 /// Open a fleet run record. Called under the fleet lock, so a `running`
 /// row is a run that died: the same plan and direction resumes it.
 /// Another one is taken over (`taken_over`) once its heartbeat stayed
 /// older than `take_over` (6.11), and refuses before that unless `abandon`.
 /// A `down` run that did not finish is abandoned: its targets no longer hold.
+/// After [`FleetRun::UpPart`] they do, for every other tenant, so it stays.
 ///
 /// # Errors
 /// Another plan's unfinished run, or driver failures.
@@ -562,14 +592,14 @@ fn fleet_runs_table() -> TableState {
 pub(crate) async fn fleet_open(
     registry: &Pool,
     run_id: &str,
-    direction: &str,
+    run: FleetRun,
     plan_hash: &str,
     abandon: bool,
-    take_over: std::time::Duration,
+    take_over: Duration,
     detail: Option<&str>,
 ) -> Result<(), MigrateError> {
     let d = registry.dialect();
-    if !crate::migrate::try_table_exists_here(registry, FLEET_RUNS).await? {
+    if !migrate::try_table_exists_here(registry, FLEET_RUNS).await? {
         raw_execute_pool(
             &create_table_sql_for(d, &fleet_runs_table()),
             Vec::new(),
@@ -577,6 +607,7 @@ pub(crate) async fn fleet_open(
         )
         .await?;
     }
+    let direction = run.direction();
     let t = d.quote_ident(FLEET_RUNS);
     let open: Vec<(String, String, String)> = raw_query_pool(
         &format!(
@@ -595,6 +626,7 @@ pub(crate) async fn fleet_open(
             "abandoned"
         } else {
             match fleet_dead(registry, &id, take_over).await? {
+                Ok(()) if run == FleetRun::UpPart && dir == "down" => "failed",
                 Ok(()) => "taken_over",
                 Err(why) => {
                     return Err(MigrateError::Validation(format!(
@@ -611,18 +643,20 @@ pub(crate) async fn fleet_open(
         tracing::warn!(target: "rustango::migrate", run = %id, by = %run_id, "unfinished fleet run {to}");
         fleet_set(registry, &id, to).await?;
     }
-    raw_execute_pool(
-        &format!(
-            "UPDATE {t} SET state = {} WHERE direction = {} AND state IN ({}, {})",
-            p(registry, 1),
-            p(registry, 2),
-            p(registry, 3),
-            p(registry, 4),
-        ),
-        vec![s("abandoned"), s("down"), s("failed"), s("stopped")],
-        registry,
-    )
-    .await?;
+    if run != FleetRun::UpPart {
+        raw_execute_pool(
+            &format!(
+                "UPDATE {t} SET state = {} WHERE direction = {} AND state IN ({}, {})",
+                p(registry, 1),
+                p(registry, 2),
+                p(registry, 3),
+                p(registry, 4),
+            ),
+            vec![s("abandoned"), s("down"), s("failed"), s("stopped")],
+            registry,
+        )
+        .await?;
+    }
     let opt = detail.map_or(SqlValue::Null, s);
     raw_execute_pool(
         &format!(
@@ -651,7 +685,7 @@ pub(crate) async fn fleet_open(
 pub(crate) async fn fleet_open_down(
     registry: &Pool,
 ) -> Result<Option<(String, Option<String>)>, MigrateError> {
-    if !crate::migrate::try_table_exists_here(registry, FLEET_RUNS).await? {
+    if !migrate::try_table_exists_here(registry, FLEET_RUNS).await? {
         return Ok(None);
     }
     let rows: Vec<(String, Option<String>)> = raw_query_pool(
@@ -710,9 +744,9 @@ pub(crate) async fn fleet_abandon(registry: &Pool, run_id: &str) -> Result<(), M
 #[cfg(feature = "tenancy")]
 pub(crate) async fn fleet_stale(
     registry: &Pool,
-    stale: std::time::Duration,
+    stale: Duration,
 ) -> Result<Option<(String, i64)>, MigrateError> {
-    if !crate::migrate::try_table_exists_here(registry, FLEET_RUNS).await? {
+    if !migrate::try_table_exists_here(registry, FLEET_RUNS).await? {
         return Ok(None);
     }
     let rows: Vec<(String, i64)> = raw_query_pool(
@@ -739,7 +773,7 @@ pub(crate) async fn fleet_stale(
 async fn fleet_dead(
     registry: &Pool,
     run_id: &str,
-    stale: std::time::Duration,
+    stale: Duration,
 ) -> Result<Result<(), String>, MigrateError> {
     let limit = i64::try_from(stale.as_secs()).unwrap_or(i64::MAX);
     let age = || async {
@@ -764,7 +798,7 @@ async fn fleet_dead(
     if let Err(why) = age().await? {
         return Ok(Err(why));
     }
-    tokio::time::sleep(super::run::stale_watch(stale).0).await;
+    tokio::time::sleep(run::stale_watch(stale).0).await;
     age().await
 }
 
@@ -777,10 +811,10 @@ fn heartbeat_age_sql(pool: &Pool) -> String {
 fn age_sql(pool: &Pool, column: &str) -> String {
     let now = pool.dialect().utc_now_sql();
     match pool.dialect().kind() {
-        crate::sql::DialectKind::Postgres => {
+        DialectKind::Postgres => {
             format!("CAST(EXTRACT(EPOCH FROM ({now} - {column})) AS BIGINT)")
         }
-        crate::sql::DialectKind::Mysql => format!("TIMESTAMPDIFF(SECOND, {column}, {now})"),
+        DialectKind::Mysql => format!("TIMESTAMPDIFF(SECOND, {column}, {now})"),
         _ => format!("CAST((julianday('now') - julianday({column})) * 86400 AS INTEGER)"),
     }
 }
@@ -793,7 +827,7 @@ fn age_sql(pool: &Pool, column: &str) -> String {
 /// Driver failures.
 #[cfg(feature = "tenancy")]
 pub(crate) async fn fleet_beat(registry: &Pool) -> Result<(), MigrateError> {
-    if !crate::migrate::try_table_exists_here(registry, FLEET_RUNS).await? {
+    if !migrate::try_table_exists_here(registry, FLEET_RUNS).await? {
         return Ok(());
     }
     let d = registry.dialect();
@@ -850,7 +884,7 @@ async fn fleet_set(registry: &Pool, run_id: &str, state: &str) -> Result<(), Mig
 pub(crate) async fn fleet_runs(
     registry: &Pool,
 ) -> Result<Vec<(String, String, String)>, MigrateError> {
-    if !crate::migrate::try_table_exists_here(registry, FLEET_RUNS).await? {
+    if !migrate::try_table_exists_here(registry, FLEET_RUNS).await? {
         return Ok(Vec::new());
     }
     let sql = format!(
@@ -902,7 +936,7 @@ pub(crate) const GRANTEE_USER: &str = "SUBSTRING(GRANTEE, 2, LOCATE('''@', GRANT
 
 /// MySQL `GRANTEE` names the login bound at `n`.
 #[cfg(feature = "tenancy")]
-fn grantee_is(d: &dyn crate::sql::Dialect, n: usize) -> String {
+fn grantee_is(d: &dyn Dialect, n: usize) -> String {
     format!("{GRANTEE_USER} = {}", d.placeholder(n))
 }
 
@@ -915,7 +949,7 @@ fn grantee_is(d: &dyn crate::sql::Dialect, n: usize) -> String {
 #[cfg(feature = "tenancy")]
 pub(crate) async fn wide_grants(pool: &Pool, login: &str) -> Result<Option<String>, MigrateError> {
     const WRITES: &str = "('INSERT', 'UPDATE', 'DELETE', 'DROP', 'ALTER', 'CREATE')";
-    if pool.dialect().kind() != crate::sql::DialectKind::Mysql {
+    if pool.dialect().kind() != DialectKind::Mysql {
         return Ok(None);
     }
     // MariaDB has no `mysql.role_edges`: its clear refusal comes first.
@@ -1011,7 +1045,7 @@ pub(crate) async fn refuse_unsupported(pool: &Pool) -> Result<(), MigrateError> 
 /// [`refuse_unsupported`] for a command that works without the server: its
 /// refusal, or `None` when it runs engine v2 or does not answer in 3 seconds.
 pub(crate) async fn refusal(pool: &Pool) -> Option<MigrateError> {
-    let probe = std::time::Duration::from_secs(3);
+    let probe = Duration::from_secs(3);
     match tokio::time::timeout(probe, refuse_unsupported(pool)).await {
         Ok(Err(e @ MigrateError::UnsupportedServer { .. })) => Some(e),
         _ => None,
@@ -1035,7 +1069,7 @@ impl Ledger {
             refuse_server(DialectKind::Mysql, &version)?;
             return Ok(n > 0);
         }
-        Ok(crate::migrate::try_table_exists_here(pool, &self.table).await?)
+        Ok(migrate::try_table_exists_here(pool, &self.table).await?)
     }
 
     /// The ledger table's name, quoted: a configured base may need it.
@@ -1084,7 +1118,7 @@ impl Ledger {
             progress_table(&self.progress),
             undo_table(&self.undo),
         ] {
-            if !crate::migrate::try_table_exists_here(pool, &t.name).await? {
+            if !migrate::try_table_exists_here(pool, &t.name).await? {
                 created = true;
                 raw_execute_pool(&create_table_sql_for(d, &t), Vec::new(), pool).await?;
                 // The restore finds a key's captured changes by its hash (7.4).
@@ -1149,10 +1183,8 @@ impl Ledger {
     #[cfg(feature = "tenancy")]
     pub(crate) async fn revoke(&self, pool: &Pool, role: &str) -> Result<(), MigrateError> {
         match pool.dialect().kind() {
-            crate::sql::DialectKind::Postgres => self.revoke_pg(pool, role).await,
-            crate::sql::DialectKind::Mysql => {
-                self.revoke_mysql(&mut pool.acquire().await?, role).await
-            }
+            DialectKind::Postgres => self.revoke_pg(pool, role).await,
+            DialectKind::Mysql => self.revoke_mysql(&mut pool.acquire().await?, role).await,
             _ => Ok(()),
         }
     }
@@ -1172,13 +1204,13 @@ impl Ledger {
     ) -> Result<(), MigrateError> {
         let (project, system) = (Self::default_names(), Self::system());
         match conn.dialect().kind() {
-            crate::sql::DialectKind::Mysql => {
+            DialectKind::Mysql => {
                 project.revoke_mysql(conn, login).await?;
                 system.revoke_mysql(conn, login).await?;
                 Self::grant_rows(conn, login, &[&project, &system]).await
             }
             #[cfg(feature = "postgres")]
-            crate::sql::DialectKind::Postgres => {
+            DialectKind::Postgres => {
                 #[allow(irrefutable_let_patterns)] // Postgres-only builds
                 let crate::sql::PooledConn::Postgres(pg) = conn.conn() else {
                     return Ok(());
@@ -1218,7 +1250,7 @@ impl Ledger {
         schema: Option<&str>,
         role: &str,
     ) -> Result<(), MigrateError> {
-        let q = |t: &str| crate::sql::quote_with(t, '"');
+        let q = |t: &str| sql::quote_with(t, '"');
         let name = |t: &str| schema.map_or_else(|| q(t), |s| format!("{}.{}", q(s), q(t)));
         let all: Vec<String> = ledgers
             .iter()
@@ -1297,15 +1329,14 @@ impl Ledger {
                 &mut *conn,
             )
             .await?;
-            let mut by_grantee: std::collections::BTreeMap<String, Vec<String>> =
-                std::collections::BTreeMap::new();
+            let mut by_grantee: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for (grantee, privilege) in grants {
                 if !(t == &self.table && privilege == "SELECT") {
                     by_grantee.entry(grantee).or_default().push(privilege);
                 }
             }
             for (grantee, privs) in by_grantee {
-                let Some(from) = crate::sql::logins::parse_grantee(&grantee) else {
+                let Some(from) = logins::parse_grantee(&grantee) else {
                     continue;
                 };
                 let privs: Vec<&str> = privs.iter().map(String::as_str).collect();
@@ -1331,7 +1362,7 @@ impl Ledger {
     ) -> Result<(), MigrateError> {
         const ROWS: [&str; 4] = ["SELECT", "INSERT", "UPDATE", "DELETE"];
         let d = conn.dialect();
-        if d.kind() != crate::sql::DialectKind::Mysql {
+        if d.kind() != DialectKind::Mysql {
             return Ok(());
         }
         let readable: Vec<&str> = ledgers.iter().map(|l| l.table.as_str()).collect();
@@ -1354,7 +1385,7 @@ impl Ledger {
             &format!(
                 "SELECT CAST(TABLE_NAME AS CHAR) FROM information_schema.TABLES \
                  WHERE TABLE_SCHEMA = DATABASE() AND {}",
-                crate::sql::BASE_TABLE
+                sql::BASE_TABLE
             ),
             Vec::new(),
             &mut *conn,
@@ -1375,7 +1406,7 @@ impl Ledger {
             return Ok(());
         };
         for (account,) in &accounts {
-            let Some(to) = crate::sql::logins::parse_grantee(account) else {
+            let Some(to) = logins::parse_grantee(account) else {
                 continue;
             };
             for (table,) in &tables {
@@ -1529,7 +1560,7 @@ impl Ledger {
         .await?;
         let seq = next.first().map_or(0, |r| r.0) + 1;
         let plan_json = serde_json::to_string(plan)?;
-        let plan_hash = super::checksum::hex(&<sha2::Sha256 as sha2::Digest>::digest(
+        let plan_hash = checksum::hex(&<sha2::Sha256 as sha2::Digest>::digest(
             plan_json.as_bytes(),
         ));
         let now = pool.dialect().utc_now_sql();
@@ -1561,7 +1592,7 @@ impl Ledger {
                 s(key.1),
                 SqlValue::I64(seq),
                 s(checksum),
-                SqlValue::I32(super::checksum::CHECKSUM_ALG as i32),
+                SqlValue::I32(checksum::CHECKSUM_ALG as i32),
                 s(body),
                 s(state.as_str()),
                 s(plan_json),
@@ -1649,7 +1680,7 @@ impl Ledger {
     /// Driver failures.
     pub(crate) async fn touch(&self, pool: &Pool) -> Result<(), MigrateError> {
         // No ledger yet: no row to keep fresh.
-        if !crate::migrate::try_table_exists_here(pool, &self.table).await? {
+        if !migrate::try_table_exists_here(pool, &self.table).await? {
             return Ok(());
         }
         let sql = format!(
@@ -1679,7 +1710,7 @@ impl Ledger {
     pub(crate) async fn stale_running(
         &self,
         pool: &Pool,
-        stale: std::time::Duration,
+        stale: Duration,
     ) -> Result<Option<(String, String, i64)>, MigrateError> {
         let age = heartbeat_age_sql(pool);
         // A rollback holds the lock too, and beats its rolling-back row.
@@ -1712,7 +1743,7 @@ impl Ledger {
         key: (&str, &str),
         run_id: &str,
         unit: i64,
-        session: Option<&super::session::Session>,
+        session: Option<&Session>,
     ) -> Result<(), MigrateError> {
         let sql = format!(
             "UPDATE {} SET started_unit = {}, session = {}, heartbeat_at = {} \
@@ -1871,7 +1902,7 @@ impl Ledger {
     ) -> Result<Vec<(String, Vec<SqlValue>, bool)>, MigrateError> {
         let d = pool.dialect();
         let mut out = Vec::new();
-        if crate::migrate::try_table_exists_here(pool, &self.progress).await? {
+        if migrate::try_table_exists_here(pool, &self.progress).await? {
             out.push((
                 format!(
                     "DELETE FROM {} WHERE app = {} AND id = {}",
@@ -1883,7 +1914,7 @@ impl Ledger {
                 false,
             ));
         }
-        if crate::migrate::try_table_exists_here(pool, &self.undo).await? {
+        if migrate::try_table_exists_here(pool, &self.undo).await? {
             out.push((
                 format!(
                     "DELETE FROM {} WHERE app = {} AND mig = {}",
@@ -1913,7 +1944,7 @@ impl Ledger {
 
     /// The INSERT of one undo row; binds: app, mig, op_index, kind, tbl,
     /// key_col, key_json, key_hash, col, old_json, new_hash, row_json.
-    pub(crate) fn undo_record_sql(&self, d: &dyn crate::sql::Dialect) -> String {
+    pub(crate) fn undo_record_sql(&self, d: &dyn Dialect) -> String {
         let marks: Vec<String> = (1..=12).map(|n| d.placeholder(n)).collect();
         format!(
             "INSERT INTO {} (app, mig, op_index, kind, tbl, key_col, key_json, key_hash, col, \
@@ -1930,7 +1961,7 @@ impl Ledger {
     /// Driver failures.
     pub(crate) async fn undo_rows_tx(
         &self,
-        tx: &mut crate::sql::PoolTx<'_>,
+        tx: &mut PoolTx<'_>,
         key: (&str, &str),
         op: usize,
         limit: u32,
@@ -1957,7 +1988,7 @@ impl Ledger {
         );
         let op = i32::try_from(op).unwrap_or(i32::MAX);
         let rows: Vec<Raw> =
-            crate::sql::raw_query_tx(&sql, vec![s(key.0), s(key.1), SqlValue::I32(op)], tx).await?;
+            sql::raw_query_tx(&sql, vec![s(key.0), s(key.1), SqlValue::I32(op)], tx).await?;
         Ok(rows
             .into_iter()
             .map(
@@ -1982,7 +2013,7 @@ impl Ledger {
     /// Driver failures.
     pub(crate) async fn undo_delete_tx(
         &self,
-        tx: &mut crate::sql::PoolTx<'_>,
+        tx: &mut PoolTx<'_>,
         ids: &[i64],
     ) -> Result<(), MigrateError> {
         if ids.is_empty() {
@@ -1995,8 +2026,7 @@ impl Ledger {
             d.quote_ident(&self.undo),
             marks.join(", ")
         );
-        crate::sql::raw_execute_tx(&sql, ids.iter().map(|i| SqlValue::I64(*i)).collect(), tx)
-            .await?;
+        sql::raw_execute_tx(&sql, ids.iter().map(|i| SqlValue::I64(*i)).collect(), tx).await?;
         Ok(())
     }
 
@@ -2010,7 +2040,7 @@ impl Ledger {
     /// Driver failures.
     pub(crate) async fn progress_tx(
         &self,
-        tx: &mut crate::sql::PoolTx<'_>,
+        tx: &mut PoolTx<'_>,
         key: (&str, &str),
         op: usize,
     ) -> Result<Option<(Option<String>, i64, i64)>, MigrateError> {
@@ -2024,7 +2054,7 @@ impl Ledger {
         );
         let op = i32::try_from(op).unwrap_or(i32::MAX);
         let rows: Vec<(Option<String>, i64, i64)> =
-            crate::sql::raw_query_tx(&sql, vec![s(key.0), s(key.1), SqlValue::I32(op)], tx).await?;
+            sql::raw_query_tx(&sql, vec![s(key.0), s(key.1), SqlValue::I32(op)], tx).await?;
         Ok(rows.into_iter().next())
     }
 
@@ -2034,7 +2064,7 @@ impl Ledger {
     /// Driver failures.
     pub(crate) async fn put_progress_tx(
         &self,
-        tx: &mut crate::sql::PoolTx<'_>,
+        tx: &mut PoolTx<'_>,
         key: (&str, &str),
         op: usize,
         effect_hi: Option<&str>,
@@ -2059,7 +2089,7 @@ impl Ledger {
                 d.placeholder(6),
                 d.placeholder(7),
             );
-            crate::sql::raw_execute_tx(
+            sql::raw_execute_tx(
                 &up,
                 vec![
                     effect_hi.map_or(SqlValue::Null, s),
@@ -2082,7 +2112,7 @@ impl Ledger {
             d.placeholder(2),
             d.placeholder(3),
         );
-        crate::sql::raw_execute_tx(&del, vec![s(key.0), s(key.1), SqlValue::I32(op)], tx).await?;
+        sql::raw_execute_tx(&del, vec![s(key.0), s(key.1), SqlValue::I32(op)], tx).await?;
         let ins = format!(
             "INSERT INTO {} (app, id, op_index, effect_hi, done_hi, rows_done, batches, direction, updated_at) \
              VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {})",
@@ -2098,7 +2128,7 @@ impl Ledger {
             d.utc_now_sql(),
         );
         let hi = effect_hi.map_or(SqlValue::Null, s);
-        crate::sql::raw_execute_tx(
+        sql::raw_execute_tx(
             &ins,
             vec![
                 s(key.0),
@@ -2157,7 +2187,7 @@ impl Ledger {
     /// [`Self::event`] as a statement, to run in a batch's transaction.
     pub(crate) fn event_stmt(
         &self,
-        d: &dyn crate::sql::Dialect,
+        d: &dyn Dialect,
         kind: &str,
         key: (&str, &str),
         checksum: Option<&str>,
@@ -2204,9 +2234,9 @@ impl Ledger {
     pub(crate) async fn step_hashes(
         &self,
         pool: &Pool,
-    ) -> Result<std::collections::BTreeMap<(String, String), String>, MigrateError> {
-        let mut out = std::collections::BTreeMap::new();
-        if !crate::migrate::try_table_exists_here(pool, &self.events).await? {
+    ) -> Result<BTreeMap<(String, String), String>, MigrateError> {
+        let mut out = BTreeMap::new();
+        if !migrate::try_table_exists_here(pool, &self.events).await? {
             return Ok(out);
         }
         let sql = format!(
@@ -2215,7 +2245,7 @@ impl Ledger {
             p(pool, 1),
         );
         let rows: Vec<(String, Option<String>)> =
-            raw_query_pool(&sql, vec![s(super::run::STEP_HASH)], pool).await?;
+            raw_query_pool(&sql, vec![s(run::STEP_HASH)], pool).await?;
         for (app, reason) in rows {
             if let Some((id, hash)) = reason.as_deref().and_then(|r| r.split_once(' ')) {
                 out.insert((app, id.to_owned()), hash.to_owned());
@@ -2314,12 +2344,14 @@ pub(crate) fn fenced(n: u64) -> Result<(), MigrateError> {
 
 #[cfg(test)]
 mod tests {
+    use super::{DialectKind, MigrateError};
+
     #[test]
     fn mariadb_is_refused_with_one_typed_error() {
         for v in ["11.4.2-MariaDB-ubu2404", "5.5.5-10.6.12-MariaDB-log"] {
-            let e = super::refuse_server(super::DialectKind::Mysql, v).expect_err(v);
+            let e = super::refuse_server(DialectKind::Mysql, v).expect_err(v);
             assert!(
-                matches!(&e, super::MigrateError::UnsupportedServer { server } if server == v),
+                matches!(&e, MigrateError::UnsupportedServer { server } if server == v),
                 "{e:?}"
             );
             let msg = e.to_string();
@@ -2330,7 +2362,7 @@ mod tests {
                 "{msg}"
             );
         }
-        super::refuse_server(super::DialectKind::Mysql, "8.0.46").unwrap();
+        super::refuse_server(DialectKind::Mysql, "8.0.46").unwrap();
     }
 
     #[test]
@@ -2344,7 +2376,7 @@ mod tests {
         ] {
             let e = super::refuse_server(k, v).expect_err(v);
             assert!(
-                matches!(&e, super::MigrateError::ServerTooOld { server, needs: n }
+                matches!(&e, MigrateError::ServerTooOld { server, needs: n }
                     if server == v && *n == needs),
                 "{e:?}"
             );

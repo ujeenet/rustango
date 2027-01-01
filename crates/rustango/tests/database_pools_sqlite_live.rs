@@ -6,7 +6,8 @@
 
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 
-use rustango::core::tenant::Org;
+use rustango::core::tenant::{BackendKind, Org, StorageMode};
+use rustango::sql;
 use rustango::sql::sqlx::{self, Row};
 use rustango::tenancy::{TenancyError, TenantPools};
 
@@ -33,8 +34,8 @@ fn fake_sqlite_org(slug: &str) -> Org {
         o.id = rustango::sql::Auto::default();
         o.slug = slug.to_owned();
         o.display_name = slug.to_owned();
-        o.storage_mode = rustango::core::tenant::StorageMode::Database;
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = BackendKind::Sqlite;
         o.database_url = Some("sqlite::memory:".to_owned());
     })
 }
@@ -64,7 +65,7 @@ async fn pool_cached_on_repeat_acquire() {
     let org = fake_sqlite_org("acme");
 
     let first = pools.scoped_pool(&org).await.expect("first acquire");
-    rustango::sql::raw_execute_pool("CREATE TABLE marker (id INTEGER)", Vec::new(), &first)
+    sql::raw_execute_pool("CREATE TABLE marker (id INTEGER)", Vec::new(), &first)
         .await
         .unwrap();
     let second = pools.scoped_pool(&org).await.expect("second acquire");
@@ -76,7 +77,7 @@ async fn pool_cached_on_repeat_acquire() {
 async fn rejects_postgres_org() {
     let pools = pools();
     let mut org = fake_sqlite_org("acme");
-    org.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+    org.backend_kind = BackendKind::Postgres;
 
     let err = pools.scoped_pool(&org).await.expect_err("should reject");
     let msg = err.to_string();
@@ -92,7 +93,7 @@ async fn rejects_postgres_org() {
 async fn rejects_schema_mode() {
     let pools = pools();
     let mut org = fake_sqlite_org("acme");
-    org.storage_mode = rustango::core::tenant::StorageMode::Schema;
+    org.storage_mode = StorageMode::Schema;
 
     let err = pools.scoped_pool(&org).await.expect_err("should reject");
     let msg = err.to_string();
@@ -125,7 +126,7 @@ async fn invalidate_drops_cached_pool() {
     let org = fake_sqlite_org("acme");
 
     let first = pools.scoped_pool(&org).await.expect("first build");
-    rustango::sql::raw_execute_pool("CREATE TABLE marker (id INTEGER)", Vec::new(), &first)
+    sql::raw_execute_pool("CREATE TABLE marker (id INTEGER)", Vec::new(), &first)
         .await
         .unwrap();
     pools.invalidate(&org.slug).await;
@@ -158,7 +159,7 @@ async fn url_template_substitutes_slug_for_orgs_without_explicit_url() {
         .expect("beta acquire via template");
 
     // Different orgs → different pools (cache is per slug).
-    rustango::sql::raw_execute_pool("CREATE TABLE marker (id INTEGER)", Vec::new(), &acme_pool)
+    sql::raw_execute_pool("CREATE TABLE marker (id INTEGER)", Vec::new(), &acme_pool)
         .await
         .unwrap();
     assert!(
@@ -230,9 +231,7 @@ async fn orm_queries_run_on_a_tenant_connection() {
         "CREATE TABLE dbt_fetch_on_item (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)",
         "INSERT INTO dbt_fetch_on_item (id, n) VALUES (1, 10), (2, 20)",
     ] {
-        rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
-            .await
-            .unwrap();
+        sql::raw_execute_pool(sql, Vec::new(), &pool).await.unwrap();
     }
     let rows = FetchOnItem::objects()
         .fetch_on(&mut conn)

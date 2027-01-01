@@ -3,6 +3,7 @@
 //! that the model is discoverable via the inventory registry.
 
 use rustango::core::{inventory, FieldType, Model as _, ModelEntry};
+use rustango::sql::ForeignKey;
 use rustango::Model;
 
 #[derive(Model)]
@@ -142,7 +143,7 @@ pub struct UuidParent {
 pub struct UuidChild {
     #[rustango(primary_key)]
     id: i64,
-    parent: rustango::sql::ForeignKey<UuidParent, uuid::Uuid>,
+    parent: ForeignKey<UuidParent, uuid::Uuid>,
     label: String,
 }
 
@@ -162,11 +163,7 @@ pub struct StringPkChild {
     #[rustango(primary_key)]
     id: i64,
     #[rustango(max_length = 36)]
-    parent: rustango::sql::ForeignKey<
-        StringPkParent,
-        String,
-        rustango::col!(StringPkParent::user_uuid),
-    >,
+    parent: ForeignKey<StringPkParent, String, rustango::col!(StringPkParent::user_uuid)>,
     body: String,
 }
 
@@ -187,7 +184,7 @@ pub struct I64Parent {
 pub struct I64Child {
     #[rustango(primary_key)]
     id: i64,
-    parent: rustango::sql::ForeignKey<I64Parent>,
+    parent: ForeignKey<I64Parent>,
     label: String,
 }
 
@@ -235,7 +232,7 @@ pub struct NullableChild {
     #[rustango(primary_key)]
     id: i64,
     /// Nullable i64 FK — should compile and emit a nullable column.
-    parent: Option<rustango::sql::ForeignKey<NullableParent>>,
+    parent: Option<ForeignKey<NullableParent>>,
     label: String,
 }
 
@@ -257,13 +254,8 @@ pub struct NullableStrChild {
     /// Nullable String FK — covers the cross-product of nullable
     /// + non-i64 PK.
     #[rustango(max_length = 36)]
-    parent: Option<
-        rustango::sql::ForeignKey<
-            NullableStrParent,
-            String,
-            rustango::col!(NullableStrParent::user_uuid),
-        >,
-    >,
+    parent:
+        Option<ForeignKey<NullableStrParent, String, rustango::col!(NullableStrParent::user_uuid)>>,
     label: String,
 }
 

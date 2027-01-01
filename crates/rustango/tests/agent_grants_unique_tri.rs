@@ -11,10 +11,10 @@ use rustango::tenancy::{
     AgentSkillResource, AgentSkillTool,
 };
 use rustango::testkit::matrix::{drop_table, fresh_table};
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
     use rustango::core::Model as _;
@@ -82,7 +82,7 @@ async fn skill_codenames_match_exactly(pool: &Pool) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = format!("sk{n}");
     u.insert(pool).await.unwrap();
     let uid = u.user_id().unwrap();
