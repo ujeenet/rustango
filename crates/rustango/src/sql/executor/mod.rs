@@ -3167,7 +3167,7 @@ where
     let mut reached = None;
     // Hops are lowered in chain order, so each prefix precedes its extensions.
     for join in &query.joins {
-        let a = join.alias;
+        let a = joins::relation_path(join.alias);
         let on_chain =
             leaf == a || (leaf.starts_with(a) && leaf.as_bytes()[a.len()..].starts_with(b"__"));
         if !on_chain || !query.select_related.contains(&a) {

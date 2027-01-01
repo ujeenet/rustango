@@ -153,6 +153,27 @@ untouched.
 
 ---
 
+## 0.99.6
+
+### Windowed sums and averages change their value kind
+
+`sum_over` and `avg_over` now give what `sum` and `avg` give. On PostgreSQL
+and MySQL, a windowed sum of an integer column was a `SqlValue::Decimal` and
+is now `SqlValue::I64`; a windowed average was a `Decimal` and is now `F64`.
+On SQLite, a windowed sum of a decimal column was an `F64` and is now a
+`Decimal`. Change each `match` on these values. A windowed integer sum past
+`i64` is now an error, as a plain one is.
+
+`min_over`, `max_over`, `first_value`, `last_value`, `lag` and `lead` give the
+kind of their column. On SQLite, a decimal was an `F64`, a date, a time or a
+UUID a `String`, and a bool or an `i32` an `I64`. On MySQL, a UUID, a bool and
+an `i32` change in the same way.
+
+### Decimals in the audit log
+
+An update entry writes a `Decimal` at its declared scale, or without trailing
+zeros when it has none: `1.50` is logged as `1.5`, also on PostgreSQL.
+
 ## 0.99.5
 
 Most apps change nothing, but read the list. There is no migration.

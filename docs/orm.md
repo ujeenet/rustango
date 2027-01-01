@@ -1327,6 +1327,8 @@ The writer applies the dialect's int/float cast (`::bigint`, `(ROUND(...) DIV 1)
 
 Compute running totals, rankings, and row-over-row deltas without collapsing rows. Fourteen functions (`row_number`, `rank`, `dense_rank`, `lag`, `lead`, `first_value`, `last_value`, `ntile`, `sum_over`, `avg_over`, `min_over`, `max_over`, `count_over`, `count_column_over`) plus ROWS/RANGE frames. Every backend **Rustango** supports (PG ≥ 9.0, MySQL ≥ 8.0, SQLite ≥ 3.25) ships native `OVER (…)` syntax, so emission is uniform.
 
+`sum_over` and `avg_over` give the same value kind as the plain `sum` and `avg`, on every database. A sum is an `I64` over an integer column, an `F64` over a float and a `Decimal` over a decimal. An average is always an `F64`. `min_over`, `max_over`, `first_value`, `last_value`, `lag` and `lead` give the kind of their column.
+
 ```rust
 use rustango::core::aggregates::max;
 use rustango::core::window::{lag, rank, row_number};

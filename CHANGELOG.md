@@ -7,6 +7,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Changed
 
 - Dependencies: `redis` 1.8 and `rand` 0.10. Cache timeouts and retries stay as they were.
+- `sum_over` and `avg_over` give the same value kind as `sum` and `avg` on every database: `I64`, `F64` or, for the sum of a decimal column, `Decimal`. See UPGRADING.
+- `min_over`, `max_over`, `first_value`, `last_value`, `lag` and `lead` give the kind of their column on every database. SQLite gave a decimal as `F64` and a date as text, MySQL an `i32` as `I64`. See UPGRADING.
+
+### Fixed
+
+- Audit log: a `Decimal` field without a declared scale is logged only when its value changed. On MySQL, each save logged it with an old value padded to 28 places.
+- Audit log: a decimal typed with more or fewer trailing zeros than the stored one is no change. Without a declared scale it is logged without trailing zeros.
+- MySQL: a set operation inside another one, or with its own limit, works in `exists` and relation filters. Before, it failed with error 1222.
+- A foreign key named like its model's own table works in `select_related`, lookups, `order_by` and the admin list. Before, the database refused the query.
 
 ## [0.99.5] — 2026-12-31
 

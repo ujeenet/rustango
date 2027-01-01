@@ -134,6 +134,7 @@ use crate::auth::object_permissions::cascade::Cascaded;
 use crate::auth::Principal;
 use crate::auth::{access, object_permissions};
 use crate::cache::CacheError;
+use crate::core::joins::relation_path;
 #[cfg(feature = "tenancy")]
 use crate::core::tenant::{Org, TenantSlug};
 use crate::middleware::rate_limit;
@@ -1310,7 +1311,12 @@ impl Related {
     #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
     fn load(&self, q: &SelectQuery) -> SelectQuery {
         let mut q = q.clone();
-        q.select_related = self.plan.joins.iter().map(|j| j.alias).collect();
+        q.select_related = self
+            .plan
+            .joins
+            .iter()
+            .map(|j| relation_path(j.alias))
+            .collect();
         q.joins.extend(self.plan.joins.iter().cloned());
         q
     }
