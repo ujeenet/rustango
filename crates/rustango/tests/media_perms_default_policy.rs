@@ -388,7 +388,7 @@ async fn the_media_change_codename_alone_is_not_a_subtree_delete() {
 /// fail — a migration mid-flight, a dropped table, a connection
 /// blip — and treating that as "allow" turns it into an open bucket.
 #[tokio::test]
-async fn a_failed_permission_lookup_refuses() {
+async fn a_failed_permission_lookup_is_503() {
     let (mgr, pool) = setup().await;
     let id = seed_media(&mgr).await;
     let uid = make_user(&pool, "reader", false).await;
@@ -408,9 +408,8 @@ async fn a_failed_permission_lookup_refuses() {
 
     assert_eq!(
         get_media(mgr, pool, Some(principal(uid, false)), id).await,
-        StatusCode::FORBIDDEN,
-        "the permission lookup errored and the request was served anyway — a \
-         database blip must not be readable as a grant"
+        StatusCode::SERVICE_UNAVAILABLE,
+        "a failed permission lookup is an outage: neither a grant nor a 403"
     );
 }
 

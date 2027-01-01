@@ -43,9 +43,11 @@
 //! [`StorageSettings`](crate::config::StorageSettings).
 
 #[cfg(all(feature = "config", feature = "storage-azure"))]
-use super::azure::AzureConfig;
+use super::azure::{AzureBlobStorage, AzureConfig};
 #[cfg(feature = "config")]
 use super::{ByteStream, PutConditions, StorageError};
+#[cfg(all(feature = "config", feature = "storage-azure"))]
+use crate::azure::AzureIdentity;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
@@ -281,21 +283,52 @@ fn build_disk(
         #[cfg(not(feature = "storage-s3"))]
         "s3" => Err(missing("storage-s3")),
         #[cfg(feature = "storage-azure")]
-        "azure" => Ok(Arc::new(super::azure::AzureBlobStorage::new(
-            AzureConfig {
-                endpoint: endpoint.map(str::to_owned),
-                ..AzureConfig::new(
-                    need(&disk.account, "account")?,
-                    need(&disk.account_key, "account_key")?,
-                    need(&disk.container, "container")?,
-                )
-            },
-        )?)),
+        "azure" => {
+            let account = need(&disk.account, "account")?;
+            let container = need(&disk.container, "container")?;
+            let mut cfg = match azure_identity(disk)? {
+                Some(identity) => AzureConfig::entra(account, identity, container),
+                None => {
+                    AzureConfig::new(account, need(&disk.account_key, "account_key")?, container)
+                }
+            };
+            cfg.endpoint = endpoint.map(str::to_owned);
+            Ok(Arc::new(AzureBlobStorage::new(cfg)?))
+        }
         #[cfg(not(feature = "storage-azure"))]
         "azure" => Err(missing("storage-azure")),
         other => Err(StorageError::Io(format!(
             "unknown driver `{other}` (local, s3, azure)"
         ))),
+    }
+}
+
+/// The keyless identity `disk.identity` names; `None` signs with the account key.
+#[cfg(all(feature = "config", feature = "storage-azure"))]
+fn azure_identity(
+    disk: &crate::config::DiskSettings,
+) -> Result<Option<AzureIdentity>, StorageError> {
+    let set = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
+    let refuse = |why: String| Err(StorageError::Io(why));
+    let client_id = set(&disk.client_id);
+    let Some(word) = set(&disk.identity) else {
+        if client_id.is_some() {
+            return refuse("`client_id` needs `identity` (workload, managed)".into());
+        }
+        return Ok(None);
+    };
+    if set(&disk.account_key).is_some() {
+        return refuse("set `account_key` or `identity`, not both".into());
+    }
+    match word.as_str() {
+        "managed" => Ok(Some(client_id.map_or_else(
+            AzureIdentity::managed_identity,
+            AzureIdentity::user_assigned,
+        ))),
+        "workload" => AzureIdentity::workload_identity_for(client_id)
+            .map(Some)
+            .map_err(|e| StorageError::Io(e.to_string())),
+        other => refuse(format!("unknown `identity` `{other}` (workload, managed)")),
     }
 }
 
@@ -738,6 +771,68 @@ mod tests {
         assert!(disk
             .presigned_put_headers(&put)
             .contains_key("x-ms-blob-type"));
+    }
+
+    /// `identity` picks the sign-in; no key is asked for.
+    #[cfg(all(feature = "config", feature = "storage-azure"))]
+    #[test]
+    fn an_azure_disk_signs_in_with_the_named_identity() {
+        let mut env = crate::error::test_env::lock();
+        env.set("AZURE_TENANT_ID", "tenant");
+        env.set("AZURE_CLIENT_ID", "from-env");
+        env.set("AZURE_FEDERATED_TOKEN_FILE", "/var/token");
+        let identity = |keys: &str| {
+            let s = settings(&format!(
+                "[disks.b]\ndriver = \"azure\"\naccount = \"a\"\ncontainer = \"c\"\n{keys}"
+            ));
+            StorageRegistry::from_settings(&s).expect("builds without a key");
+            azure_identity(&s.disks["b"]).unwrap().expect("keyless")
+        };
+        let managed = "identity = \"managed\"\n";
+        assert!(matches!(
+            identity(managed),
+            AzureIdentity::ManagedIdentity { client_id: None }
+        ));
+        assert!(matches!(
+            identity(&format!("{managed}client_id = \"cid\"")),
+            AzureIdentity::ManagedIdentity { client_id: Some(c) } if c == "cid"
+        ));
+        let workload = "identity = \"workload\"\n";
+        for (keys, want) in [
+            (workload.to_owned(), "from-env"),
+            (format!("{workload}client_id = \"cid\""), "cid"),
+        ] {
+            let AzureIdentity::WorkloadIdentity {
+                tenant_id,
+                client_id,
+                token_file,
+            } = identity(&keys)
+            else {
+                panic!("not a workload identity");
+            };
+            assert_eq!((tenant_id.as_str(), client_id.as_str()), ("tenant", want));
+            assert_eq!(token_file, PathBuf::from("/var/token"));
+        }
+    }
+
+    #[cfg(all(feature = "config", feature = "storage-azure"))]
+    #[test]
+    fn a_wrong_azure_identity_is_refused() {
+        let err = |keys: &str| {
+            let s = settings(&format!(
+                "[disks.b]\ndriver = \"azure\"\naccount = \"a\"\ncontainer = \"c\"\n{keys}"
+            ));
+            StorageRegistry::from_settings(&s).unwrap_err().to_string()
+        };
+        let e = err("identity = \"managed\"\naccount_key = \"U0VDUkVU\"");
+        assert!(e.contains("disk `b`") && e.contains("not both"), "{e}");
+        assert!(!e.contains("U0VDUkVU"), "{e}");
+        let e = err("identity = \"msi\"");
+        assert!(e.contains("`msi` (workload, managed)"), "{e}");
+        let e = err("client_id = \"cid\"");
+        assert!(e.contains("`client_id` needs `identity`"), "{e}");
+        let e = err("");
+        assert!(e.contains("needs `account_key`"), "{e}");
     }
 
     #[cfg(feature = "config")]

@@ -1672,11 +1672,7 @@ impl Cli {
         }
         #[cfg(not(feature = "tenancy"))]
         if s.tenancy.schema_aliases.is_some() {
-            self.settings_error = Some(ConfigError::Shape(
-                <toml::de::Error as serde::de::Error>::custom(
-                    "[tenancy.schema_aliases] needs rustango's `tenancy` feature",
-                ),
-            ));
+            self.section_needs("[tenancy.schema_aliases]", "tenancy");
         }
         // `[tenancy.provision]`: how a tenant made by name only is named and placed.
         #[cfg(feature = "tenancy")]
@@ -1692,11 +1688,12 @@ impl Cli {
         }
         #[cfg(not(feature = "tenancy"))]
         if s.tenancy.provision.is_some() {
-            self.settings_error = Some(ConfigError::Shape(
-                <toml::de::Error as serde::de::Error>::custom(
-                    "[tenancy.provision] needs rustango's `tenancy` feature",
-                ),
-            ));
+            self.section_needs("[tenancy.provision]", "tenancy");
+        }
+
+        // Else the app runs, and no mail is ever sent.
+        if !cfg!(feature = "email") && s.mail != Default::default() {
+            self.section_needs("[mail]", "email");
         }
 
         // Pool sizing + timeouts, applied by every pool this process
@@ -1824,6 +1821,17 @@ impl Cli {
                 self
             }
         }
+    }
+
+    /// `section` is set and this build cannot read it: [`Cli::run`] fails,
+    /// naming the cargo feature.
+    #[cfg(feature = "config")]
+    fn section_needs(&mut self, section: &str, feature: &str) {
+        self.settings_error = Some(ConfigError::Shape(
+            <toml::de::Error as serde::de::Error>::custom(format!(
+                "{section} needs rustango's `{feature}` feature"
+            )),
+        ));
     }
 
     /// The config error `run` refuses to start on, if any.
@@ -5275,6 +5283,28 @@ mod tests {
         let bad = Cli::new().with_settings(&s);
         assert!(bad.real_ip.is_none());
         assert!(bad.boot_settings_error().is_some());
+    }
+
+    /// A filled `[mail]` stops a build that cannot send mail; an empty one,
+    /// or none, loads everywhere.
+    #[cfg(feature = "config")]
+    #[test]
+    fn a_mail_section_needs_the_email_feature() {
+        let error = |toml: &str| {
+            let s: crate::config::Settings = toml::from_str(toml).unwrap();
+            let cli = Cli::new().with_settings(&s);
+            cli.boot_settings_error().map(ToString::to_string)
+        };
+        for loads in ["", "[mail]\n", "[mail]\nadmins = []\n"] {
+            assert_eq!(error(loads), None, "{loads:?}");
+        }
+        let filled = error("[mail]\nbackend = \"smtp\"\n");
+        if cfg!(feature = "email") {
+            assert_eq!(filled, None);
+        } else {
+            let e = filled.expect("refused");
+            assert!(e.contains("[mail] needs") && e.contains("`email`"), "{e}");
+        }
     }
 
     /// `[database] url` reaches the one URL resolver; env vars still win there.

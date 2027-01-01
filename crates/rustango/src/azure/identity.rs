@@ -93,12 +93,18 @@ impl AzureIdentity {
     /// # Errors
     /// [`AzureAuthError::NotConfigured`] when one of them is missing.
     pub fn workload_identity_from_env() -> Result<Self, AzureAuthError> {
+        Self::workload_identity_for(None)
+    }
+
+    /// [`Self::workload_identity_from_env`], with `client_id` in place of
+    /// `AZURE_CLIENT_ID` when given.
+    pub(crate) fn workload_identity_for(client_id: Option<String>) -> Result<Self, AzureAuthError> {
         let var = |name: &str| {
             env::var(name).map_err(|_| AzureAuthError::NotConfigured(format!("{name} is not set")))
         };
         Ok(Self::workload_identity(
             var("AZURE_TENANT_ID")?,
-            var("AZURE_CLIENT_ID")?,
+            client_id.map_or_else(|| var("AZURE_CLIENT_ID"), Ok)?,
             var("AZURE_FEDERATED_TOKEN_FILE")?,
         ))
     }

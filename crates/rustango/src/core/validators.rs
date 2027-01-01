@@ -341,20 +341,19 @@ pub fn is_email_with_name(s: &str) -> bool {
 
 /// Validate that `s` looks like an `http://` / `https://` URL.
 ///
-/// Checks scheme + non-empty host. Doesn't validate path / query /
-/// fragment beyond requiring well-formed UTF-8 (which is implicit
-/// in `&str`).
+/// Checks scheme + non-empty host, and refuses whitespace and control
+/// characters anywhere; nothing is trimmed. Path, query and fragment are
+/// not checked further.
 ///
 /// # Errors
 /// `ValidationError { code: "invalid_url", ... }`.
 pub fn validate_url(s: &str) -> Result<(), ValidationError> {
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
+    if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(err::invalid_url());
     }
-    let rest = if let Some(r) = trimmed.strip_prefix("https://") {
+    let rest = if let Some(r) = s.strip_prefix("https://") {
         r
-    } else if let Some(r) = trimmed.strip_prefix("http://") {
+    } else if let Some(r) = s.strip_prefix("http://") {
         r
     } else {
         return Err(err::invalid_url());
@@ -2377,6 +2376,24 @@ mod tests {
     fn url_rejects_empty_host() {
         assert!(validate_url("https://").is_err());
         assert!(validate_url("https:///path").is_err());
+    }
+
+    /// What passes is stored as sent, so padding is refused, not trimmed.
+    #[test]
+    fn url_rejects_whitespace_and_control_characters() {
+        for bad in [
+            " https://example.com",
+            "https://example.com ",
+            "https://example.com\n",
+            "https://exa mple.com",
+            "https://example.com/a b",
+            "https://example.com/a\tb",
+            "https://example.com/\u{0}",
+            "https://example.com/\u{a0}",
+        ] {
+            assert!(validate_url(bad).is_err(), "{bad:?} accepted");
+        }
+        assert!(validate_url("https://example.com/a%20b").is_ok());
     }
 
     #[test]

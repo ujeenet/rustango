@@ -660,7 +660,8 @@ Profile data comes from `/userinfo` over TLS. Claims only an id_token
 carries (`tid`, `iss`, `xms_edov`) are used only after the id_token
 passes: its signature against the issuer's JWKS (RS256 or ES256; the key
 set is cached per its `max-age` and refetched at most once a minute for an
-unknown key), `aud` holds the client id, `exp`/`nbf` with one minute of
+unknown key; while the provider is down the last good set is used, up to 24
+hours after it was fetched), `aud` holds the client id, `exp`/`nbf` with one minute of
 leeway, the issuer (Microsoft: `https://login.microsoftonline.com/{tid}/v2.0`),
 and the same `sub` as userinfo. Otherwise those claims are absent, and a
 rule that needs them refuses. A Microsoft email counts as verified when

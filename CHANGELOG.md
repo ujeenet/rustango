@@ -4,11 +4,20 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `[storage.disks.<name>] identity = "workload"` or `"managed"`, with an optional `client_id`: an Azure disk needs no account key.
+- `MediaDecision::Unavailable`: a media policy that cannot decide answers `503`.
+
 ### Changed
 
 - Dependencies: `redis` 1.8 and `rand` 0.10. Cache timeouts and retries stay as they were.
 - `sum_over` and `avg_over` give the same value kind as `sum` and `avg` on every database: `I64`, `F64` or, for the sum of a decimal column, `Decimal`. See UPGRADING.
 - `min_over`, `max_over`, `first_value`, `last_value`, `lag` and `lead` give the kind of their column on every database. SQLite gave a decimal as `F64` and a date as text, MySQL an `i32` as `I64`. See UPGRADING.
+- URL checks (the `url` validator, `validate_url`, url form fields) refuse any space, line break or control character. Before, spaces around the URL and in the host were accepted.
+- A filled `[mail]` section stops the start of an app built without the `email` feature. Before, it was ignored.
+- `MediaPerms` refuses a credential of another tenant, or of none, on a tenant's route, as the other permission checks do.
+- A JWKS key set is cached for 12 hours at most, not 24.
 
 ### Fixed
 
@@ -16,6 +25,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Audit log: a decimal typed with more or fewer trailing zeros than the stored one is no change. Without a declared scale it is logged without trailing zeros.
 - MySQL: a set operation inside another one, or with its own limit, works in `exists` and relation filters. Before, it failed with error 1222.
 - A foreign key named like its model's own table works in `select_related`, lookups, `order_by` and the admin list. Before, the database refused the query.
+- `Jwks` and SSO: when the key set cannot be refreshed, the last good one stays in use, up to 24 hours after it was fetched. Before, every token was refused.
+- `MediaPerms` answers `503`, not `403`, when the permissions cannot be read.
+- `IdempotencyLayer` does not store a response when an outer `SessionLayer` starts, rotates or ends the session. Before, a retried login got `200` without a cookie.
 
 ## [0.99.5] — 2026-12-31
 

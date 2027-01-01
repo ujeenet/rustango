@@ -722,7 +722,29 @@ reach, while reads and writes keep using `endpoint`.
 | `path_style` | s3 | `true` puts the bucket in the path (`https://host/bucket/key`) instead of the host. MinIO and R2 want it. Default `false` |
 | `endpoint` | s3, azure | A non-default server: MinIO, R2, Azurite |
 | `public_endpoint` | s3, azure | The address browsers reach, when it is not `endpoint` |
-| `account`, `account_key`, `container` | azure | Storage account, its base64 key (env var, please) and the blob container |
+| `account`, `container` | azure | Storage account and blob container. Required |
+| `account_key` | azure | The account's base64 key. Set it with an env var, not in the file. Required without `identity` |
+| `identity` | azure | Sign in without a key: `workload` (AKS) or `managed`. Together with `account_key` it is an error |
+| `client_id` | azure | Which identity. With `managed`, a user-assigned one; unset means the system-assigned one. With `workload`, used in place of `AZURE_CLIENT_ID`. Needs `identity` |
+
+An Azure disk with no key anywhere. The app proves who it is to Azure, like
+showing a badge instead of carrying a copy of the door key:
+
+```toml
+[storage.disks.uploads]
+driver    = "azure"
+account   = "myaccount"
+container = "uploads"
+identity  = "workload"     # or "managed" on a VM or App Service
+# client_id = "11111111-2222-3333-4444-555555555555"   # optional
+```
+
+`workload` reads `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and
+`AZURE_FEDERATED_TOKEN_FILE`, which AKS sets on the pod; a missing one is an
+error when the registry is built. The environment works too:
+`RUSTANGO__STORAGE__DISKS__UPLOADS__IDENTITY=managed` and
+`RUSTANGO__STORAGE__DISKS__UPLOADS__CLIENT_ID`. The roles the identity needs are
+in [Production: Azure Blob Storage](#production-azure-blob-storage).
 
 A MinIO disk, with its secret kept out of the file:
 
@@ -840,7 +862,10 @@ Only a superuser may set another user's `uploaded_by_id`, and filing into a
 collection (upload, move or a nested collection) also needs
 `rustango_media_collections.view`. Under a tenant context the grants come
 from the routed tenant's database, whatever pool `MediaPerms::new` got; that
-pool is read only when no tenant context is mounted.
+pool is read only when no tenant context is mounted. A credential of another
+tenant, or of none, gets `403` there, superusers too. When the grants cannot be
+read the answer is `503`; your own policy says so with
+`MediaDecision::Unavailable`.
 
 Three things it does not do:
 

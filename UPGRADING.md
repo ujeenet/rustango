@@ -155,24 +155,38 @@ untouched.
 
 ## 0.99.6
 
-### Windowed sums and averages change their value kind
+Most apps change nothing, but read the list. There is no migration.
 
-`sum_over` and `avg_over` now give what `sum` and `avg` give. On PostgreSQL
-and MySQL, a windowed sum of an integer column was a `SqlValue::Decimal` and
-is now `SqlValue::I64`; a windowed average was a `Decimal` and is now `F64`.
-On SQLite, a windowed sum of a decimal column was an `F64` and is now a
-`Decimal`. Change each `match` on these values. A windowed integer sum past
-`i64` is now an error, as a plain one is.
-
-`min_over`, `max_over`, `first_value`, `last_value`, `lag` and `lead` give the
-kind of their column. On SQLite, a decimal was an `F64`, a date, a time or a
-UUID a `String`, and a bool or an `i32` an `I64`. On MySQL, a UUID, a bool and
-an `i32` change in the same way.
-
-### Decimals in the audit log
-
-An update entry writes a `Decimal` at its declared scale, or without trailing
-zeros when it has none: `1.50` is logged as `1.5`, also on PostgreSQL.
+- **URLs with spaces are refused.** `validate_url`, the `url` validator and url
+  form fields no longer trim. Trim the input yourself if people paste spaces.
+  A stored URL with a space fails when its row is saved again.
+- **`[mail]` needs the `email` feature.** With the section filled, also by a
+  `RUSTANGO__MAIL__*` variable, and the feature off, the app refuses to start.
+  Turn the feature on or remove the section.
+- **`MediaPerms` checks the tenant of the credential.** On a tenant's route an
+  `AuthenticatedUser` without a `TenantSlug`, or with another tenant's, gets
+  `403`, superusers too. `require_auth` sets both. If your own layer inserts the
+  user, insert the tenant as well.
+- **`MediaPerms` answers `503`** when the permissions cannot be read, not `403`.
+- **`IdempotencyLayer` under a `SessionLayer`:** a response that starts, rotates or
+  ends the session is not stored, so a retry runs the handler again. A handler
+  that must not run twice should not do that in the same request. Writing to a
+  session the client already has, such as a flash message, is still replayed.
+- **JWKS:** while the identity provider is down, its last good keys work for up
+  to 24 hours after they were fetched.
+- **`sum_over` and `avg_over` change their value kind.** They give what `sum` and
+  `avg` give. On PostgreSQL and MySQL, a windowed sum of an integer column was a
+  `SqlValue::Decimal` and is now an `I64`, and a windowed average was a `Decimal`
+  and is now an `F64`. On SQLite, a windowed sum of a decimal column was an `F64`
+  and is now a `Decimal`. Change each `match` on these values. A windowed integer
+  sum past `i64` is now an error, as a plain one is.
+- **`min_over`, `max_over`, `first_value`, `last_value`, `lag` and `lead`** give
+  the kind of their column. On SQLite, a decimal was an `F64`, a date, a time or a
+  UUID a `String`, and a bool or an `i32` an `I64`. On MySQL, a UUID, a bool and an
+  `i32` change in the same way.
+- **Decimals in the audit log:** an update entry writes a `Decimal` at its declared
+  scale, or without trailing zeros when it has none: `1.50` is logged as `1.5`,
+  also on PostgreSQL.
 
 ## 0.99.5
 
