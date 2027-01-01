@@ -121,7 +121,7 @@ async fn sole_pool_errors_on_multi_match() {
     match err {
         ExecError::MultipleRowsReturned { op, count, .. } => {
             assert_eq!(op, "sole");
-            assert_eq!(count, 3);
+            assert_eq!(count, 2, "reads no more rows than it needs");
         }
         other => panic!("expected MultipleRowsReturned, got {other:?}"),
     }

@@ -779,6 +779,8 @@ pub(crate) use atomic::lock_on;
 #[cfg(any(feature = "tenancy", feature = "cache"))]
 pub(crate) use atomic::refuse_in_block;
 pub(crate) use atomic::rolled_back;
+#[cfg(feature = "signals")]
+pub(crate) use atomic::run_when_committed;
 #[cfg(any(feature = "tenancy", feature = "jobs-postgres"))]
 pub(crate) use atomic::Cancel;
 pub use atomic::{
@@ -1747,16 +1749,20 @@ pub async fn run_ddl_idempotent(ddl: &str, pool: &Pool) -> Result<(), ExecError>
         match atomic::caught(pool, run).await {
             Ok(_) => {}
             Err(ExecError::Driver(err)) => {
-                // Two ways a re-run can fail with the job already done:
+                // Three ways a re-run can fail with the job already done:
                 //
                 //  * MySQL has no `CREATE INDEX IF NOT EXISTS`, so the
                 //    second run raises ER_DUP_KEYNAME.
                 //  * Postgres has that syntax but it is not atomic, so
                 //    two processes starting together can both pass the
                 //    existence check and one loses the race.
+                //  * A script without `IF NOT EXISTS`.
                 //
                 // The object exists either way, so continue.
-                if !sql::is_mysql_dup_index_error(&err) && !sql::is_pg_dup_object_error(&err) {
+                if !sql::is_mysql_dup_index_error(&err)
+                    && !sql::is_pg_dup_object_error(&err)
+                    && !sql::error::is_sqlite_dup_object_error(&err)
+                {
                     return Err(err.into());
                 }
             }
@@ -3167,7 +3173,7 @@ where
     let mut reached = None;
     // Hops are lowered in chain order, so each prefix precedes its extensions.
     for join in &query.joins {
-        let a = join.alias;
+        let a = joins::relation_path(join.alias);
         let on_chain =
             leaf == a || (leaf.starts_with(a) && leaf.as_bytes()[a.len()..].starts_with(b"__"));
         if !on_chain || !query.select_related.contains(&a) {
@@ -3349,7 +3355,7 @@ where
     /// # Errors
     /// As [`Self::first`].
     pub async fn first_on<'c, E: SqlExecutor<'c>>(self, exec: E) -> Result<Option<T>, ExecError> {
-        let qs = ensure_pk_ordering(self, /*reverse=*/ false);
+        let qs = self.ordered_or_by_pk();
         Ok(qs.limit(1).fetch_on(exec).await?.into_iter().next())
     }
 }
@@ -3391,7 +3397,7 @@ where
     /// # Errors
     /// As [`FetcherPool::fetch`].
     pub async fn first(self, pool: &Pool) -> Result<Option<T>, ExecError> {
-        let qs = ensure_pk_ordering(self, /*reverse=*/ false);
+        let qs = self.ordered_or_by_pk();
         let rows = qs.limit(1).fetch(pool).await?;
         Ok(rows.into_iter().next())
     }
@@ -3405,22 +3411,13 @@ where
     /// # Errors
     /// As [`FetcherPool::fetch`].
     pub async fn last(self, pool: &Pool) -> Result<Option<T>, ExecError> {
-        // A non-empty tail ends at the table's last row: two bounded reads.
-        if self.is_offset_only() {
-            if self.clone().limit(1).fetch(pool).await?.is_empty() {
+        let (any, last) = self.last_row();
+        if let Some(any) = any {
+            if any.fetch(pool).await?.is_empty() {
                 return Ok(None);
             }
-            let qs = ensure_pk_ordering(self.without_offset(), /*reverse=*/ true);
-            return Ok(qs.limit(1).fetch(pool).await?.into_iter().next());
         }
-        // Flipping would move the window to the other end of the table.
-        if self.is_sliced() {
-            let qs = ensure_pk_ordering(self, /*reverse=*/ false);
-            return Ok(qs.fetch(pool).await?.pop());
-        }
-        let qs = ensure_pk_ordering(self, /*reverse=*/ true);
-        let rows = qs.limit(1).fetch(pool).await?;
-        Ok(rows.into_iter().next())
+        Ok(last.fetch(pool).await?.pop())
     }
 
     /// Fetch the row with the smallest non-NULL `field`, or `None` when
@@ -3737,25 +3734,6 @@ pub(crate) use get_or_create::Savepoint;
 pub use get_or_create::{
     get_or_create, get_or_create_as, get_or_create_tx, update_or_create, update_or_create_tx,
 };
-
-/// Give the queryset a deterministic order before taking one row.
-/// An existing `order_by` is kept, or flipped when `reverse`;
-/// otherwise the model's primary key is used.
-fn ensure_pk_ordering<T: Model>(qs: QuerySet<T>, reverse: bool) -> QuerySet<T> {
-    if !qs.has_order_by() {
-        let pk = T::SCHEMA.primary_key().map(|f| f.name);
-        if let Some(pk_name) = pk {
-            return qs.reorder(&[(pk_name, reverse)]);
-        }
-        // No PK: leave the order empty and take whatever row the
-        // dialect returns first.
-        qs
-    } else if reverse {
-        qs.flip_order_by()
-    } else {
-        qs
-    }
-}
 
 /// [`FetcherPool`] for an open transaction, so a read and the writes
 /// that follow it share one transaction.

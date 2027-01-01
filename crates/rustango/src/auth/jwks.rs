@@ -2,8 +2,10 @@
 //! id_tokens and `auth::jwt`.
 //!
 //! Key sets are cached per URL, egress policy and client hook for the response's
-//! `max-age` (clamped), and refetched early at most once a minute when a
-//! token names a key the set lacks (rotation).
+//! `max-age` (5 minutes to 12 hours), and refetched early at most once a
+//! minute when a token names a key the set lacks (rotation). While the
+//! provider is down the last good set stays in use, up to 24 hours after it
+//! was fetched, so a revoked key never lives longer than that.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -408,8 +410,11 @@ mod set {
 
     const DEFAULT_TTL: Duration = Duration::from_secs(3600);
     const MIN_TTL: Duration = Duration::from_secs(300);
-    const MAX_TTL: Duration = Duration::from_secs(86_400);
-    /// How long a failed fetch is reused.
+    /// Half of [`MAX_STALE`], so every set can outlive an outage.
+    const MAX_TTL: Duration = Duration::from_secs(43_200);
+    /// Longest use of a set after its last good fetch, when refreshes fail.
+    const MAX_STALE: Duration = Duration::from_secs(86_400);
+    /// How long after a failed fetch nothing is fetched.
     const FAIL_TTL: Duration = Duration::from_secs(30);
     /// Least time between two fetches of one set for an unknown `kid`.
     const REFETCH_GAP: Duration = Duration::from_secs(60);
@@ -419,7 +424,42 @@ mod set {
     /// URL, egress policy and whether a client hook fetched it: a set
     /// fetched one way says nothing about another, as with discovery.
     type CacheKey = (String, TargetPolicy, bool);
-    type Cached = (Instant, Result<Arc<KeySet>, String>);
+
+    enum Cached {
+        Good(Arc<KeySet>),
+        /// The last fetch failed; `last_good` is the set from before it.
+        Failed {
+            at: Instant,
+            error: String,
+            last_good: Option<Arc<KeySet>>,
+        },
+    }
+
+    impl Cached {
+        fn at(&self) -> Instant {
+            match self {
+                Self::Good(set) => set.fetched,
+                Self::Failed { at, .. } => *at,
+            }
+        }
+
+        /// The last good set, while it is young enough to trust.
+        fn last_good(&self) -> Option<Arc<KeySet>> {
+            let set = match self {
+                Self::Good(set) => Some(set),
+                Self::Failed { last_good, .. } => last_good.as_ref(),
+            };
+            set.filter(|s| s.fetched.elapsed() < MAX_STALE).cloned()
+        }
+    }
+
+    /// What the cache says about a set.
+    enum Lookup {
+        Fresh(Arc<KeySet>),
+        /// A fetch failed moments ago: use this, fetch nothing.
+        Paused(Result<Arc<KeySet>, String>),
+        Due,
+    }
 
     static SETS: LazyLock<Mutex<HashMap<CacheKey, Cached>>> = LazyLock::new(Mutex::default);
 
@@ -444,25 +484,61 @@ mod set {
         true
     }
 
-    fn cached(key: &CacheKey) -> Option<Result<Arc<KeySet>, String>> {
+    fn lookup(key: &CacheKey) -> Lookup {
         let map = SETS.lock().unwrap_or_else(PoisonError::into_inner);
-        let (at, found) = map.get(key)?;
-        let ttl = found.as_ref().map_or(FAIL_TTL, |s| s.ttl);
-        (at.elapsed() < ttl).then(|| found.clone())
+        match map.get(key) {
+            Some(Cached::Good(set)) if set.fetched.elapsed() < set.ttl => {
+                Lookup::Fresh(Arc::clone(set))
+            }
+            Some(c @ Cached::Failed { at, error, .. }) if at.elapsed() < FAIL_TTL => {
+                Lookup::Paused(c.last_good().ok_or_else(|| error.clone()))
+            }
+            _ => Lookup::Due,
+        }
     }
 
-    fn remember(key: CacheKey, found: Result<Arc<KeySet>, String>) {
+    /// Note a failed fetch; the last good set when it may still be used.
+    fn fetch_failed(key: CacheKey, error: String) -> Result<Arc<KeySet>, String> {
         let mut map = SETS.lock().unwrap_or_else(PoisonError::into_inner);
+        let last_good = match map.get(&key) {
+            // Another request's fetch succeeded meanwhile: keep it.
+            Some(Cached::Good(set)) if set.fetched.elapsed() < set.ttl => {
+                return Ok(Arc::clone(set));
+            }
+            found => found.and_then(Cached::last_good),
+        };
+        if last_good.is_some() {
+            tracing::warn!(
+                target: "rustango::jwks",
+                "JWKS refresh failed, the last good key set stays in use: {error}"
+            );
+        }
+        let answer = last_good.clone().ok_or_else(|| error.clone());
+        let failed = Cached::Failed {
+            at: Instant::now(),
+            error,
+            last_good,
+        };
+        insert(&mut map, key, failed);
+        answer
+    }
+
+    fn remember(key: CacheKey, set: Arc<KeySet>) {
+        let mut map = SETS.lock().unwrap_or_else(PoisonError::into_inner);
+        insert(&mut map, key, Cached::Good(set));
+    }
+
+    fn insert(map: &mut HashMap<CacheKey, Cached>, key: CacheKey, entry: Cached) {
         if map.len() >= MAX_SETS && !map.contains_key(&key) {
             if let Some(oldest) = map
                 .iter()
-                .min_by_key(|(_, (at, _))| *at)
+                .min_by_key(|(_, c)| c.at())
                 .map(|(k, _)| k.clone())
             {
                 map.remove(&oldest);
             }
         }
-        map.insert(key, (Instant::now(), found));
+        map.insert(key, entry);
     }
 
     async fn load<F, Fut>(fetch: &F) -> Result<Arc<KeySet>, String>
@@ -480,8 +556,8 @@ mod set {
     /// The key set at `url` under `policy`, from the cache or `fetch`
     /// (the body and its `max-age`); `hooked` when a client hook runs the
     /// fetch. A `kid` the set lacks may be a fresh rotation: it refetches
-    /// at most once a minute per set, failed attempts included; a failure
-    /// keeps the old set.
+    /// at most once a minute per set, failed attempts included. A failure
+    /// keeps the old set, up to [`MAX_STALE`] after it was fetched.
     pub(crate) async fn key_set<F, Fut>(
         url: &str,
         policy: TargetPolicy,
@@ -494,19 +570,21 @@ mod set {
         Fut: Future<Output = Result<(Vec<u8>, Option<u64>), String>>,
     {
         let key: CacheKey = (url.to_owned(), policy, hooked);
-        let mut set = match cached(&key) {
-            Some(found) => found,
-            None => {
-                let found = load(&fetch).await;
-                remember(key.clone(), found.clone());
-                found
-            }
-        }
-        .map_err(JwsError::Keys)?;
+        let mut set = match lookup(&key) {
+            Lookup::Fresh(set) => set,
+            Lookup::Paused(last) => return last.map_err(JwsError::Keys),
+            Lookup::Due => match load(&fetch).await {
+                Ok(set) => {
+                    remember(key.clone(), Arc::clone(&set));
+                    set
+                }
+                Err(e) => return fetch_failed(key, e).map_err(JwsError::Keys),
+            },
+        };
         if !set.knows(kid) && claim_refetch(&key, &set) {
             match load(&fetch).await {
                 Ok(fresh) => {
-                    remember(key, Ok(Arc::clone(&fresh)));
+                    remember(key, Arc::clone(&fresh));
                     set = fresh;
                 }
                 Err(e) => tracing::warn!(target: "rustango::jwks", "JWKS refetch failed: {e}"),
@@ -520,7 +598,7 @@ mod set {
     pub(crate) fn plant_aged(url: &str, policy: TargetPolicy, doc: &Value) {
         let mut set = KeySet::from_doc(doc);
         set.fetched = Instant::now().checked_sub(REFETCH_GAP).unwrap();
-        remember((url.to_owned(), policy, false), Ok(Arc::new(set)));
+        remember((url.to_owned(), policy, false), Arc::new(set));
     }
 
     #[cfg(test)]
@@ -546,6 +624,52 @@ mod set {
                     .unwrap();
             }
             assert_eq!(hits.load(Ordering::SeqCst), 2);
+        }
+
+        /// Cache an expired set with key `k1`, last fetched `age` ago.
+        fn plant_expired(url: &str, age: Duration) {
+            let doc = serde_json::json!({"keys": [{
+                "kty": "OKP", "crv": "Ed25519", "kid": "k1",
+                "x": "A".repeat(43),
+            }]});
+            let mut set = KeySet::from_doc(&doc);
+            assert!(set.knows(Some("k1")));
+            set.ttl = Duration::ZERO;
+            set.fetched = Instant::now().checked_sub(age).unwrap();
+            let key = (url.to_owned(), TargetPolicy::public_only(), false);
+            remember(key, Arc::new(set));
+        }
+
+        /// An outage keeps the last good set, asks the provider once per
+        /// pause, and does not vouch for a key the set lacks.
+        #[tokio::test]
+        async fn a_failed_refresh_keeps_the_last_good_set() {
+            let url = "https://jwks-stale.test/jwks";
+            plant_expired(url, MAX_STALE - Duration::from_secs(60));
+            let hits = AtomicUsize::new(0);
+            let down = || {
+                hits.fetch_add(1, Ordering::SeqCst);
+                async { Err("down".to_owned()) }
+            };
+            for kid in ["k1", "k1", "k2"] {
+                let policy = TargetPolicy::public_only();
+                let set = key_set(url, policy, false, Some(kid), down).await.unwrap();
+                assert_eq!(set.knows(Some(kid)), kid == "k1");
+            }
+            assert_eq!(hits.load(Ordering::SeqCst), 1, "the pause holds");
+        }
+
+        /// Past the cap a revoked key is gone, outage or not.
+        #[tokio::test]
+        async fn the_last_good_set_ends_at_the_cap() {
+            let url = "https://jwks-cap.test/jwks";
+            plant_expired(url, MAX_STALE);
+            for _ in 0..2 {
+                let policy = TargetPolicy::public_only();
+                let down = || async { Err("down".to_owned()) };
+                let got = key_set(url, policy, false, Some("k1"), down).await;
+                assert_eq!(got.err(), Some(JwsError::Keys("down".into())));
+            }
         }
     }
 }

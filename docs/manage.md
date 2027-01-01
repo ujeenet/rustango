@@ -230,7 +230,7 @@ Documented in full in [the MCP guide](mcp.md).
 | Verb | What it does |
 |---|---|
 | `create-agent` / `list-agents` / `rotate-agent-secret` | Agents |
-| `create-skill` / `list-skills` / `grant-skill` / `revoke-skill` | Skills |
+| `create-skill` / `update-skill` / `list-skills` / `grant-skill` / `revoke-skill` | Skills |
 | `map-skill-permission` / `unmap-skill-permission` | Bind a skill to a permission |
 | `create-user-key` / `list-user-keys` / `revoke-user-key` | Per-user MCP credentials |
 | `list-runs` / `show-run` | Run history |
@@ -999,7 +999,7 @@ Prints the **Rustango** framework version.
 
 ```bash
 $ cargo run -- version
-rustango 0.99.5
+rustango 0.99.6
 ```
 
 ### `about`
@@ -1011,7 +1011,7 @@ variables. Drop this into support tickets when something's wrong.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.99.5
+  version:        0.99.6
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local

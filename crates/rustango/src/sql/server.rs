@@ -648,8 +648,8 @@ impl LoginPassword {
     #[cfg(feature = "tenancy")]
     pub(crate) fn pg_secret(&self) -> Cow<'_, str> {
         if self.0.bytes().all(|b| (0x20..0x7f).contains(&b)) {
-            use rand::Rng as _;
-            let salt: [u8; 16] = rand::rngs::OsRng.gen();
+            let mut salt = [0u8; 16];
+            crate::crypto::random::os_fill(&mut salt);
             return scram_sha256_verifier(&self.0, &salt, 4096).into();
         }
         Cow::Borrowed(&self.0)

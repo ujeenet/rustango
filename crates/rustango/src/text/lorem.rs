@@ -36,7 +36,8 @@
 //! [`paragraphs`]: crate::text::lorem::paragraphs
 //! [`COMMON_PARAGRAPH_TEXT`]: crate::text::lorem::COMMON_PARAGRAPH_TEXT
 
-use rand::seq::SliceRandom;
+use rand::seq::IndexedRandom as _;
+use rand::RngExt as _;
 
 /// The canonical "Lorem ipsum dolor sit amet, …" opener: 84 words.
 /// Use it when you need
@@ -268,7 +269,7 @@ pub fn words(count: usize, common: bool) -> String {
         "magna",
         "aliquam",
     ];
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut out: Vec<&str> = Vec::with_capacity(count);
     let mut filled = 0;
     if common {
@@ -292,18 +293,17 @@ pub fn words(count: usize, common: bool) -> String {
 /// and up to two commas inside.
 #[must_use]
 pub fn sentence() -> String {
-    use rand::Rng;
-    let mut rng = rand::thread_rng();
-    let len = rng.gen_range(6..=12);
+    let mut rng = rand::rng();
+    let len = rng.random_range(6..=12);
     let mut picks: Vec<&str> = (0..len)
         .map(|_| WORDS.choose(&mut rng).copied().unwrap_or("lorem"))
         .collect();
 
     // Maybe add one or two commas somewhere in the middle.
-    let comma_count = rng.gen_range(0..=2);
+    let comma_count = rng.random_range(0..=2);
     if comma_count > 0 && len >= 4 {
         for _ in 0..comma_count {
-            let idx = rng.gen_range(1..len - 1);
+            let idx = rng.random_range(1..len - 1);
             // Skip a word that already ends in a comma.
             if !picks[idx].ends_with(',') {
                 let with_comma = format!("{},", picks[idx]);
@@ -341,9 +341,8 @@ fn format_sentence(words: &[String]) -> String {
 /// One paragraph of 1 to 5 sentences.
 #[must_use]
 pub fn paragraph() -> String {
-    use rand::Rng;
-    let mut rng = rand::thread_rng();
-    let count = rng.gen_range(1..=5);
+    let mut rng = rand::rng();
+    let count = rng.random_range(1..=5);
     (0..count).map(|_| sentence()).collect::<Vec<_>>().join(" ")
 }
 

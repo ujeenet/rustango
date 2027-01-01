@@ -473,8 +473,9 @@ fn pg_sum_over_emits_running_total_form() {
         .order_by(&[("id", false)]);
     let stmt = Postgres.compile_aggregate(&agg(w.into())).unwrap();
     assert!(
-        stmt.sql
-            .contains(r#"SUM("score") OVER (PARTITION BY "tenant_id" ORDER BY "id") AS "w""#),
+        stmt.sql.contains(
+            r#"SUM("score") OVER (PARTITION BY "tenant_id" ORDER BY "id")::bigint AS "w""#
+        ),
         "got: {}",
         stmt.sql
     );

@@ -91,7 +91,11 @@ mod query_tests;
 #[cfg(all(test, any(feature = "admin", feature = "tenancy")))]
 mod router_tests;
 #[cfg(test)]
+mod rows_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trash_tests;
 
 /// Runs the examples of the README and of the agent cards.
 #[cfg(all(

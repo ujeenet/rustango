@@ -41,6 +41,11 @@ pub(super) enum Cell {
     Decimal,
     /// A whole decimal MySQL calls an integer (`FLOOR(price)`).
     IntDecimal,
+    /// A narrow integer MySQL calls a BIGINT (`MAX(n) OVER ()`); a value too
+    /// large for it stays an `i64`.
+    FitInt(FieldType),
+    /// A bool MySQL calls a DECIMAL (`LAG(live, 1, ?)`).
+    BoolDecimal,
     /// A sized `Decimal` field: read as `Decimal`, then at its scale.
     ScaledDecimal(DecimalSpec),
     Uuid,
@@ -545,6 +550,7 @@ impl DecodeRow for sqlx::mysql::MySqlRow {
             Some(FieldType::Bool) if <bool as sqlx::Type<sqlx::MySql>>::compatible(ty) => {
                 return Cell::Bool
             }
+            Some(FieldType::Bool) if ty.name() == "DECIMAL" => return Cell::BoolDecimal,
             Some(FieldType::Uuid) if <String as sqlx::Type<sqlx::MySql>>::compatible(ty) => {
                 return Cell::UuidText
             }
@@ -554,6 +560,9 @@ impl DecodeRow for sqlx::mysql::MySqlRow {
                     && <i64 as sqlx::Type<sqlx::MySql>>::compatible(ty) =>
             {
                 return Cell::I64
+            }
+            Some(narrow @ (FieldType::I16 | FieldType::I32)) if ty.name() == "BIGINT" => {
+                return Cell::FitInt(narrow)
             }
             Some(FieldType::Decimal)
                 if !ty.name().contains("UNSIGNED")
@@ -607,6 +616,9 @@ impl DecodeRow for sqlx::mysql::MySqlRow {
             Cell::JsonText => get::<_, Vec<u8>>(self, i)
                 .map(|b| serde_json::from_slice(&b).map_or(SqlValue::Binary(b), SqlValue::Json)),
             Cell::IntDecimal => get::<_, i64>(self, i).map(|n| SqlValue::Decimal(n.into())),
+            Cell::BoolDecimal => get::<_, super::values::DecimalCell>(self, i)
+                .map(|d| SqlValue::Bool(!d.0.is_zero())),
+            Cell::FitInt(ty) => get::<_, i64>(self, i).map(|n| SqlValue::I64(n).fit_integer(ty)),
             Cell::Decimal => {
                 get::<_, super::values::DecimalCell>(self, i).map(|d| SqlValue::Decimal(d.0))
             }

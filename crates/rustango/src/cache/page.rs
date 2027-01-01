@@ -88,6 +88,7 @@
 //! [`never_cache`]: crate::cache::page::never_cache
 //! [`vary_on`]: crate::cache::page::vary_on
 
+use crate::crypto::random::os_fill;
 use crate::http::{urls, vary};
 use crate::middleware::csp_nonce::Nonce;
 use std::convert::Infallible;
@@ -101,6 +102,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode};
 use tower::Service;
 
+use crate::auth::outer_session::OuterSession;
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::{BoxedCache, CacheError};
 use crate::http::body::collect_capped;
@@ -627,17 +629,8 @@ where
             }
 
             // Miss: run the inner service, then store the response.
-            // A session layer outside this one adds its cookie after we return.
-            #[cfg(feature = "sessions")]
-            let session = req
-                .extensions()
-                .get::<crate::auth::session_store::CurrentSession>()
-                .cloned();
+            let session = OuterSession::of(req.extensions());
             let resp = inner.call(req).await?;
-            #[cfg(feature = "sessions")]
-            let session_cookie_due = session.is_some_and(|s| s.will_set_cookie());
-            #[cfg(not(feature = "sessions"))]
-            let session_cookie_due = false;
             // Cache only 200 OK, and never something per-user or
             // opted out:
             //   - `Set-Cookie`: the response mints a cookie, so it is
@@ -647,7 +640,7 @@ where
             //     handler said no. This is a shared cache, so
             //     `private` counts.
             let status = resp.status();
-            let sets_cookie = session_cookie_due || resp.headers().contains_key(header::SET_COOKIE);
+            let sets_cookie = session.sets_cookie(resp.headers());
             let cache_control_opt_out = ["no-store", "private", "no-cache"]
                 .iter()
                 .any(|d| vary::has_directive(resp.headers(), d));
@@ -739,11 +732,10 @@ const X_CACHE_STATUS: HeaderName = HeaderName::from_static("x-cache-status");
 /// Stands in for the request's CSP nonce in a stored page. Random per
 /// process, so a page cannot carry it on purpose.
 fn cached_nonce() -> &'static str {
-    use rand::RngCore as _;
     static TOKEN: OnceLock<String> = OnceLock::new();
     TOKEN.get_or_init(|| {
         let mut raw = [0u8; 16];
-        rand::rngs::OsRng.fill_bytes(&mut raw);
+        os_fill(&mut raw);
         let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
         format!("__RUSTANGO_CACHED_NONCE_{hex}__")
     })

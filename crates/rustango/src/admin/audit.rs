@@ -557,8 +557,9 @@ pub(crate) fn admin_audit_diff_entry(
         .scalar_fields()
         .map(|f| (f.name, render::read_value_as_json_from_json(&row, f)))
         .collect();
-    PendingEntry::update_diff(
-        model.table,
+    PendingEntry::update_diff_of(
+        model,
+        |f| f.name,
         pk_str.to_owned(),
         &before,
         &tracked(model, written),
@@ -866,6 +867,28 @@ mod tests {
                 ("at", json!("1970-01-01T00:00:00+00:00")),
                 ("note", Value::Null),
             ]
+        );
+    }
+
+    /// The stored row pads an unsized decimal, or the form does.
+    #[test]
+    fn a_decimal_typed_another_way_is_no_change() {
+        const FIELDS: &[FieldSchema] = &[FieldSchema::new("price", "p", FieldType::Decimal)];
+        const M: &ModelSchema = &{
+            let mut s = ModelSchema::new("T", "t");
+            s.fields = FIELDS;
+            s
+        };
+        let entry = |typed: i64| {
+            let written = [("p", SqlValue::Decimal(Decimal::new(typed, 2)))];
+            let written = logged_values(M, &AdminConfig::DEFAULT, &written);
+            admin_audit_diff_entry(M, "1", &json!({"price": "1.5"}), &written)
+        };
+        assert!(entry(150).is_none());
+        let changes = entry(225).expect("a change").changes;
+        assert_eq!(
+            changes,
+            json!({"price": {"before": "1.5", "after": "2.25"}})
         );
     }
 

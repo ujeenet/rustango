@@ -757,13 +757,6 @@ impl ExecError {
         Self::AuditUnsupported { table, reason }
     }
 
-    /// For derive-generated code; not public API.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn __multiple_rows_returned(op: &'static str, table: &'static str, count: usize) -> Self {
-        Self::MultipleRowsReturned { op, table, count }
-    }
-
     pub(crate) fn qualified_table_unsupported(
         operation: &'static str,
         schema: &'static str,
@@ -1234,6 +1227,18 @@ pub(crate) fn mysql_duplicate_decision(number: u16) -> bool {
 #[cfg(not(feature = "mysql"))]
 #[must_use]
 pub fn is_mysql_dup_index_error(_e: &crate::sql::sqlx::Error) -> bool {
+    false
+}
+
+/// `true` when `e` is `SQLite` refusing to create a table or an index that
+/// is already there. `SQLite` has no code for it, and never localises the text.
+pub(crate) fn is_sqlite_dup_object_error(e: &sqlx::Error) -> bool {
+    #[cfg(feature = "sqlite")]
+    if let sqlx::Error::Database(db) = e {
+        let sqlite = db.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some();
+        return sqlite && db.message().ends_with(" already exists");
+    }
+    let _ = e;
     false
 }
 

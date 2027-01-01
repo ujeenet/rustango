@@ -41,6 +41,7 @@ use crate::auth::jwt::TokenIdentity;
 use crate::auth::signed_cookie::SessionSecret;
 use crate::core::tenant::TenantSlug;
 use crate::core::UserId;
+use crate::crypto::random::os_fill;
 use crate::hex;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -715,18 +716,15 @@ pub(crate) async fn create_api_key_signed(
     expires_at: Option<DateTime<Utc>>,
     pool: &Pool,
 ) -> Result<String, crate::tenancy::error::TenancyError> {
-    use rand::rngs::OsRng;
-    use rand::RngCore;
-
     // API key prefix + secret source from the OS CSPRNG. The
     // 16-byte secret is the actual bearer credential; a predictable
     // RNG here would compromise every key issued by the affected
     // process.
     let mut prefix_bytes = [0u8; 4];
-    OsRng.fill_bytes(&mut prefix_bytes);
+    os_fill(&mut prefix_bytes);
     let prefix = hex::hex_encode(&prefix_bytes);
     let mut secret_bytes = [0u8; 16];
-    OsRng.fill_bytes(&mut secret_bytes);
+    os_fill(&mut secret_bytes);
     let secret = hex::hex_encode(&secret_bytes);
 
     let hash = api_key_mac(mac_key, &secret);
@@ -752,9 +750,6 @@ pub(crate) async fn create_api_key_signed(
 /// [`SessionSecret`] as the admin session cookie.
 ///
 /// [`SessionSecret`]: super::operator_console::SessionSecret
-///
-/// [`JwtBackend::new`] works on every backend; `from_session_secret`
-/// needs the `postgres` feature.
 pub struct JwtBackend {
     /// Signs tokens and the login-session `pwf` claim.
     secret: SessionSecret,
@@ -809,7 +804,6 @@ impl JwtBackend {
 
     /// Build from the operator-console session secret (convenient for
     /// projects that don't want a separate signing key).
-    #[cfg(feature = "postgres")]
     #[must_use]
     pub fn from_session_secret(s: &super::operator_console::SessionSecret) -> Self {
         Self::new(s.clone())

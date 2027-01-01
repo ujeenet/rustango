@@ -61,7 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `ReflectOptions`: `.secret(..)` (never shown, filtered or written), `.read_only(..)`, `.soft_delete("deleted_at")`, `.audit(&["price"])` or `.audit_all()` (each written row gets an audit entry, in the same transaction; off by default, the admin always logs).
 - No table yet? `TableEditor` makes it from a `DynModelSpec`: see [runtime tables](runtime-tables.md).
 - `DynView::customize(|t| t.page_size(50).cursor_pagination_desc("id"))`: pages, order, throttles, write routes and row filters of a table behind a `DynRouter`.
-- Write calls: `insert`, `update(pk, ..)`, `delete`; query calls: `filter`, `order_by_asc`, `order_by_desc`, `limit`, `fetch`.
+- Write calls: `insert`, `update(pk, ..)`, `delete`; query calls: `filter`, `order_by_asc`, `order_by_desc`, `limit`, `fetch`, `first`, `last`, `columns(&["status"]).distinct()`; `paginate(page, per_page, &pool)` gives `(rows, total)`. Trash of a soft-delete model: `objects().with_trashed()` or `.only_trashed()`, `restore(pk, &pool)`, `force_delete(pk, &pool)`; `objects().delete(..)` always deletes for real. Row locks, in a transaction with an `_on` form, no effect on SQLite: `.select_for_update()`, `.skip_locked()`, `.nowait()`.
 - Admin pages: once at start `Console::new("ud_")?.install()?`. Page "Warehouse" makes, changes and shares tables (`dyn_table.view`, `.add`, `.change`, `.delete`); the maker gets the new table's `{table}.view`, `.add`, `.change`, `.delete`; `sync_permissions(&pool)` lists those of tables made in code.
 - Totals: `values(&[..])` (per group) or `aggregate()` (one row), then `annotate`, `having`, `order_by`, `limit`, `fetch`. Rust only, no REST.
 

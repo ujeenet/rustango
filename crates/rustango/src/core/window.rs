@@ -359,7 +359,8 @@ pub fn last_value(column: impl ColumnRef) -> WindowBuilder {
     WindowBuilder::new(WindowFn::LastValue, vec![Expr::Column(column.column_ref())])
 }
 
-/// `SUM(<column>) OVER (…)` — a running or partitioned total.
+/// `SUM(<column>) OVER (…)` — a running or partitioned total, of the same
+/// value kind as the plain `sum`: `I64`, `F64` or `Decimal`.
 ///
 /// With an `ORDER BY` and no [`WindowBuilder::frame`], SQL defaults to
 /// `RANGE UNBOUNDED PRECEDING .. CURRENT ROW`, so rows with equal
@@ -370,8 +371,8 @@ pub fn sum_over(column: impl ColumnRef) -> WindowBuilder {
     WindowBuilder::new(WindowFn::Sum, vec![Expr::Column(column.column_ref())])
 }
 
-/// `AVG(<column>) OVER (…)` — partitioned / running mean. Same framing
-/// note as [`sum_over`].
+/// `AVG(<column>) OVER (…)` — partitioned / running mean, an `F64`. Same
+/// framing note as [`sum_over`].
 #[must_use]
 pub fn avg_over(column: impl ColumnRef) -> WindowBuilder {
     WindowBuilder::new(WindowFn::Avg, vec![Expr::Column(column.column_ref())])

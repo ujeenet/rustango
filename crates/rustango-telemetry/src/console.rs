@@ -96,8 +96,8 @@ const COMMANDS: &str = "\
     create-superuser set-superuser revoke-passkey reset-user-totp set-password-link \
     reset-operator-password change-operator-password init-tenancy wizard init menu actions \
     create-role adopt-role list-roles assign-role revoke-role grant-perm revoke-perm \
-    create-api-key create-agent rotate-agent-secret list-agents create-skill grant-skill \
-    revoke-skill list-skills create-user-key list-user-keys revoke-user-key \
+    create-api-key create-agent rotate-agent-secret list-agents create-skill update-skill \
+    grant-skill revoke-skill list-skills create-user-key list-user-keys revoke-user-key \
     map-skill-permission unmap-skill-permission seed-permissions sso-deactivate-idle";
 
 /// An app's own arguments are not a command: a server may have them.

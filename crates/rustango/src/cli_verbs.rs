@@ -209,6 +209,7 @@ pub(crate) const TENANCY_VERBS: &[&str] = &[
     "rotate-agent-secret",
     "list-agents",
     "create-skill",
+    "update-skill",
     "grant-skill",
     "revoke-skill",
     "list-skills",

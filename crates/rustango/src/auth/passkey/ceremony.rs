@@ -13,15 +13,15 @@
 
 use super::error::PasskeyError;
 use super::verify;
+use crate::crypto::random::os_fill;
 use serde_json::{json, Map};
 
 /// A fresh 32-byte ceremony challenge. Stash it (session) between issuing
 /// the options and verifying the client's response.
 #[must_use]
 pub fn generate_challenge() -> Vec<u8> {
-    use rand::RngCore as _;
     let mut buf = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut buf);
+    os_fill(&mut buf);
     buf.to_vec()
 }
 

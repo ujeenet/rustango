@@ -55,6 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Options
 
 - Several disks: `[storage.disks.<name>] driver = "local" | "s3" | "azure"`, then `StorageRegistry::from_settings(&settings.storage)?`.
+- Azure without a key: `identity = "workload"` (AKS) or `"managed"` on the disk, with an optional `client_id`. Not together with `account_key`.
 - S3 also speaks to R2, B2 and MinIO: `S3Config::new(bucket, region).with_endpoint(..)`.
 - Uploads: 10 MiB and 20 files by default; names get a random prefix.
 - `MediaManager`: `save_bytes`, `begin_upload` (the browser sends the file to S3 itself), `presigned_get`.

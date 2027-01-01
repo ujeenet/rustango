@@ -7,7 +7,7 @@ use std::pin::Pin;
 
 use serde_json::{Map, Value};
 
-use super::{DynModel, DynModelError, DynRow};
+use super::{DynModel, DynModelError, DynQuerySet, DynRow};
 use rustango::__dynmodels::{self as seam, JsonBody};
 use rustango::core::{
     Assignment, DeleteQuery, FieldSchema, Filter, InsertQuery, Op, SqlValue, UpdateQuery, WhereExpr,
@@ -130,13 +130,17 @@ impl DynModel {
         })
     }
 
-    /// `pk = value` on a live row, type-checked as a filter is.
-    fn by_pk(&self, pk: SqlValue) -> Result<WhereExpr, DynModelError> {
-        Ok(self
-            .objects()
-            .filter(self.key()?.name, pk)
-            .compile()?
-            .where_clause)
+    /// `pk = value` on one of `rows`, type-checked as a filter is.
+    fn by_pk(&self, rows: DynQuerySet, pk: SqlValue) -> Result<WhereExpr, DynModelError> {
+        Ok(rows.filter(self.key()?.name, pk).compile()?.where_clause)
+    }
+
+    /// The column that marks a deleted row, for a call that needs one.
+    fn trash_column(&self) -> Result<&'static str, DynModelError> {
+        let column = self.schema.soft_delete_column;
+        column.ok_or_else(|| DynModelError::NoSoftDelete {
+            table: self.table().to_owned(),
+        })
     }
 
     /// The live row with this key.
@@ -207,7 +211,7 @@ impl DynModel {
             let pk = pk.map_err(|e| self.refused(e))?;
             // The values may set the soft-delete mark.
             self.objects()
-                .every_row()
+                .with_trashed()
                 .filter(key.name, pk)
                 .first_on(exec.again())
                 .await?
@@ -248,7 +252,7 @@ impl DynModel {
             self.on(exec.again())?;
             let members = self.members(patch)?;
             let set = self.set(&members)?;
-            let where_clause = self.by_pk(pk.clone())?;
+            let where_clause = self.by_pk(self.objects(), pk.clone())?;
             // A patch that moves the key reads the row back by its new one.
             let read_pk = members.read(key)?.unwrap_or(pk);
             let mut rows = self.objects();
@@ -259,7 +263,7 @@ impl DynModel {
                     return Ok(None);
                 }
                 // The patch may have set the soft-delete mark.
-                rows = rows.every_row();
+                rows = rows.with_trashed();
             }
             rows.filter(key.name, read_pk).first_on(exec.again()).await
         })
@@ -293,7 +297,7 @@ impl DynModel {
             self.check_writable()?;
             self.on(exec.again())?;
             let key = pk.clone();
-            let where_clause = self.by_pk(pk)?;
+            let where_clause = self.by_pk(self.objects(), pk)?;
             let n = match self.schema.soft_delete_column {
                 Some(col) => {
                     let stamp = Assignment::new(col, SqlValue::DateTime(chrono::Utc::now()));
@@ -308,6 +312,75 @@ impl DynModel {
                 }
             };
             Ok(n > 0)
+        })
+    }
+
+    /// Take the soft-deleted row with this key out of the trash. `false` when
+    /// no deleted row has it.
+    ///
+    /// # Errors
+    /// [`DynModelError::NoSoftDelete`] on a model without soft delete, else as
+    /// [`Self::update`].
+    pub async fn restore(
+        &self,
+        pk: impl Into<SqlValue>,
+        pool: &Pool,
+    ) -> Result<bool, DynModelError> {
+        self.restore_on(pk, pool).await
+    }
+
+    /// [`Self::restore`] on an executor that knows its pool.
+    ///
+    /// # Errors
+    /// As [`Self::restore`].
+    pub fn restore_on<'a, E: ReusableExecutor + 'a>(
+        &'a self,
+        pk: impl Into<SqlValue>,
+        mut exec: E,
+    ) -> Write<'a, bool> {
+        let pk = pk.into();
+        Box::pin(async move {
+            self.check_writable()?;
+            let run = self.on(exec.again())?;
+            let live = Assignment::new(self.trash_column()?, SqlValue::Null);
+            let row = self.by_pk(self.objects().only_trashed(), pk)?;
+            let q = UpdateQuery::new(self.schema, vec![live], row);
+            let done = run.restore(&q).await;
+            Ok(done.map_err(|e| self.refused(e))? > 0)
+        })
+    }
+
+    /// Delete the row with this key for good, live or in the trash. `false`
+    /// when there is none.
+    ///
+    /// # Errors
+    /// [`DynModelError::NoSoftDelete`] on a model without soft delete, where
+    /// [`Self::delete`] does this; else as [`Self::delete`].
+    pub async fn force_delete(
+        &self,
+        pk: impl Into<SqlValue>,
+        pool: &Pool,
+    ) -> Result<bool, DynModelError> {
+        self.force_delete_on(pk, pool).await
+    }
+
+    /// [`Self::force_delete`] on an executor that knows its pool.
+    ///
+    /// # Errors
+    /// As [`Self::force_delete`].
+    pub fn force_delete_on<'a, E: ReusableExecutor + 'a>(
+        &'a self,
+        pk: impl Into<SqlValue>,
+        mut exec: E,
+    ) -> Write<'a, bool> {
+        let pk = pk.into();
+        Box::pin(async move {
+            self.check_writable()?;
+            self.on(exec.again())?;
+            self.trash_column()?;
+            let row = self.by_pk(self.objects().with_trashed(), pk)?;
+            let q = DeleteQuery::new(self.schema, row);
+            Ok(self.remove(q, exec.again()).await? > 0)
         })
     }
 

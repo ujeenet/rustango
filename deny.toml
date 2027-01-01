@@ -34,6 +34,8 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.8
+# The Boost license, permissive like MIT: only for the hash crate that `redis` needs.
+exceptions = [{ allow = ["BSL-1.0"], crate = "xxhash-rust" }]
 
 # The example crates are `publish = false` and carry no `license`.
 [licenses.private]

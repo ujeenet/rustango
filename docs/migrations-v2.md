@@ -400,9 +400,12 @@ run as project files on the project ledger.
   file an earlier one shipped. `check` and `apply` warn when the marker is of another release than the linked crate.
 - **Engine v1 projects.** On a project with v1 files `sync` writes only the marker and lists the library's tables
   the v1 chain holds. `adopt` then leaves those tables out of the project checkpoint and links the checkpoint with
-  `depends_on` to the library file that first has each table. Sync again to write the files; the library's first
-  file adopts its tables (`adopt_table`, no DDL). The tables must be at the crate's last v1 release. A project with
+  `depends_on` to the library file that first has each table. Sync again to write the files. A project with
   no migration file yet gets the files at once.
+- **Tables that are there already.** `apply` compares the library's live tables with its chain. The files the tables
+  already match are recorded with no DDL, and the later ones run. Tables that match no file are refused
+  (`MV2-E025`) with the difference: on the commit before `adopt`, run `makemigrations` and `migrate`, then come
+  back. A rollback never drops a table the library did not make.
 - **MariaDB.** `sync_on` asks the server. When it does not run engine v2, only the marker is written, and
   `server_v1_only` in the report says so: tell the user to run `makemigrations`, then `migrate`. Plain `sync` asks
   no server.

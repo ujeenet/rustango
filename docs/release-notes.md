@@ -25,6 +25,22 @@ Two conventions worth knowing:
 
 Newest first. Each entry links [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) for the steps and the GitHub release page for the full notes.
 
+### 0.99.6 (2027-01-01)
+
+A small repair release. There is no migration, and most apps change nothing. A few rules are stricter, so read [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0996) first. [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.6)
+
+- **Azure files without a key.** `identity = "workload"` or `"managed"` in the disk settings signs in with the identity of the machine. No key sits in your settings, so none can leak. *For apps that store files in Azure.* See [Files](files.md#keys-of-a-disk).
+- **Skills that follow your app.** `upsert_skill` at each start, or the command `update-skill`, brings the tools of an MCP skill up to date. Before, you could add tools, but not take one away or change the prompt. *For apps with AI agents.* See [MCP](mcp.md).
+- **A trash for runtime tables.** `restore` brings a soft-deleted row back, and `force_delete` removes it for good. Queries also have `distinct`, `last`, `paginate` and row locks. *For apps where users build their own tables, with `rustango-dynmodels` 0.1.3.* See [Runtime models](runtime-models.md).
+- **API docs that show the errors.** The OpenAPI document describes the JSON of every error answer, so a generated client can read it. *For apps with a REST API.* See [OpenAPI](openapi.md).
+- **Moving to migrations v2 works with add-on tables.** When `rustango-dynmodels` or another library made its tables on the old engine, `dbmigrate apply` takes them over with their rows. Before, it stopped. *For projects that come from engine v1.* See [Migrations v2](migrations-v2.md#library-chains).
+- **A trash for media files.** A file deleted in the admin can be restored, and `purge_orphans` removes the old ones from the storage too. *For apps with the media library.* See [Files](files.md).
+- **Sign-ins survive a short outage.** When the identity provider is down, its last good keys keep working, for a day at most. *For SSO and for APIs that check tokens of another service.*
+- **No news before it is true.** `m2m_changed` inside an `atomic` block is sent after the commit, and a rollback sends none. *For receivers of this signal.*
+- **The same value kind on every database.** Window functions such as `sum_over` and `lag` give a `Decimal`, a date or an integer as the column has it. *For reports that read these values.* See [The ORM](orm.md).
+- **A safer typed form.** `ModelFormFor` leaves out the fields only a superuser may set, as `ModelForm` does. *For forms on user models.*
+- **MySQL repairs.** Nested `union` queries work inside `exists`, and the audit log no longer lists a decimal that did not change.
+
 ### 0.99.5 (2026-12-31)
 
 A big repair release: more than 350 fixes, and new server settings. There is no migration, and most apps change nothing. Some rules are stricter, so read [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0995) first. [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.5)

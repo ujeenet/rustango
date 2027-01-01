@@ -1371,6 +1371,11 @@ fn the_openapi_document_lists_the_new_routes() {
     assert_eq!(report["get"]["operationId"], "get_report_card");
     assert_eq!(report["post"]["operationId"], "post_report_card");
     assert!(report["get"]["responses"]["429"].is_null(), "{report}");
+    // The throttle's answer has a known body; a 404 may be the handler's own.
+    let answers = &report["post"]["responses"];
+    assert!(answers["429"]["content"].is_object(), "{answers}");
+    assert!(answers["404"].is_object(), "{answers}");
+    assert!(answers["404"]["content"].is_null(), "{answers}");
     assert!(report["post"]["responses"]["429"].is_object(), "{report}");
 
     let gated = ViewSet::for_model(Card::SCHEMA, &["id", "title"])

@@ -70,6 +70,23 @@ pub fn aliased(alias: &'static str, column: &'static str) -> Expr {
     Expr::AliasedColumn { alias, column }
 }
 
+/// Ends the alias of a relation named like its model's own table, which the
+/// FROM already uses. No field name holds a `$`, so no other alias ends so.
+const RENAMED: &str = "$rel";
+
+/// The alias relation `path` of a model on `table` joins under, when `path`
+/// itself is taken. SQLite, and MySQL on some systems, ignore an alias's case.
+pub(crate) fn renamed_alias(table: &str, path: &str) -> Option<String> {
+    path.eq_ignore_ascii_case(table)
+        .then(|| format!("{path}{RENAMED}"))
+}
+
+/// The relation path a join `alias` stands for: what its result labels and
+/// `select_related` use.
+pub(crate) fn relation_path(alias: &str) -> &str {
+    alias.strip_suffix(RENAMED).unwrap_or(alias)
+}
+
 /// Longest result label PostgreSQL keeps; [`sql_label`] cuts longer ones.
 const MAX_LABEL: usize = 63;
 
@@ -133,6 +150,7 @@ impl PartialEq<&str> for JoinedLabel {
 #[doc(hidden)]
 #[must_use]
 pub fn joined_label(alias: &str, column: &str) -> JoinedLabel {
+    let alias = relation_path(alias);
     let mut label = JoinedLabel::EMPTY;
     if alias.len() + 2 + column.len() <= MAX_LABEL {
         label.push(alias);
@@ -171,7 +189,7 @@ pub(crate) fn joined_key(alias: &str, column: &str) -> String {
 
 /// [`joined_key`] appended to `out`.
 pub(crate) fn push_joined_key(out: &mut String, alias: &str, column: &str) {
-    out.push_str(alias);
+    out.push_str(relation_path(alias));
     out.push_str("__");
     out.push_str(column);
 }

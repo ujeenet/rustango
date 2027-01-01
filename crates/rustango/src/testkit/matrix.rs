@@ -54,7 +54,7 @@ use std::{env, process, thread};
 use tokio::runtime::Builder;
 use tokio::sync::Mutex;
 
-use crate::sql::{DialectKind, Pool};
+use crate::sql::{mysql, DialectKind, Pool};
 
 /// A backend a tri-dialect test can run against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -440,6 +440,22 @@ pub fn required_env(var: &str) -> Option<String> {
     v
 }
 
+/// Whether `pool`'s server is MariaDB, for the few answers in which it
+/// differs from MySQL.
+///
+/// # Panics
+/// When the server cannot be read.
+pub async fn is_mariadb(pool: &Pool) -> bool {
+    if pool.dialect().kind() != DialectKind::Mysql {
+        return false;
+    }
+    let sql = "SELECT CAST(VERSION() AS CHAR)";
+    let rows: Vec<(String,)> = sql::raw_query_pool(sql, Vec::new(), pool)
+        .await
+        .expect("the server's version");
+    mysql::is_mariadb(&rows[0].0)
+}
+
 /// The schema tenants' login roles (`rgo_t_*`) holding rights in the database
 /// at `url`. Role names embed the database name, so a test's own database
 /// proves which ones it made. Roles are server-wide: drop them with the database.
@@ -627,8 +643,8 @@ impl Drop for OwnDatabase {
 /// MySQL — where the emitter produces `VARCHAR(80)`, and a hand-written
 /// `TEXT` walks into the TEXT-in-index rejection.
 ///
-/// Indexes, `unique_together` included, come from the same emitter,
-/// so a composite-unique model is enforced here too.
+/// Indexes, `unique_together` included, and CHECK rules come from the same
+/// emitter, so a composite-unique model is enforced here too.
 ///
 /// # Panics
 ///

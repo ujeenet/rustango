@@ -271,9 +271,10 @@ async fn work(orders: &DynModel, pool: &Pool) -> Result<(), DynModelError> {
 - `model.schema()` works in the ORM's own queries (`UpdateQuery`, `SelectQuery`) on the tenant's pool or a transaction
   of it, with a database or a schema for each tenant.
 - `join` and `left_join` read [columns of a related table](data-warehouse.md#join-two-tables).
-- Soft-deleted rows are hidden. Only `DynModel::delete(pk)` (and the REST
-  DELETE) stamps the column; `DynQuerySet::delete` removes the matching rows
-  for real, even on a soft-delete model.
+- Soft-deleted rows are hidden, unless you [look into the trash](#the-trash).
+  Only `DynModel::delete(pk)` (and the REST DELETE) stamps the column;
+  `DynQuerySet::delete` removes the matching rows for real, even on a
+  soft-delete model.
 - Every call checks that the pool is the one the model was read from
   (`WrongTarget`), before any SQL. The `_on` forms take a pool transaction
   or a tenant connection.
@@ -309,6 +310,96 @@ async fn split(orders: &DynModel, pool: &Pool) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 ```
+
+### The trash
+
+A table with [soft delete](#reflect-a-table) works like the bin on your desk. `delete`
+puts a row in it. You can look into the bin, take a row out again, or empty it:
+
+```rust
+use rustango_dynmodels::{DynModel, DynModelError};
+use rustango::sql::Pool;
+
+async fn trash(orders: &DynModel, pool: &Pool) -> Result<(), DynModelError> {
+    orders.delete(7_i64, pool).await?;                                  // into the trash
+    let bin = orders.objects().only_trashed().fetch(pool).await?;       // only the deleted rows
+    let all = orders.objects().with_trashed().count(pool).await?;       // live and deleted rows
+
+    let back: bool = orders.restore(7_i64, pool).await?;                // row 7 is live again
+    let gone: bool = orders.force_delete(7_i64, pool).await?;           // gone for good
+    let emptied: u64 = orders.objects().only_trashed().delete(pool).await?;
+    Ok(())
+}
+```
+
+- `restore` gives `false` when no deleted row has this key, also when the row is live.
+- `force_delete` takes a live row too. It gives `StillReferenced` when rows of other
+  tables point to the row.
+- On a table without soft delete both are a `NoSoftDelete` error and change nothing. There
+  `with_trashed` and `only_trashed` have no effect, as on a normal model.
+- With `join` they are about the first table. A deleted row of the joined table still
+  counts as not there.
+- With the [audit log](#who-changed-what) on, the log says `restore` and `delete`.
+
+### Different rows, the last row, pages
+
+```rust
+use rustango_dynmodels::{DynModel, DynModelError};
+use rustango::sql::Pool;
+
+async fn lists(orders: &DynModel, pool: &Pool) -> Result<(), DynModelError> {
+    // Each status once.
+    let statuses = orders.objects().columns(&["status"]).distinct().fetch(pool).await?;
+
+    // The newest order, or `None` when there is none.
+    let newest = orders.objects().last(pool).await?;
+
+    // Page 2 with 20 orders, and how many open orders there are in all.
+    let open = orders.objects().filter("status", "open");
+    let (rows, total) = open.paginate(2, 20, pool).await?;
+    Ok(())
+}
+```
+
+- `distinct` compares the columns that you read. The key is different in every row, so
+  choose the columns with `columns` or `defer`. An order by a column that you do not read
+  counts too, so order by what you show. PostgreSQL cannot compare a `json` column (it can
+  compare `jsonb`): leave it out.
+- Totals do not take `distinct` before them (`Totals`): use `values` or `count_distinct`.
+- Without an order, `last` and `paginate` go by the primary key. Distinct rows without
+  their key go by the columns they show.
+- A `limit` or `offset` set before stays: `limit(100)` with pages of 20 ends after page 5.
+
+### Lock a row while you work with it
+
+Two workers must not take the same order. `select_for_update` locks the rows that it reads until
+your [transaction](transactions.md) ends, and `skip_locked` leaves out the rows that somebody
+else has locked:
+
+```rust
+use rustango_dynmodels::DynModel;
+use rustango::sql::{write_transaction, Pool};
+use serde_json::json;
+
+async fn take_one(orders: &DynModel, pool: &Pool) -> Result<(), Box<dyn std::error::Error>> {
+    let mut tx = write_transaction(pool).await?;
+    let open = orders.objects().filter("status", "open").skip_locked();
+    if let Some(order) = open.first_on(&mut tx).await? {
+        let id = order.get("id").and_then(|v| v.as_i64()).unwrap();
+        orders.update_on(id, json!({"status": "taken"}).as_object().unwrap(), &mut tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+```
+
+- `nowait` does not wait: a locked row is an error at once. `skip_locked` and `nowait` also lock.
+- Use them only with an `_on` form in a transaction. Without one the lock ends at once.
+- SQLite has no row locks. There the calls change nothing and log a warning;
+  `write_transaction` lets only one writer in, which is enough.
+- PostgreSQL refuses a lock together with `distinct` or `left_join`.
+
+### Errors in your own handler
 
 In your own handler, `?` turns a `DynModelError` into an `ApiError`: a missing
 table is a 404, an unknown field or a bad value is a 400, too many different
@@ -409,7 +500,9 @@ Good to know:
 - **Order.** `order_by` takes your names and the group columns. NULL counts as the
   smallest value on every database: first when ascending, last when descending.
   Two groups with the same total come in any order, so add a second key:
-  `.order_by(&[("items", true), ("status", false)])`.
+  `.order_by(&[("items", true), ("status", false)])`. An order set before `values`
+  counts when there is none after it; its column must be in the result, or the
+  query is refused.
 - **`having`** filters the groups by a total, `filter` filters the rows. It takes
   `Eq`, `Ne`, `Lt`, `Lte`, `Gt`, `Gte`, `In`, `NotIn`, `Between`, `NotBetween` and
   `IsNull`, and for a text `min` or `max` also `Like`, `NotLike`, `ILike` and `NotILike`.
@@ -753,17 +846,22 @@ there, and a model from `reflect` does not.
 | `columns(&[..])` | Read only these columns, also of a joined table. |
 | `defer(&[..])` | Read every column but these, such as a long text that a list does not show. |
 | `order_by_asc`, `order_by_desc`, `limit`, `offset` | Order and part of the rows. |
+| `distinct()` | Each different row once, by the columns it reads. |
+| `with_trashed()`, `only_trashed()` | Deleted rows too, or only them. |
+| `select_for_update()`, `skip_locked()`, `nowait()` | Lock the rows until the transaction ends; leave out locked rows, or fail on one. |
 | `with_secrets()` | Read and match credential columns too. |
 | `values(&[..])`, `aggregate()` | Totals, see below. |
 
-And these run it: `fetch`, `first`, `count`, `exists`, `update(&patch, pool)` (one change for all
-matching rows, plain values or formulas) and `delete`. Each has an `_on` form.
+And these run it: `fetch`, `first`, `last`, `count`, `exists`, `update(&patch, pool)` (one change for all
+matching rows, plain values or formulas) and `delete`. Each has an `_on` form. `paginate(page, per_page, pool)`
+gives `(rows, total)`.
 
 **`DynModel`** writes rows. Each call has an `_on` form for your own transaction:
 
 | Method | What it does |
 |---|---|
 | `get`, `insert`, `update`, `delete` | One row, by its key. |
+| `restore`, `force_delete` | Take a row [out of the trash](#the-trash), or delete it for good. |
 | `get_or_create(&by, &defaults, pool)` | The row with this unique key, or a new one. `true` when it is new. |
 | `update_or_create(&by, &values, pool)` | The same, and a row that is there gets the values. |
 | `insert_many(&rows, pool)` | All rows, or none. |
@@ -861,6 +959,7 @@ codenames of every table in `rustango_permissions`. You may call it again.
 | `StillReferenced` | A delete of a row that other rows point to. |
 | `Row { row, why }` | One of many rows is wrong. `row` is its number, from 1. |
 | `NotUnique`, `Deleted` | A call by a unique key without a unique index, or with the key of a deleted row. |
+| `NoSoftDelete` | `restore` or `force_delete` on a table without soft delete. |
 | `Join` | A join that follows no foreign key, or a column of a table that is not joined. |
 | `InvalidSpec`, `Prefix`, `NoTarget`, `Exists`, `Busy`, `Limit`, `HalfDone`, `WouldLoseData`, `StillUsed`, `Drifted`, `Stale`, `UnknownFormat`, `Ddl`, `TooSlow` | Making or changing a table: see [What went wrong](data-warehouse.md#what-went-wrong). |
 | `ReadOnly` | A write to a view or a summary table: its rows come from a query. |

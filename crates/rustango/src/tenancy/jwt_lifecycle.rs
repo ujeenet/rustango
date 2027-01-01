@@ -47,6 +47,7 @@
 use crate::auth::jwt::TokenIdentity;
 use crate::auth::signed_cookie::SessionSecret;
 use crate::auth::User;
+use crate::crypto::random::os_fill;
 use crate::sql::Pool;
 use chrono::Utc;
 use serde_json::{Map, Value};
@@ -1102,12 +1103,11 @@ fn grace_key(jti: &str, bucket: i64) -> String {
 }
 
 pub(crate) fn random_jti() -> String {
-    // OsRng (OS CSPRNG) for JWT identifier material. A
+    // The OS random source for JWT identifier material. A
     // predictable JTI lets an attacker pre-mint blacklist entries
     // and bypass token revocation.
-    use rand::{rngs::OsRng, RngCore};
     let mut bytes = [0u8; 16];
-    OsRng.fill_bytes(&mut bytes);
+    os_fill(&mut bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 

@@ -17,6 +17,7 @@ use crate::sql;
 use rust_decimal::Decimal;
 use serde_json::Value;
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::mem;
 use std::slice::Iter;
@@ -1113,7 +1114,7 @@ pub(crate) fn dedupe_key(k: &SqlValue) -> DedupeKey<'_> {
 
 /// Whether each of `keys` is the first with its value.
 pub(crate) fn firsts(keys: &[SqlValue]) -> impl Iterator<Item = bool> + '_ {
-    let mut seen = std::collections::HashSet::with_capacity(keys.len());
+    let mut seen = HashSet::with_capacity(keys.len());
     keys.iter().map(move |k| seen.insert(dedupe_key(k)))
 }
 
@@ -1316,7 +1317,8 @@ pub(super) fn write_distinct_with_total(
 ///
 /// The chain reads left to right on every backend: PG and MySQL bind
 /// INTERSECT tighter, so the chain before an INTERSECT that follows
-/// another operator is wrapped as `SELECT * FROM (…) AS __rustango_lN`.
+/// another operator is wrapped as `SELECT * FROM (…) AS __rustango_lN`
+/// (see [`write_select_from_derived`]).
 fn write_compound_select(b: &mut Sql<'_>, query: &SelectQuery) -> Result<(), SqlError> {
     let extra = order_cols_outside_projection(query);
     if !extra.is_empty() {
@@ -1383,13 +1385,13 @@ fn write_compound_select(b: &mut Sql<'_>, query: &SelectQuery) -> Result<(), Sql
         })
         .collect();
     for _ in wraps.iter().filter(|w| **w) {
-        b.sql.push_str("SELECT * FROM (");
+        write_select_from_derived(b, &head);
     }
     let head_scoped = !head.order_by.is_empty() || head.limit.is_some() || head.offset.is_some();
     // The head names the merged columns.
     b.label_model_cols = true;
     if head_scoped {
-        b.sql.push_str("SELECT * FROM (");
+        write_select_from_derived(b, &head);
         write_select_inner(b, &head, false)?;
         b.sql.push(')');
         b.sql.push_str(" AS ");
@@ -1418,7 +1420,7 @@ fn write_compound_select(b: &mut Sql<'_>, query: &SelectQuery) -> Result<(), Sql
             || branch.query.offset.is_some();
         let r = if branch.query.compound.is_empty() {
             if scoped {
-                b.sql.push_str("SELECT * FROM (");
+                write_select_from_derived(b, &branch.query);
                 let r = write_select_inner(b, &branch.query, false);
                 b.sql.push(')');
                 if r.is_ok() {
@@ -1431,7 +1433,7 @@ fn write_compound_select(b: &mut Sql<'_>, query: &SelectQuery) -> Result<(), Sql
             }
         } else {
             // Nested compound: recurse, wrapped the same way.
-            b.sql.push_str("SELECT * FROM (");
+            write_select_from_derived(b, &branch.query);
             let r = write_compound_select(b, &branch.query);
             b.sql.push(')');
             if r.is_ok() {
@@ -1459,6 +1461,52 @@ fn write_compound_select(b: &mut Sql<'_>, query: &SelectQuery) -> Result<(), Sql
     }
 
     Ok(())
+}
+
+/// `SELECT <columns> FROM (`, over a derived table holding `query`. MySQL
+/// counts a `*` as one column inside `EXISTS` (error 1222), so there the
+/// columns are named, unless one has no name or two share one.
+fn write_select_from_derived(b: &mut Sql<'_>, query: &SelectQuery) {
+    b.sql.push_str("SELECT ");
+    let labels = match b.d.kind() {
+        DialectKind::Mysql if query.computed.is_empty() => result_labels(query),
+        _ => Vec::new(),
+    };
+    let distinct = labels.iter().collect::<HashSet<_>>().len() == labels.len();
+    if distinct && !labels.is_empty() {
+        write_labels(b, &labels);
+    } else {
+        b.sql.push('*');
+    }
+    b.sql.push_str(" FROM (");
+}
+
+/// The names of `query`'s result columns; a computed value has none.
+fn result_labels(query: &SelectQuery) -> Vec<String> {
+    let own = match &query.projection {
+        Some(cols) => cols.clone(),
+        None => query.model.scalar_fields().map(|f| f.column).collect(),
+    };
+    own.into_iter()
+        .map(|col| match col.split_once('.') {
+            Some((alias, c)) => joins::joined_label(alias, c).to_string(),
+            None => col.to_owned(),
+        })
+        .chain(query.joins.iter().flat_map(|j| {
+            j.project
+                .iter()
+                .map(|c| joins::joined_label(j.alias, c).to_string())
+        }))
+        .collect()
+}
+
+fn write_labels(b: &mut Sql<'_>, labels: &[String]) {
+    for (i, label) in labels.iter().enumerate() {
+        if i > 0 {
+            b.sql.push_str(", ");
+        }
+        b.write_ident(label);
+    }
 }
 
 /// Model columns the merged ORDER BY names but the projection leaves out.
@@ -1520,25 +1568,7 @@ fn write_compound_ordered_outside(
     };
     widen(&mut merged, extra);
     b.sql.push_str("SELECT ");
-    let labels = query
-        .projection
-        .iter()
-        .flatten()
-        .map(|col| match col.split_once('.') {
-            Some((alias, c)) => joins::joined_label(alias, c).to_string(),
-            None => (*col).to_owned(),
-        })
-        .chain(query.joins.iter().flat_map(|j| {
-            j.project
-                .iter()
-                .map(|c| joins::joined_label(j.alias, c).to_string())
-        }));
-    for (i, label) in labels.enumerate() {
-        if i > 0 {
-            b.sql.push_str(", ");
-        }
-        b.write_ident(&label);
-    }
+    write_labels(b, &result_labels(query));
     if with_total {
         b.sql.push_str(", COUNT(*) OVER () AS ");
         b.write_ident("__rustango_total");
@@ -4582,6 +4612,16 @@ fn write_window_expr(b: &mut Sql<'_>, w: &WindowExpr) -> Result<(), SqlError> {
     let start = b.sql.len();
     let p0 = b.params.len();
     write_window_call(b, w)?;
+    // The same value kind as the plain total.
+    let total = match w.kind {
+        WindowFn::Sum => Some(AggFunc::Sum),
+        WindowFn::Avg => Some(AggFunc::Avg),
+        _ => None,
+    };
+    if let Some(kind) = total.and_then(|f| aggregate_cast_kind(b, f, w.args.first())) {
+        let written = b.sql.split_off(start);
+        b.sql.push_str(&apply_agg_cast(b.d, kind, &written));
+    }
     if b.d.kind() == DialectKind::Mysql {
         write_mariadb_lag_default(b, w, start, p0)?;
     }

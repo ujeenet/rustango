@@ -30,7 +30,7 @@ use rustango::tenancy::server_admin::{tenant_login_name, ServerAdmin};
 use rustango::tenancy::{
     db_server, DbServerSpec, TenancyError, TenantDatabase, TenantPools, TlsMode,
 };
-use rustango::testkit::matrix::Needs;
+use rustango::testkit::matrix::{is_mariadb, Needs};
 use rustango::{tenancy, testkit, tri_dialect_test};
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -453,16 +453,6 @@ fn write_migrations(dir: &Path) {
 }
 
 // ----------------------------------------------------------- scenarios
-
-async fn is_mariadb(pool: &Pool) -> bool {
-    if pool.dialect().kind() != rustango::sql::DialectKind::Mysql {
-        return false;
-    }
-    let v: Vec<(String,)> = rustango::sql::raw_query_pool("SELECT VERSION()", vec![], pool)
-        .await
-        .unwrap();
-    v[0].0.contains("MariaDB")
-}
 
 /// `dbmigrate apply` opens each tenant before it changes the registry, so
 /// it reads the login of a tenant from a record without the new column.

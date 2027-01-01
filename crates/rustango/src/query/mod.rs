@@ -12,12 +12,12 @@ use std::marker::PhantomData;
 use std::mem;
 
 use crate::core::{
-    funcs, query, subquery, AggFunc, AggregateExpr, AggregateQuery, Assignment, CompoundBranch,
-    DeleteQuery, DerivedSource, DistinctMode, Expr, FieldSchema, FieldType, Filter, GlobalScope,
-    GroupExpr, InsertSelectQuery, IntoModelExpr, IntoOrderBy, Join, JoinKind, LockMode, Model,
-    ModelEntry, ModelSchema, NullsOrder, Op, OrderItem, OrderKey, QueryError, RelAggKind, Relation,
-    ScalarFn, SelectQuery, SetOp, SqlValue, SubqueryJoin, TypedAssignment, TypedExpr, UpdateQuery,
-    VectorMetric, WhereExpr,
+    funcs, joins, query, subquery, AggFunc, AggregateExpr, AggregateQuery, Assignment,
+    CompoundBranch, DeleteQuery, DerivedSource, DistinctMode, Expr, FieldSchema, FieldType, Filter,
+    GlobalScope, GroupExpr, InsertSelectQuery, IntoModelExpr, IntoOrderBy, Join, JoinKind,
+    LockMode, Model, ModelEntry, ModelSchema, NullsOrder, Op, OrderItem, OrderKey, QueryError,
+    RelAggKind, Relation, ScalarFn, SelectQuery, SetOp, SqlValue, SubqueryJoin, TypedAssignment,
+    TypedExpr, UpdateQuery, VectorMetric, WhereExpr,
 };
 
 mod q;
@@ -1171,11 +1171,24 @@ impl<T: Model> QuerySet<T> {
             && self.head_offset.is_none()
     }
 
-    /// This queryset with its own `offset` dropped.
-    #[must_use]
-    pub(crate) fn without_offset(mut self) -> Self {
-        self.offset = None;
-        self
+    /// What `last` reads: its row is the last one of the second queryset. A
+    /// first one must find a row, else there is no last row.
+    pub(crate) fn last_row(self) -> (Option<Self>, Self) {
+        let from_the_end = |qs: Self| qs.ordered_or_by_pk().flip_order_by().limit(1);
+        // A non-empty tail ends at the table's last row: two bounded reads.
+        if self.is_offset_only() {
+            let any = self.clone().limit(1);
+            let whole = Self {
+                offset: None,
+                ..self
+            };
+            return (Some(any), from_the_end(whole));
+        }
+        // Flipping would move the window to the other end of the table.
+        if self.is_sliced() {
+            return (None, self.ordered_or_by_pk());
+        }
+        (None, from_the_end(self))
     }
 
     /// The [`limit`](Self::limit) set on it.
@@ -1190,9 +1203,7 @@ impl<T: Model> QuerySet<T> {
             || self.head_offset.is_some()
     }
 
-    /// Whether any `ORDER BY` item is registered. The executor's
-    /// `ensure_pk_ordering` uses it to spot "no ordering set" without
-    /// looking at the entry variants.
+    /// Whether any `ORDER BY` item is registered.
     #[must_use]
     pub fn has_order_by(&self) -> bool {
         !self.order_by.is_empty()
@@ -2167,7 +2178,10 @@ impl<T: Model> QuerySet<T> {
         let (pending, span_joins) = lower_relation_spans(model, self.pending)?;
         let where_clause = resolve_pending(model, pending)?;
         let mut joins = lower_select_related(model, &self.select_related)?;
-        let select_related: Vec<&'static str> = joins.iter().map(|j| j.alias).collect();
+        let select_related: Vec<&'static str> = joins
+            .iter()
+            .map(|j| joins::relation_path(j.alias))
+            .collect();
         // Ad-hoc joins come after the FK-driven select_related ones, so
         // column order stays stable and user joins sit next to the user
         // WHERE.
@@ -2910,13 +2924,11 @@ pub(crate) fn lower_select_related(
             //
             // The writer needs `&'static str`: the first hop has the
             // schema's field name, deeper ones are interned.
-            let alias: &'static str = if depth == 0 {
-                prev_alias_owned.push_str(hop);
-                field.name
-            } else {
-                prev_alias_owned = format!("{prev_alias_owned}__{hop}");
-                intern_join_alias(&prev_alias_owned)?
-            };
+            if depth > 0 {
+                prev_alias_owned.push_str("__");
+            }
+            prev_alias_owned.push_str(hop);
+            let alias = relation_alias(model, field, &prev_alias_owned)?;
             // A hop shared with an earlier name is already joined.
             if out.iter().any(|j| j.alias == alias) {
                 current = target;
@@ -3810,6 +3822,22 @@ fn same_join(a: &Join, b: &Join) -> bool {
 /// (`parent__parent__…`) cannot grow the set without limit.
 const MAX_RELATION_HOPS: usize = 6;
 
+/// The alias the relation `path` of `model` joins under; `field` is its last
+/// hop. The one place it is chosen, so every join over one path dedupes.
+pub(crate) fn relation_alias(
+    model: &ModelSchema,
+    field: &FieldSchema,
+    path: &str,
+) -> Result<&'static str, QueryError> {
+    if let Some(renamed) = joins::renamed_alias(model.table, path) {
+        return intern_join_alias(&renamed);
+    }
+    if path == field.name {
+        return Ok(field.name);
+    }
+    intern_join_alias(path)
+}
+
 /// A `&'static` join alias for a multi-hop path (`author__profile`),
 /// leaked once per distinct path rather than once per `compile()`.
 fn intern_join_alias(path: &str) -> Result<&'static str, QueryError> {
@@ -3886,13 +3914,11 @@ fn resolve_span_chain(
                 // The first hop's alias is the schema's field name; deeper
                 // ones are interned. Same scheme as `lower_select_related`,
                 // so a span and a `select_related` over one path dedupe.
-                let alias: &'static str = if alias_path.is_empty() {
-                    alias_path.push_str(seg);
-                    field.name
-                } else {
-                    alias_path = format!("{alias_path}__{seg}");
-                    intern_join_alias(&alias_path)?
-                };
+                if !alias_path.is_empty() {
+                    alias_path.push_str("__");
+                }
+                alias_path.push_str(seg);
+                let alias = relation_alias(model, field, &alias_path)?;
                 // A span only filters or orders, so it projects nothing:
                 // extra columns broke DISTINCT, values() and IN subqueries.
                 joins.push(Join {
@@ -4816,6 +4842,21 @@ impl RowsOrder {
     }
 }
 
+/// The order `rows` had, over the result of `query`, which groups them.
+#[cfg(feature = "_dynmodels")]
+pub(crate) fn carried_order<T: Model>(
+    mut rows: QuerySet<T>,
+    query: &AggregateQuery,
+) -> Result<Vec<OrderItem>, QueryError> {
+    RowsOrder::of(&mut rows).carry(&ResultRow {
+        model: query.model,
+        group_by: &query.group_by,
+        group_by_exprs: &query.group_by_exprs,
+        aggregates: &query.aggregates,
+        aliases: &query.aliases,
+    })
+}
+
 /// What each result row of an aggregate holds.
 struct ResultRow<'a> {
     model: &'static ModelSchema,
@@ -4954,7 +4995,7 @@ impl AggregateColumns<'_> {
             s.joins.iter().any(|j| {
                 j.project
                     .iter()
-                    .any(|c| crate::core::joins::joined_label(j.alias, c).as_str() == name)
+                    .any(|c| joins::joined_label(j.alias, c).as_str() == name)
             })
         });
         joined || derived || self.model.field_by_column(name).is_some()
@@ -5429,7 +5470,11 @@ fn project_every_branch(
 ) -> Result<(), QueryError> {
     // A join the caller wrote keeps its columns.
     let related = mem::take(&mut q.select_related);
-    for j in q.joins.iter_mut().filter(|j| related.contains(&j.alias)) {
+    for j in q
+        .joins
+        .iter_mut()
+        .filter(|j| related.contains(&joins::relation_path(j.alias)))
+    {
         j.project.clear();
     }
     for j in joins {

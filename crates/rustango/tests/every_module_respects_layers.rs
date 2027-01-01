@@ -237,6 +237,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("auth::oauth2", L3),
     ("auth::signed_cookie", L3),
     ("auth::session_store", L3),
+    ("auth::outer_session", L3),
     // http::
     ("http", L3),
     ("http::error_pages", L3),

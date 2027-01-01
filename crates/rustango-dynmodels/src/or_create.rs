@@ -152,7 +152,7 @@ impl DynModel {
         lock: bool,
         exec: E,
     ) -> Result<Option<DynRow>, DynModelError> {
-        let rows = self.objects().every_row().where_raw(want.test());
+        let rows = self.objects().with_trashed().where_raw(want.test());
         let rows = if lock { rows.locked() } else { rows };
         let row = rows.first_on(exec).await?;
         let mark = self.schema.soft_delete_column;

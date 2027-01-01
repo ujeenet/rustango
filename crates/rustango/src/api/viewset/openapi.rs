@@ -21,7 +21,7 @@
 //! ```
 
 use crate::api::openapi::{
-    OpenApiSchema as _, Operation, Parameter, PathItem, RequestBody, Response, Schema,
+    MediaType, OpenApiSchema as _, Operation, Parameter, PathItem, RequestBody, Response, Schema,
 };
 use crate::sql;
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
@@ -32,6 +32,7 @@ use std::mem;
 use super::{Bodies, PaginationStyle, ViewSet, WriteAction};
 use crate::core::{ArrayElem, FieldType, WriteKind};
 use crate::forms::{absent_is_missing, absent_takes_default, Encoding};
+use crate::http::error_format::ErrorFormat;
 
 /// A write that hits a unique key answers 409 (`write_failure`).
 fn conflict() -> Response {
@@ -87,6 +88,28 @@ fn bad_list_criteria() -> Response {
     Response::new("bad filter lookup or value, IN list too long, invalid cursor, or too many rows")
 }
 
+/// What `ApiError::to_json` renders.
+fn error_body() -> Schema {
+    Schema::object()
+        .property("error", Schema::string())
+        .property("message", Schema::string())
+        .property("status", Schema::integer())
+        .property("details", Schema::default())
+        .required(["error", "message", "status"])
+}
+
+/// What an `ApiError` is under `ErrorFormat::ProblemDetails`.
+fn problem_body() -> Schema {
+    Schema::object()
+        .property("type", Schema::string())
+        .property("title", Schema::string())
+        .property("status", Schema::integer())
+        .property("detail", Schema::string())
+        .property("instance", Schema::string())
+        .property("details", Schema::default())
+        .required(["type", "title", "status"])
+}
+
 /// Which write a request schema describes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Body {
@@ -132,6 +155,7 @@ impl ViewSet {
                 (item_path.clone(), item),
             ]
         };
+        let own = paths.len();
         paths.extend(self.action_path_items(&collection_path, &item_path, &tag));
         if let Some(parent) = self.parent_param(&prefix) {
             for (_, item) in &mut paths {
@@ -139,7 +163,32 @@ impl ViewSet {
                 self.document_parent_check(item);
             }
         }
+        for (i, (_, item)) in paths.iter_mut().enumerate() {
+            self.document_error_bodies(item, i >= own);
+        }
         paths
+    }
+
+    /// Give each error response the body the framework answers with. Of an
+    /// action only the gate's: the others may come from its handler.
+    fn document_error_bodies(&self, item: &mut PathItem, action: bool) {
+        let (content_type, schema) = match self.openapi_errors {
+            ErrorFormat::Rustango => ("application/json", error_body()),
+            ErrorFormat::ProblemDetails => ("application/problem+json", problem_body()),
+            ErrorFormat::Custom(_) => return,
+        };
+        for op in item.operations_mut() {
+            for (status, response) in &mut op.responses {
+                let ours = match action {
+                    true => matches!(status.as_str(), "401" | "403" | "429"),
+                    false => status.starts_with(['4', '5']),
+                };
+                if ours {
+                    let media = MediaType::new(schema.clone());
+                    *response = response.clone().content(content_type, media);
+                }
+            }
+        }
     }
 
     /// One path item per action path, its methods documented as `enter` gates them.
@@ -1261,6 +1310,84 @@ mod tests {
         assert!(!has(item.get.as_ref(), "429"));
     }
 
+    /// The one body schema of each error response of `item`, by status.
+    fn error_contents(mut item: PathItem) -> Vec<(String, Value)> {
+        item.operations_mut()
+            .flat_map(|op| &op.responses)
+            .filter(|(status, _)| status.starts_with(['4', '5']))
+            .map(|(status, r)| (status.clone(), serde_json::to_value(&r.content).unwrap()))
+            .collect()
+    }
+
+    /// Each error of the standard routes has the body of the app's format.
+    #[test]
+    fn errors_document_their_body() {
+        let problem = vs().openapi_error_format(ErrorFormat::ProblemDetails);
+        for (vs, content_type, code) in [
+            (vs(), "application/json", "error"),
+            (problem, "application/problem+json", "type"),
+        ] {
+            let mut seen = 0;
+            for (path, item) in vs.openapi_paths("/api/posts", "Post") {
+                for (status, content) in error_contents(item) {
+                    let body = &content[content_type]["schema"];
+                    assert!(body["properties"][code].is_object(), "{path} {status}");
+                    assert_eq!(content.as_object().unwrap().len(), 1, "{path} {status}");
+                    seen += 1;
+                }
+            }
+            assert!(seen > 10, "{seen}");
+        }
+    }
+
+    /// A custom format's shape is unknown, and so is what an action's handler
+    /// answers; the gate before the handler is the framework's.
+    #[test]
+    fn an_unknown_error_body_is_not_described() {
+        struct Plain;
+        impl crate::http::error_format::ErrorRenderer for Plain {
+            fn render(
+                &self,
+                err: &crate::http::api_errors::ApiError,
+                _: &crate::http::error_format::ErrorContext<'_>,
+            ) -> axum::response::Response {
+                axum::response::IntoResponse::into_response(err.status())
+            }
+        }
+        let custom = vs().openapi_error_format(ErrorFormat::custom(Plain));
+        for (path, item) in custom.openapi_paths("/api/posts", "Post") {
+            for (status, content) in error_contents(item) {
+                assert_eq!(content, json!({}), "{path} {status}");
+            }
+        }
+    }
+
+    /// The schemas name every key the two formats send, and require no other.
+    #[test]
+    fn error_schemas_fit_what_is_sent() {
+        use crate::http::{api_errors::ApiError, problem_details::ProblemDetails};
+        let plain = ApiError::bad_request("no");
+        let full = plain.clone().with_details(json!({"title": ["required"]}));
+        for err in [plain, full] {
+            let problem = ProblemDetails::from(err.clone()).with_instance("/api/posts");
+            for (schema, sent) in [
+                (error_body(), err.to_json()),
+                (problem_body(), serde_json::to_value(problem).unwrap()),
+            ] {
+                let sent = sent.as_object().unwrap();
+                for key in sent.keys() {
+                    assert!(
+                        schema.properties.contains_key(key),
+                        "{key} is not described"
+                    );
+                }
+                for key in &schema.required {
+                    assert!(sent.contains_key(key), "{key} is not always sent");
+                }
+            }
+        }
+    }
+
     /// Create and update map a unique violation to 409.
     #[test]
     fn writes_list_the_conflict_response() {
@@ -1674,7 +1801,8 @@ mod tests {
             );
             assert_eq!(got["required"].as_array().unwrap().len(), 3);
             for (c, r) in wrapped[path][op]["responses"].as_object().unwrap() {
-                assert!(c.as_str() == code || r["content"].is_null(), "{op} {c}");
+                let same = *r == bare[path][op]["responses"][c];
+                assert!(c.as_str() == code || same, "{op} {c}");
             }
         }
     }

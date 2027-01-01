@@ -357,6 +357,15 @@ impl Block {
         )
     }
 
+    /// Queue `work` for after the commit.
+    fn queue(&self, work: impl IntoIterator<Item = AfterCommit>) {
+        let work = work.into_iter().map(|w| Callback::Async(carrying(w)));
+        self.callbacks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(work);
+    }
+
     fn take_survivors(&self) -> Vec<Survivor> {
         mem::take(
             &mut self
@@ -1797,23 +1806,14 @@ pub(crate) async fn commit_then(
     if after.is_empty() {
         return tx.commit().await;
     }
-    // It runs on another task: carry the caller's task-locals.
-    let after = after.into_iter().map(|work| -> AfterCommit {
-        let carried = Inherited::capture();
-        Box::pin(carried.scope(work))
-    });
-    match block_on(pool).filter(|b| !b.committed.load(Ordering::SeqCst)) {
+    match open_block_on(pool) {
         Some(block) => {
             tx.commit().await?;
-            block
-                .callbacks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend(after.map(Callback::Async));
+            block.queue(after);
             Ok(())
         }
         None => {
-            let after = after.collect();
+            let after = after.into_iter().map(carrying).collect();
             in_background(async move {
                 tx.commit().await?;
                 run_after_commit(after).await;
@@ -1822,6 +1822,26 @@ pub(crate) async fn commit_then(
             .await
         }
     }
+}
+
+/// Run `work` once the open [`atomic`] block on `pool` commits; with none
+/// open, now.
+#[cfg(feature = "signals")]
+pub(crate) async fn run_when_committed(pool: &Pool, work: AfterCommit) {
+    match open_block_on(pool) {
+        Some(block) => block.queue([work]),
+        None => work.await,
+    }
+}
+
+/// `work` with the caller's task-locals: it runs on another task.
+fn carrying(work: AfterCommit) -> AfterCommit {
+    Box::pin(Inherited::capture().scope(work))
+}
+
+/// The innermost block on `pool` that has not committed yet.
+fn open_block_on(pool: &Pool) -> Option<Arc<Block>> {
+    block_on(pool).filter(|b| !b.committed.load(Ordering::SeqCst))
 }
 
 async fn nested<F, T, E>(

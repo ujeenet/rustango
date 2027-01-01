@@ -480,7 +480,7 @@ let mixed = qs_a
     .fetch(&pool).await?;
 ```
 
-**Tri-dialect**: PostgreSQL + SQLite support all four operators on every version **Rustango** supports. MySQL 8.0+ supports `UNION`/`UNION ALL`; `INTERSECT`/`EXCEPT` landed in MySQL 8.0.31. Older MySQL versions surface the driver's syntax error at fetch time. There is no client-side gate.
+**Tri-dialect**: PostgreSQL + SQLite support all four operators on every version **Rustango** supports. MySQL 8.0+ supports `UNION`/`UNION ALL`; `INTERSECT`/`EXCEPT` landed in MySQL 8.0.31. Older MySQL versions surface the driver's syntax error at fetch time. There is no client-side gate. On MariaDB, `exists` and relation filters refuse a set operation that holds another one or a branch with its own limit (error 1054): its inner query cannot see the outer row.
 
 **Filter each queryset before you combine them.** After a set operation you can still sort, limit, skip, lock, or call `.none()`: these work on the merged rows. A filter, a join, `.distinct()`, `.select_related(..)`, `.with_trashed()` or a scope change is an error, `QueryError::AfterSetOperation`, because it would reach only the first queryset. `.find(..)`, `.contains_pk(..)` and `.in_bulk(..)` add a filter themselves, so they fail too. So does a prefetch whose child queryset is a set operation. `.earliest(..)` and `.latest(..)` work on a column that cannot be NULL. Sort the merged rows by the model's own columns: `.order_by("author__name")` there is `QueryError::RelatedOrderAfterSetOperation`, because the merged rows have no author to look at.
 
@@ -1326,6 +1326,8 @@ The writer applies the dialect's int/float cast (`::bigint`, `(ROUND(...) DIV 1)
 ### Window functions
 
 Compute running totals, rankings, and row-over-row deltas without collapsing rows. Fourteen functions (`row_number`, `rank`, `dense_rank`, `lag`, `lead`, `first_value`, `last_value`, `ntile`, `sum_over`, `avg_over`, `min_over`, `max_over`, `count_over`, `count_column_over`) plus ROWS/RANGE frames. Every backend **Rustango** supports (PG ≥ 9.0, MySQL ≥ 8.0, SQLite ≥ 3.25) ships native `OVER (…)` syntax, so emission is uniform.
+
+`sum_over` and `avg_over` give the same value kind as the plain `sum` and `avg`, on every database. A sum is an `I64` over an integer column, an `F64` over a float and a `Decimal` over a decimal. An average is always an `F64`. `min_over`, `max_over`, `first_value`, `last_value`, `lag` and `lead` give the kind of their column.
 
 ```rust
 use rustango::core::aggregates::max;

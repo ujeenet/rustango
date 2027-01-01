@@ -25,7 +25,8 @@ use chrono::{DateTime, Utc};
     table = "rustango_media_collections",
     app = "media",
     access = "open",
-    permissions
+    permissions,
+    admin(actions = "delete_selected, restore_selected")
 )]
 pub struct MediaCollection {
     #[rustango(primary_key)]
@@ -52,6 +53,7 @@ pub struct MediaCollection {
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
     pub created_at: Auto<DateTime<Utc>>,
+    #[rustango(soft_delete)]
     #[rustango(help_text = "Set when the folder is soft-deleted.")]
     #[rustango(verbose_name = "Deleted at")]
     pub deleted_at: Option<DateTime<Utc>>,

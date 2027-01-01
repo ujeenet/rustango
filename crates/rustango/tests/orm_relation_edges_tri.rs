@@ -8,7 +8,7 @@
 use rustango::core::subquery::{exists, in_subquery, not_exists, outer_ref};
 use rustango::core::{joins::aliased, Expr, Join, Model as _, Op, Relation, SqlValue, WhereExpr};
 use rustango::query::QuerySet;
-use rustango::sql::{Auto, DialectKind, FetcherPool as _, ForeignKey, Pool, UpdaterPool as _};
+use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, ForeignKey, Pool, UpdaterPool as _};
 use rustango::testkit::matrix;
 use rustango::{tri_dialect_test, Model};
 
@@ -162,6 +162,26 @@ pub struct Writer {
     pub name: String,
 }
 
+/// Its FK is named like its own table.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "edg_node", app = "edg")]
+pub struct Node {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(max_length = 20)]
+    pub name: String,
+    pub edg_node: Option<ForeignKey<Node>>,
+}
+
+/// The same name in another case, and an FK to another table.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "Edg_Leaf", app = "edg")]
+pub struct Leaf {
+    #[rustango(primary_key)]
+    pub id: i64,
+    pub edg_leaf: ForeignKey<Node>,
+}
+
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "edg_work", app = "edg")]
 pub struct Work {
@@ -183,6 +203,8 @@ pub struct Remark {
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
     for t in [
+        Leaf::SCHEMA,
+        Node::SCHEMA,
         Remark::SCHEMA,
         Work::SCHEMA,
         Txn::SCHEMA,
@@ -208,6 +230,8 @@ async fn setup(pool: &Pool) {
     fresh_table::<Writer>(pool).await;
     fresh_table::<Work>(pool).await;
     fresh_table::<Remark>(pool).await;
+    fresh_table::<Node>(pool).await;
+    fresh_table::<Leaf>(pool).await;
 }
 
 /// No `on`: the FK references the target's PK column, not `id`.
@@ -537,6 +561,29 @@ async fn a_write_filtered_by_a_join_named_like_the_table(pool: &Pool) {
     assert_eq!(names(Writer::objects(), pool).await, ["Rob"]);
 }
 
+/// The shapes that need a derived table.
+async fn nested_set_operations(
+    pool: &Pool,
+    titled: impl Fn(&str) -> QuerySet<Work>,
+    has: impl Fn(QuerySet<Work>) -> QuerySet<Writer>,
+) {
+    let sliced = |t: &str| titled(t).order_by(&[("id", false)]).limit(1);
+    let inner = titled("tide").union(titled("sun"));
+    for (shape, set) in [
+        ("nested", titled("moon").union_all(inner)),
+        ("limited head", sliced("moon").union(titled("sun"))),
+        ("limited branch", titled("moon").union(sliced("sun"))),
+        (
+            "mixed",
+            titled("moon")
+                .union(titled("sun"))
+                .intersection(titled("sun")),
+        ),
+    ] {
+        assert_eq!(names(has(set), pool).await, ["Ann"], "{shape}");
+    }
+}
+
 /// Every branch of a set operation reads only the outer row's children.
 async fn a_relation_filter_over_a_set_operation(pool: &Pool) {
     seed_writers(pool).await;
@@ -550,10 +597,9 @@ async fn a_relation_filter_over_a_set_operation(pool: &Pool) {
     let either = || titled("moon").union(titled("sun"));
     assert_eq!(names(has(either()), pool).await, ["Ann"], "union");
     assert_eq!(names(has_not(either()), pool).await, ["Bob", "Cid"]);
-    let nested = || titled("moon").union_all(titled("tide").union(titled("sun")));
-    // MySQL refuses a nested set operation inside `EXISTS` (1222).
-    if pool.dialect().kind() != DialectKind::Mysql {
-        assert_eq!(names(has(nested()), pool).await, ["Ann"], "nested");
+    // MariaDB cannot name the outer row inside a derived table (1054).
+    if !matrix::is_mariadb(pool).await {
+        nested_set_operations(pool, &titled, &has).await;
     }
     let rest = || titled("sea").difference(titled("sea").filter("author__name", "Bob"));
     assert_eq!(names(has(rest()), pool).await, ["Ann"], "difference");
@@ -568,6 +614,63 @@ async fn a_relation_filter_over_a_set_operation(pool: &Pool) {
         .expect("works");
     assert_eq!(has_not(either()).delete_on(pool).await.expect("delete"), 2);
     assert_eq!(names(Writer::objects(), pool).await, ["Ann"]);
+}
+
+/// An FK named like its own table joins under an alias of its own.
+async fn an_fk_named_like_its_own_table(pool: &Pool) {
+    for (id, name, up) in [(1, "root", None), (2, "mid", Some(1)), (3, "tip", Some(2))] {
+        let (name, edg_node) = (name.into(), up.map(ForeignKey::new));
+        let node = Node { id, name, edg_node };
+        node.insert(pool).await.expect("node");
+    }
+    let ids = |rows: Vec<Node>| rows.iter().map(|n| n.id).collect::<Vec<_>>();
+    let all = Node::objects().order_by(&[("id", false)]);
+    assert_eq!(
+        ids(all.clone().fetch(pool).await.expect("plain")),
+        [1, 2, 3]
+    );
+    let of_root = Node::objects().filter("edg_node__name", "root");
+    assert_eq!(ids(of_root.clone().fetch(pool).await.expect("filter")), [2]);
+    assert_eq!(of_root.count(pool).await.expect("count"), 1);
+    let by_name = Node::objects().filter("edg_node__isnull", false);
+    let by_name = by_name.order_by(&[("edg_node__name", false)]);
+    assert_eq!(ids(by_name.fetch(pool).await.expect("order_by")), [3, 2]);
+    let deep = Node::objects().filter("edg_node__edg_node__name", "root");
+    assert_eq!(ids(deep.fetch(pool).await.expect("two hops")), [3]);
+
+    let rows = all
+        .clone()
+        .filter("id__gte", 2_i64)
+        .select_related("edg_node");
+    let rows = rows.fetch(pool).await.expect("select_related");
+    let up = |n: &Node| n.edg_node.as_ref()?.value().cloned();
+    let parents: Vec<_> = rows.iter().map(|n| up(n).map(|p| p.name)).collect();
+    assert_eq!(parents, [Some("root".to_owned()), Some("mid".to_owned())]);
+    let rows = Node::objects().filter("id", 3_i64);
+    let rows = rows.select_related("edg_node__edg_node").fetch(pool).await;
+    let top = up(&rows.expect("chain")[0]).and_then(|p| up(&p));
+    assert_eq!(top.map(|p| p.name).as_deref(), Some("root"));
+
+    // A written alias of the table's name still means the row itself.
+    let own = WhereExpr::ExprCompare {
+        lhs: aliased("edg_node", "name"),
+        op: Op::Eq,
+        rhs: Expr::Literal("tip".into()),
+    };
+    let own = Node::objects().where_raw(own).select_related("edg_node");
+    assert_eq!(ids(own.fetch(pool).await.expect("own row")), [3]);
+
+    let names = all.values_list(&["id", "edg_node__name"]);
+    let names = names.fetch(pool).await.expect("values_list");
+    let s = |t: &str| SqlValue::String(t.to_owned());
+    assert_eq!(names[1], [SqlValue::I64(2), s("root")]);
+
+    let edg_leaf = ForeignKey::new(3);
+    Leaf { id: 1, edg_leaf }.insert(pool).await.expect("leaf");
+    let leaf = Leaf::objects().filter("edg_leaf__name", "tip");
+    let leaf = leaf.select_related("edg_leaf").fetch(pool).await;
+    let leaf = leaf.expect("another table").remove(0);
+    assert_eq!(leaf.edg_leaf.value().map(|n| n.id), Some(3));
 }
 
 tri_dialect_test! {
@@ -585,5 +688,6 @@ tri_dialect_test! {
         a_nested_subquery_join_named_like_the_outer_table,
         a_write_filtered_by_a_join_named_like_the_table,
         a_relation_filter_over_a_set_operation,
+        an_fk_named_like_its_own_table,
     ],
 }

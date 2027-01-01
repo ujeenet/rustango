@@ -20,6 +20,7 @@ use crate::core::Model;
     feature = "totp"
 ))]
 use crate::crypto::aead;
+use crate::crypto::random::os_fill;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 use crate::query::QuerySet;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -37,7 +38,6 @@ use std::sync::{Once, OnceLock};
 #[cfg(any(feature = "csrf", feature = "passkey", feature = "oauth2"))]
 pub use crate::crypto::sealed::{Expiring, SealError, SealedToken};
 use crate::private_file::load_or_create_key_file;
-use rand::{rngs::OsRng, RngCore};
 use sha2::Sha256;
 
 /// Why `RUSTANGO_SESSION_SECRET` could not be used as a signing key.
@@ -187,7 +187,7 @@ impl SessionSecret {
     /// A fresh 32-byte key that lives only in this process.
     pub(crate) fn random() -> Self {
         let mut buf = vec![0u8; 32];
-        OsRng.fill_bytes(&mut buf);
+        os_fill(&mut buf);
         Self(buf)
     }
 

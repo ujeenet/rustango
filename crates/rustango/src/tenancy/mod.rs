@@ -194,8 +194,9 @@ pub use agents::{
     create_skill, create_user_key, delete_user_keys, grant_skill, list_agents, list_skills,
     list_user_keys, map_skill_to_permission, resolve_agent_grants, resolve_user_agent_grants,
     resources_for_skills, revoke_skill, revoke_user_key, rotate_agent_secret, skills_by_codenames,
-    unmap_skill_from_permission, Agent, AgentError, AgentGrant, AgentSecret, AgentSkill,
-    AgentSkillPermission, AgentSkillResource, AgentSkillTool,
+    unmap_skill_from_permission, update_skill, upsert_skill, Agent, AgentError, AgentGrant,
+    AgentSecret, AgentSkill, AgentSkillPermission, AgentSkillResource, AgentSkillTool,
+    SkillChanges,
 };
 pub use auth::{
     authenticate_operator, authenticate_user, validate_tenant_user_schema, Authenticated, Operator,

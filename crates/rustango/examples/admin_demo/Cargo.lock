@@ -1522,7 +1522,7 @@ dependencies = [
 
 [[package]]
 name = "rustango"
-version = "0.99.5"
+version = "0.99.6"
 dependencies = [
  "argon2",
  "async-trait",
@@ -1548,7 +1548,7 @@ dependencies = [
  "multer",
  "password-hash",
  "pin-project-lite",
- "rand 0.8.8",
+ "rand 0.10.5",
  "rpassword",
  "rust_decimal",
  "rustango-macros",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "rustango-macros"
-version = "0.99.5"
+version = "0.99.6"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

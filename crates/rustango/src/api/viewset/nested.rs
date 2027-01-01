@@ -272,15 +272,7 @@ impl ViewSet {
             answers.push(("401", "authentication required"));
             answers.push(("403", "permission denied"));
         }
-        let ops = [
-            &mut item.get,
-            &mut item.post,
-            &mut item.put,
-            &mut item.patch,
-            &mut item.delete,
-            &mut item.query,
-        ];
-        for op in ops.into_iter().flatten() {
+        for op in item.operations_mut() {
             for (code, text) in &answers {
                 op.responses
                     .entry((*code).to_owned())

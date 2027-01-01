@@ -5,6 +5,14 @@ All notable changes to `rustango-telemetry`. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] — 2027-01-01
+
+It goes with rustango 0.99.6.
+
+### Fixed
+
+- The new command `update-skill` writes its logs to stderr, as the other commands do.
+
 ## [0.2.1] — 2026-12-31
 
 It needs rustango 0.99.5.

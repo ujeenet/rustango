@@ -505,6 +505,7 @@ mod store {
     use crate::auth::{permissions, User};
     use crate::core::Model as _;
     use crate::core::{SqlValue, F};
+    use crate::crypto::random::os_fill;
     use crate::orm::audit::{AuditLog, AuditOp};
     use crate::sql::{Auto, ExecError, FetcherPool as _, FetcherTx as _, Pool, PoolTx};
     use crate::tenancy::{password, TenancyError};
@@ -898,9 +899,8 @@ mod store {
     /// A real, unusable password hash: SSO users sign in through the IdP.
     async fn unusable_hash() -> Result<String, Denied> {
         use base64::Engine as _;
-        use rand::RngCore as _;
         let mut buf = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut buf);
+        os_fill(&mut buf);
         password::hash_async(&base64::engine::general_purpose::STANDARD.encode(buf))
             .await
             .map_err(|e| Denied::Storage(format!("hash: {e}")))

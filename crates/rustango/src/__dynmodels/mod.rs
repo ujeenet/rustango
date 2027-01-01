@@ -16,14 +16,15 @@ use serde_json::Value;
 use crate::core::{
     intern, is_framework_table, is_temp_table_name, AggregateQuery, BulkInsertQuery,
     BulkUpdateQuery, CountQuery, DecimalSpec, DeleteQuery, FieldSchema, FieldType, GenericM2MEntry,
-    InsertQuery, Model, ModelEntry, ModelSchema, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
+    InsertQuery, Model, ModelEntry, ModelSchema, OrderItem, QueryError, SelectQuery, SqlValue,
+    UpdateQuery, WhereExpr,
 };
 use crate::forms::body::{read_member, BodyMap, BodyValue};
 use crate::forms::{absent_takes_default, collect_insert_values_with, Encoding, FormError};
 use crate::migrate::v2::catalog::{self, read_table};
 use crate::migrate::v2::render::TableRef;
 use crate::migrate::v2::typemap;
-use crate::orm::audit::{self, runtime};
+use crate::orm::audit::{self, runtime, AuditOp};
 use crate::query::QuerySet;
 pub use crate::sql::error::RuleText;
 use crate::sql::executor::row_to_json::Cell as RowCell;
@@ -331,11 +332,22 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
     /// # Errors
     /// [`ExecError`].
     pub async fn update(self, query: &UpdateQuery) -> Result<u64, ExecError> {
+        self.update_as(query, AuditOp::Update).await
+    }
+
+    /// [`Self::update`] that takes rows out of the trash, as the audit log says.
+    ///
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn restore(self, query: &UpdateQuery) -> Result<u64, ExecError> {
+        self.update_as(query, AuditOp::Restore).await
+    }
+
+    async fn update_as(self, query: &UpdateQuery, op: AuditOp) -> Result<u64, ExecError> {
         if runtime::audits(query.model) {
             let query = query.clone();
-            let work = self.in_tx(move |tx| {
-                Box::pin(async move { runtime::update(tx, &query, audit::AuditOp::Update).await })
-            });
+            let work = self
+                .in_tx(move |tx| Box::pin(async move { runtime::update(tx, &query, op).await }));
             return work.await;
         }
         in_tenant_schema(self.schema, sql::update_on(query, self.exec)).await
@@ -856,6 +868,31 @@ pub fn queryset<T: Model>(schema: &'static ModelSchema) -> QuerySet<T> {
 #[must_use]
 pub fn ordered_or_by_pk<T: Model>(qs: QuerySet<T>) -> QuerySet<T> {
     qs.ordered_or_by_pk()
+}
+
+/// One page of `qs`, inside its own limit and offset; `page` counts from 1.
+#[must_use]
+pub fn page_within<T: Model>(qs: QuerySet<T>, page: i64, per_page: i64) -> QuerySet<T> {
+    qs.page_within(page, per_page)
+}
+
+/// The reads of the last row of `qs`: it is the last one the second finds. When
+/// there is a first, it must find a row too.
+#[must_use]
+pub fn last_row<T: Model>(qs: QuerySet<T>) -> (Option<QuerySet<T>>, QuerySet<T>) {
+    qs.last_row()
+}
+
+/// The order `rows` had before `query` grouped them, by the rule of a derived
+/// model's aggregate.
+///
+/// # Errors
+/// [`QueryError::OrderNotInResult`] for an order the result has no column for.
+pub fn carried_order<T: Model>(
+    rows: QuerySet<T>,
+    query: &AggregateQuery,
+) -> Result<Vec<OrderItem>, QueryError> {
+    crate::query::carried_order(rows, query)
 }
 
 /// The check of texts that a model's `validators` calls `name`, and why it

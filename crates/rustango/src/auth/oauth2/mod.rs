@@ -59,6 +59,7 @@
 //! [`OAuth2Provider`]: crate::auth::oauth2::OAuth2Provider
 //! [`OAuth2Provider::from_discovery`]: crate::auth::oauth2::OAuth2Provider::from_discovery
 
+use crate::crypto::random::os_fill;
 use crate::crypto::sealed::{Expiring, SealedToken};
 use crate::http::url_codec;
 use serde_json::Value;
@@ -934,9 +935,8 @@ pub fn default_user_mapper(
 /// chars). Used for OAuth2 `state` (CSRF) and PKCE verifiers — both
 /// must be unpredictable to attackers, so we source from the OS CSPRNG.
 fn random_token(byte_len: usize) -> String {
-    use rand::{rngs::OsRng, RngCore};
     let mut buf = vec![0u8; byte_len];
-    OsRng.fill_bytes(&mut buf[..]);
+    os_fill(&mut buf[..]);
     URL_SAFE_NO_PAD.encode(&buf)
 }
 

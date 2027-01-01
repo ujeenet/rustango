@@ -211,9 +211,15 @@ tri_dialect_test! {
 /// column it did not find on the base model for an integer and rounded them.
 mod joined {
     use super::*;
+    use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
     use rustango::core::aggregates::{avg, max, min, sum};
+    use rustango::core::window::{
+        avg_over, first_value, lag, last_value, lead, max_over, min_over, sum_over, WindowBuilder,
+    };
     use rustango::core::{joins::aliased, Join, Op, WhereExpr};
     use rustango::sql::ForeignKey;
+    use rustango::testkit::matrix::{drop_table, fresh_table};
+    use uuid::Uuid;
 
     #[derive(Model, Debug, Clone)]
     #[rustango(
@@ -269,7 +275,6 @@ mod joined {
     }
 
     async fn setup(pool: &Pool) {
-        use rustango::testkit::matrix::{drop_table, fresh_table};
         for t in [Payment::SCHEMA, Seen::SCHEMA, Bill::SCHEMA] {
             drop_table(pool, t.table).await;
         }
@@ -424,6 +429,127 @@ mod joined {
         }
     }
 
+    /// A windowed total has the value kind of the plain one, on every backend.
+    async fn windowed_totals_read_as_plain_ones(pool: &Pool) {
+        let plain = Bill::objects()
+            .aggregate()
+            .annotate("s_total", sum("total").into())
+            .annotate("s_weight", sum("weight").into())
+            .annotate("s_qty", sum("qty").into())
+            .annotate("a_total", avg("total").into())
+            .annotate("a_qty", avg("qty").into());
+        let plain = plain.fetch(pool).await.expect("plain").remove(0);
+        let rows = Bill::objects()
+            .aggregate()
+            .group_by("id")
+            .group_by("total")
+            .group_by("weight")
+            .group_by("qty")
+            .annotate("s_total", sum_over("total").into())
+            .annotate("s_weight", sum_over("weight").into())
+            .annotate("s_qty", sum_over("qty").into())
+            .annotate("a_total", avg_over("total").into())
+            .annotate("a_qty", avg_over("qty").into());
+        let rows = rows.fetch(pool).await.expect("windowed");
+        assert_eq!(rows.len(), 3);
+        for r in &rows {
+            assert_eq!(text(&r["s_total"]), "13.15");
+            assert_eq!(r["s_qty"], SqlValue::I64(6));
+            for (k, v) in &plain {
+                let (a, b) = (std::mem::discriminant(&r[k]), std::mem::discriminant(v));
+                assert_eq!(a, b, "{k}: {:?} and {v:?}", r[k]);
+            }
+            close(&r["s_weight"], 2.75);
+            close(&r["a_total"], 13.15 / 3.0);
+            close(&r["a_qty"], 2.0);
+        }
+    }
+
+    #[derive(Model, Debug, Clone)]
+    #[rustango(table = "dec_places_reading", app = "dec_places")]
+    pub struct Reading {
+        #[rustango(primary_key)]
+        pub id: i64,
+        #[rustango(max_digits = 10, decimal_places = 2)]
+        pub price: Decimal,
+        pub loose: Decimal,
+        pub small: i32,
+        pub ratio: f64,
+        #[rustango(max_length = 10)]
+        pub label: String,
+        pub day: NaiveDate,
+        pub at: DateTime<Utc>,
+        pub live: bool,
+        pub token: Uuid,
+    }
+
+    /// A window function that returns a column's value gives the column's kind.
+    async fn windowed_values_keep_the_columns_kind(pool: &Pool) {
+        fresh_table::<Reading>(pool).await;
+        let at = Utc.with_ymd_and_hms(2026, 7, 3, 4, 5, 6).unwrap();
+        let (day, token) = (at.date_naive(), Uuid::from_u128(7));
+        for id in [1, 2] {
+            Reading {
+                id,
+                price: dec("2.50"),
+                loose: dec("1.25"),
+                small: 7,
+                ratio: 0.5,
+                label: "a".into(),
+                day,
+                at,
+                live: true,
+                token,
+            }
+            .insert(pool)
+            .await
+            .expect("reading");
+        }
+        // PostgreSQL has no MIN of a bool or a UUID.
+        for (col, want, has_min) in [
+            ("price", SqlValue::Decimal(dec("2.50")), true),
+            ("loose", SqlValue::Decimal(dec("1.25")), true),
+            ("small", SqlValue::I32(7), true),
+            ("ratio", SqlValue::F64(0.5), true),
+            ("label", SqlValue::String("a".into()), true),
+            ("day", SqlValue::Date(day), true),
+            ("at", SqlValue::DateTime(at), true),
+            ("live", SqlValue::Bool(true), false),
+            ("token", SqlValue::Uuid(token), false),
+        ] {
+            let by_id = |w: WindowBuilder| w.order_by(&[("id", false)]);
+            let mut q = Reading::objects()
+                .aggregate()
+                .group_by("id")
+                .group_by(col)
+                .annotate("first", by_id(first_value(col)).into())
+                .annotate("last", by_id(last_value(col)).into())
+                .annotate("lag", by_id(lag(col, 1, None)).into())
+                .annotate("lead", by_id(lead(col, 1, None)).into())
+                .annotate("lag_or", by_id(lag(col, 1, Some(want.clone()))).into())
+                .order_by(&[("id", false)]);
+            if has_min {
+                q = q
+                    .annotate("min", min_over(col).into())
+                    .annotate("max", max_over(col).into());
+            }
+            let rows = q.fetch(pool).await;
+            let rows = rows.unwrap_or_else(|e| panic!("{col}: {e:?}"));
+            for (i, row) in rows.iter().enumerate() {
+                for (name, got) in row.iter().filter(|(k, _)| *k != "id") {
+                    // No row before the first, none after the last.
+                    let none = (i == 0 && name == "lag") || (i == 1 && name == "lead");
+                    let want = if none { &SqlValue::Null } else { &want };
+                    assert_eq!(got, want, "{name} of {col}, row {i}");
+                }
+            }
+            let SqlValue::Decimal(d) = &want else {
+                continue;
+            };
+            assert_eq!(text(&rows[0]["max"]), d.to_string(), "{col}");
+        }
+    }
+
     #[derive(Model, Debug, Clone)]
     #[rustango(table = "dec_places_wide", app = "dec_places")]
     pub struct Wide {
@@ -435,7 +561,7 @@ mod joined {
     /// Whole decimals past `i64`: exact, or an error on SQLite, whose sum of
     /// whole numbers is 64 bits wide.
     async fn a_wide_total_is_exact_or_an_error(pool: &Pool) {
-        rustango::testkit::matrix::fresh_table::<Wide>(pool).await;
+        fresh_table::<Wide>(pool).await;
         let big = dec("9000000000000000000");
         for id in [1, 2] {
             Wide { id, n: big }.insert(pool).await.expect("wide");
@@ -467,6 +593,8 @@ mod joined {
             joined_groups_and_having_keep_their_type,
             relation_totals_keep_their_type,
             a_wide_total_is_exact_or_an_error,
+            windowed_totals_read_as_plain_ones,
+            windowed_values_keep_the_columns_kind,
         ],
     }
 }
@@ -495,6 +623,70 @@ mod written_back {
         pub rate: Option<Decimal>,
         #[rustango(max_digits = 10, decimal_places = 2, generated_as = "amount + 1")]
         pub next: Decimal,
+    }
+
+    /// No declared scale: MySQL pads `price` to 28 places.
+    #[derive(Model, Debug, Clone)]
+    #[rustango(
+        table = "dec_places_loose",
+        app = "dec_places",
+        audit(track = "price, fee, note")
+    )]
+    pub struct Loose {
+        #[rustango(primary_key)]
+        pub id: i64,
+        pub price: Decimal,
+        #[rustango(max_digits = 10, decimal_places = 2)]
+        pub fee: Decimal,
+        #[rustango(max_length = 20)]
+        pub note: String,
+    }
+
+    async fn loose_changes(pool: &Pool) -> Vec<serde_json::Value> {
+        let rows = AuditLog::objects()
+            .filter("entity_table", Loose::SCHEMA.table)
+            .filter("operation", "update")
+            .order_by(&[("id", false)]);
+        let rows = rows.fetch(pool).await.expect("audit rows");
+        rows.into_iter().map(|r| r.changes).collect()
+    }
+
+    /// The old and new value are written the same way, with every real digit.
+    async fn an_unsized_decimal_is_logged_only_when_it_changed(pool: &Pool) {
+        fresh_table::<Loose>(pool).await;
+        let old = AuditLog::delete_where("entity_table", Loose::SCHEMA.table, pool);
+        old.await.expect("clear audit rows");
+        let mut row = Loose {
+            id: 1,
+            price: dec("1.5"),
+            fee: dec("20.00"),
+            note: "a".into(),
+        };
+        row.insert(pool).await.expect("insert");
+        // The same numbers typed another way.
+        (row.price, row.fee, row.note) = (dec("1.50"), dec("20"), "b".into());
+        row.save(pool).await.expect("save the note");
+        row.price = dec("2.25");
+        row.save(pool).await.expect("save the price");
+        let log = loose_changes(pool).await;
+        let want = serde_json::json!([
+            {"note": {"before": "a", "after": "b"}},
+            {"price": {"before": "1.5", "after": "2.25"}},
+        ]);
+        assert_eq!(serde_json::Value::from(log), want);
+
+        // SQLite keeps 15 digits of a number.
+        if pool.dialect().kind() != rustango::sql::DialectKind::Sqlite {
+            let long = "1.2345678901234567890123456789";
+            row.price = dec(long);
+            row.save(pool).await.expect("save a long price");
+            row.price = dec("3");
+            row.save(pool).await.expect("save a whole price");
+            let log = loose_changes(pool).await;
+            assert_eq!(log[2]["price"]["after"], long);
+            assert_eq!(log[3]["price"]["before"], long);
+            assert_eq!(log[3]["price"]["after"], "3");
+        }
     }
 
     async fn setup(pool: &Pool) {
@@ -530,6 +722,9 @@ mod written_back {
 
     tri_dialect_test! {
         setup: setup,
-        scenarios: [an_audited_decimal_keeps_its_old_value],
+        scenarios: [
+            an_audited_decimal_keeps_its_old_value,
+            an_unsized_decimal_is_logged_only_when_it_changed,
+        ],
     }
 }

@@ -4,6 +4,48 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.6] — 2027-01-01
+
+### Added
+
+- `[storage.disks.<name>] identity = "workload"` or `"managed"`, with an optional `client_id`: an Azure disk needs no account key.
+- `MediaDecision::Unavailable`: a media policy that cannot decide answers `503`.
+- `testkit`: test tables have the model's CHECK rules on all three databases.
+- `testkit::matrix::is_mariadb(pool)` tells MariaDB from MySQL.
+- The admin offers "restore" for files and folders of the media library in the trash.
+- MCP: `update_skill` and the command `update-skill` change the texts and the tool list of a skill. `upsert_skill` also creates it when it is missing.
+- `ViewSet::openapi_error_format(format)` names the error format your app answers in.
+- Engine v2 data steps: `filter_gte`.
+- `JwtBackend::from_session_secret` works without the `postgres` feature.
+
+### Changed
+
+- Dependencies: `redis` 1.8 and `rand` 0.10. Cache timeouts and retries stay as they were.
+- `sum_over` and `avg_over` give the same value kind as `sum` and `avg` on every database: `I64`, `F64` or, for the sum of a decimal column, `Decimal`. See UPGRADING.
+- `min_over`, `max_over`, `first_value`, `last_value`, `lag` and `lead` give the kind of their column on every database. SQLite gave a decimal as `F64` and a date as text, MySQL an `i32` as `I64`. See UPGRADING.
+- URL checks (the `url` validator, `validate_url`, url form fields) refuse any space, line break or control character. Before, spaces around the URL and in the host were accepted.
+- A filled `[mail]` section stops the start of an app built without the `email` feature. Before, it was ignored.
+- `MediaPerms` refuses a credential of another tenant, or of none, on a tenant's route, as the other permission checks do.
+- A JWKS key set is cached for 12 hours at most, not 24.
+- `m2m_changed` inside an `atomic` block is sent after the commit. A rolled-back change sends none.
+- `Media::objects()` and `MediaCollection::objects()` hide rows in the trash.
+- The OpenAPI document gives the error answers of a ViewSet a schema. Before, they had only a text.
+- `Model::sole(..)` reads two rows at most. Its `MultipleRowsReturned` error then says `count: 2`, as `QuerySet::sole` does, not the number of all matches.
+- `ModelFormFor` leaves out superuser-only fields (`register_admin_superuser_fields!`) until `acting_superuser(true)`, as `ModelForm` does.
+
+### Fixed
+
+- Audit log: a `Decimal` field without a declared scale is logged only when its value changed. On MySQL, each save logged it with an old value padded to 28 places.
+- Audit log: a decimal typed with more or fewer trailing zeros than the stored one is no change. Without a declared scale it is logged without trailing zeros.
+- MySQL: a set operation inside another one, or with its own limit, works in `exists` and relation filters. Before, it failed with error 1222. MariaDB still refuses it.
+- A foreign key named like its model's own table works in `select_related`, lookups, `order_by` and the admin list. Before, the database refused the query.
+- `Jwks` and SSO: when the key set cannot be refreshed, the last good one stays in use, up to 24 hours after it was fetched. Before, every token was refused.
+- `MediaPerms` answers `503`, not `403`, when the permissions cannot be read.
+- `IdempotencyLayer` does not store a response when an outer `SessionLayer` starts, rotates or ends the session. Before, a retried login got `200` without a cookie.
+- Engine v2: a library's migrations run on a project that made the library's tables on engine v1, also when they are of an older or newer release.
+- SQLite: `run_ddl_idempotent` runs a script again that has no `IF NOT EXISTS`. Before, the second run failed.
+- Deleting a file in the admin moves it to the trash, and `purge_orphans` removes the stored file. Before, the row was gone and the file stayed.
+
 ## [0.99.5] — 2026-12-31
 
 ### Added

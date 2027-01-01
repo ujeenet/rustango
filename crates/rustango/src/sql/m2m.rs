@@ -150,6 +150,7 @@ impl M2MManager {
         //  — these statements were unconditional while the module is not.
         #[cfg(feature = "signals")]
         self.signal(
+            pool,
             M2mAction::Add,
             src,
             vec![dst.clone()],
@@ -177,6 +178,7 @@ impl M2MManager {
         // Fire m2m_changed after successful junction-row remove.
         #[cfg(feature = "signals")]
         self.signal(
+            pool,
             M2mAction::Remove,
             src,
             vec![dst.clone()],
@@ -225,7 +227,7 @@ impl M2MManager {
         };
         // `dst_pks` is the new full set (may be empty when `set([])` was called).
         #[cfg(feature = "signals")]
-        self.signal(M2mAction::Set, src, dsts, diff).await;
+        self.signal(pool, M2mAction::Set, src, dsts, diff).await;
         #[cfg(not(feature = "signals"))]
         let _ = diff;
         Ok(())
@@ -242,7 +244,7 @@ impl M2MManager {
             return Ok(());
         }
         #[cfg(feature = "signals")]
-        self.signal(M2mAction::Clear, src, Vec::new(), SetDiff::default())
+        self.signal(pool, M2mAction::Clear, src, Vec::new(), SetDiff::default())
             .await;
         Ok(())
     }
@@ -270,12 +272,13 @@ impl M2MManager {
     #[cfg(feature = "signals")]
     async fn signal(
         &self,
+        pool: &Pool,
         action: M2mAction,
         src: SqlValue,
         dst_pks: Vec<SqlValue>,
         diff: SetDiff,
     ) {
-        changed::emit(|| {
+        changed::emit(pool, || {
             M2mChangedContext::new(
                 action,
                 self.through,
@@ -814,14 +817,11 @@ impl LinkSide {
     ) -> Option<crate::sql::AfterCommit> {
         #[cfg(feature = "signals")]
         {
-            if !changed::listening() {
-                return None;
-            }
             let (through, src_col, dst_col) = (self.junction.table, self.src_col, self.dst_col);
-            Some(Box::pin(changed::emit(move || {
+            changed::send(|| {
                 M2mChangedContext::new(M2mAction::Set, through, src_col, dst_col, owner, keys)
                     .with_diff(diff.added, diff.removed)
-            })))
+            })
         }
         #[cfg(not(feature = "signals"))]
         {
@@ -1166,8 +1166,15 @@ impl GenericM2MManager {
     /// optional `signals` module, so the signature itself cannot exist without
     /// the feature.
     #[cfg(feature = "signals")]
-    async fn signal(&self, action: M2mAction, ct: i64, dst_pks: Vec<SqlValue>, diff: SetDiff) {
-        changed::emit(|| {
+    async fn signal(
+        &self,
+        pool: &Pool,
+        action: M2mAction,
+        ct: i64,
+        dst_pks: Vec<SqlValue>,
+        diff: SetDiff,
+    ) {
+        changed::emit(pool, || {
             M2mChangedContext::new(
                 action,
                 self.through,
@@ -1212,6 +1219,7 @@ impl GenericM2MManager {
         }
         #[cfg(feature = "signals")]
         self.signal(
+            pool,
             M2mAction::Add,
             ct,
             vec![dst.clone()],
@@ -1239,6 +1247,7 @@ impl GenericM2MManager {
         }
         #[cfg(feature = "signals")]
         self.signal(
+            pool,
             M2mAction::Remove,
             ct,
             vec![dst.clone()],
@@ -1275,7 +1284,7 @@ impl GenericM2MManager {
             return Ok(());
         };
         #[cfg(feature = "signals")]
-        self.signal(M2mAction::Set, ct, dsts, diff).await;
+        self.signal(pool, M2mAction::Set, ct, dsts, diff).await;
         #[cfg(not(feature = "signals"))]
         let _ = (ct, diff);
         Ok(())
@@ -1291,7 +1300,7 @@ impl GenericM2MManager {
             return Ok(());
         }
         #[cfg(feature = "signals")]
-        self.signal(M2mAction::Clear, ct, Vec::new(), SetDiff::default())
+        self.signal(pool, M2mAction::Clear, ct, Vec::new(), SetDiff::default())
             .await;
         #[cfg(not(feature = "signals"))]
         let _ = ct;

@@ -2045,6 +2045,44 @@ fn fresh_body(f: &Loaded) -> Result<Cow<'_, Loaded>, RunError> {
     }))
 }
 
+/// How a pending file of a library's chain meets tables that are there
+/// already: a project made them on engine v1, from the crate's models.
+enum LibraryCase {
+    /// None of its tables is ahead of the ledger.
+    Run,
+    /// These tables of the file are there as it makes them: adopt them.
+    Adopt(HashSet<String>),
+    /// The tables are as a later file leaves them: these files, up to it,
+    /// are recorded with no SQL.
+    TakeOver(Vec<usize>),
+}
+
+/// Whether the catalog shows what `op` did: a file with any other op is
+/// never recorded unrun.
+fn catalog_shows(op: &Op) -> bool {
+    !matches!(
+        op,
+        Op::RawSql { .. } | Op::CreateExtension { .. } | Op::DataSql { .. } | Op::DataRust { .. }
+    )
+}
+
+/// `f` with `adopt_table` for its `create_table` of each table in `live`,
+/// so a rollback never drops a table it did not make. The checksum stays
+/// the file's.
+fn adopting_body(f: &Loaded, live: &HashSet<String>) -> Result<Loaded, RunError> {
+    let mut body: Value = serde_json::from_str(&f.body).map_err(MigrateError::from)?;
+    for (i, env) in f.file.operations.iter().enumerate() {
+        if matches!(&env.op, Op::CreateTable { table, .. } if live.contains(&table.name)) {
+            body["operations"][i]["op"] = json!("adopt_table");
+        }
+    }
+    Ok(Loaded {
+        file: format::decode(&body, &f.at)?,
+        body: body.to_string(),
+        ..f.clone()
+    })
+}
+
 /// The largest archive a drop makes without `--accept-archive-size`.
 const ARCHIVE_LIMIT: u64 = 256 << 20;
 
@@ -2830,6 +2868,8 @@ impl Runner<'_> {
         }
         // The state before a partial squash's kept files: its marker's base.
         let mut before_kept: Option<State> = None;
+        // Library files the live tables are already past.
+        let mut taken: HashSet<usize> = HashSet::new();
         for (i, f) in steps {
             let k = (f.file.app.clone(), f.file.id.clone());
             let applied_row = i.is_some_and(|i| applied_set.contains(&i));
@@ -2909,7 +2949,26 @@ impl Runner<'_> {
                     } else {
                         Cow::Borrowed(f)
                     };
-                    state = migrate::boxed(|| self.forward(&f, state, &mut memo)).await?;
+                    let case = match i {
+                        Some(i) if taken.contains(&i) => LibraryCase::TakeOver(Vec::new()),
+                        Some(i) => {
+                            migrate::boxed(|| self.library_case(project, &order, i, &state)).await?
+                        }
+                        None => LibraryCase::Run,
+                    };
+                    state = match case {
+                        LibraryCase::Run => {
+                            migrate::boxed(|| self.forward(&f, state, &mut memo)).await?
+                        }
+                        LibraryCase::Adopt(live) => {
+                            let f = adopting_body(&f, &live)?;
+                            migrate::boxed(|| self.forward(&f, state, &mut memo)).await?
+                        }
+                        LibraryCase::TakeOver(files) => {
+                            taken.extend(files);
+                            migrate::boxed(|| self.take_over(&f, state, &mut memo)).await?
+                        }
+                    };
                     applied.push(f.file.id.clone());
                 }
             }
@@ -3180,6 +3239,139 @@ impl Runner<'_> {
         self.insert_running(fresh_body(f)?.as_ref(), &[], (&hashes.0, &hashes.1))
             .await?;
         self.finish(f, &[], 0).await?;
+        Ok(after)
+    }
+
+    /// Where the live tables of file `i`'s library stand against its chain.
+    /// The oldest later file they match wins, so every step after it runs.
+    async fn library_case(
+        &self,
+        project: &Project,
+        order: &[usize],
+        i: usize,
+        before: &State,
+    ) -> Result<LibraryCase, RunError> {
+        let f = &project.files[i];
+        let app = &f.file.app;
+        if f.file.kind != Kind::Migration
+            || !(project.libraries.iter().any(|m| m.app() == app) || library::is_registered(app))
+        {
+            return Ok(LibraryCase::Run);
+        }
+        // Every name a table of the library has had up to a file.
+        fn names(f: &File) -> impl Iterator<Item = &str> {
+            f.operations.iter().filter_map(|e| match &e.op {
+                Op::CreateTable { table, .. } | Op::AdoptTable { table, .. } => Some(&*table.name),
+                Op::RenameTable { to, .. } => Some(to),
+                _ => None,
+            })
+        }
+        let pos = order.iter().position(|&o| o == i).unwrap_or(order.len());
+        let mut mine: HashSet<&str> = order[..pos]
+            .iter()
+            .map(|&o| &project.files[o].file)
+            .filter(|o| o.app == *app)
+            .flat_map(names)
+            .collect();
+        let only = |st: &State, keep: &dyn Fn(&str) -> bool| {
+            let mut st = st.clone();
+            st.tables.retain(|t, _| keep(t));
+            st
+        };
+        let behind = drift(
+            self.pool,
+            &only(before, &|t| mine.contains(t)),
+            self.place(),
+        )
+        .await?;
+        let mut after = before.clone();
+        apply_file(&mut after, &f.file, &f.at, &self.ctx())?;
+        let mut live = HashSet::new();
+        for t in names(&f.file) {
+            if before.tables.contains_key(t) || !after.tables.contains_key(t) {
+                continue;
+            }
+            let at = place_of(self.place(), &after, t, &f.at)?;
+            if catalog::table_exists(self.pool, &at).await? {
+                live.insert(t.to_owned());
+            }
+        }
+        if behind.is_empty() {
+            if live.is_empty() {
+                return Ok(LibraryCase::Run);
+            }
+            let made = only(&after, &|t| live.contains(t));
+            if drift(self.pool, &made, self.place()).await?.is_empty() {
+                return Ok(LibraryCase::Adopt(live));
+            }
+        }
+        let mut st = before.clone();
+        let mut files = Vec::new();
+        let mut diff = Vec::new();
+        for &o in &order[pos..] {
+            let f = &project.files[o];
+            let own = f.file.app == *app;
+            if own && !f.file.operations.iter().all(|e| catalog_shows(&e.op)) {
+                break;
+            }
+            // Another app's squash may not replay on this state.
+            if apply_file(&mut st, &f.file, &f.at, &self.ctx()).is_err() {
+                break;
+            }
+            if !own {
+                continue;
+            }
+            files.push(o);
+            mine.extend(names(&f.file));
+            diff = drift(self.pool, &only(&st, &|t| mine.contains(t)), self.place()).await?;
+            if diff.is_empty() {
+                return Ok(LibraryCase::TakeOver(files));
+            }
+        }
+        // An `adopt_table` says itself what differs; a fleet's plan goes on.
+        let creates = |e: &OpEnvelope| matches!(&e.op, Op::CreateTable { table, .. } if live.contains(&table.name));
+        if self.opts.dry_run || !f.file.operations.iter().any(creates) {
+            return Ok(LibraryCase::Run);
+        }
+        let list: Vec<String> = diff.iter().map(ToString::to_string).collect();
+        Err(refused(
+            Code::Unowned,
+            &f.at,
+            format!(
+                "the tables of library app `{app}` exist already and match none of its \
+                 migrations; against the newest: {}. Bring them to the shape of the crate's \
+                 models (`manage makemigrations` and `manage migrate` from the commit before \
+                 `dbmigrate adopt`), then run `manage dbmigrate apply` again; nothing of it ran",
+                list.join("; ")
+            ),
+        ))
+    }
+
+    /// Record a library file whose tables are there already: no SQL.
+    async fn take_over(
+        &mut self,
+        f: &Loaded,
+        state: State,
+        memo: &mut HashMemo,
+    ) -> Result<State, RunError> {
+        let made = f.file.operations.iter().filter_map(|e| match &e.op {
+            Op::CreateTable { table, .. } => Some(table.name.clone()),
+            _ => None,
+        });
+        let f = adopting_body(f, &made.collect())?;
+        let after = self.installed(&f, state, memo).await?;
+        if !self.opts.dry_run {
+            self.ledger
+                .event(
+                    self.pool,
+                    "adopted",
+                    key(&f.file),
+                    Some(&f.checksum),
+                    self.run_id,
+                    None,
+                )
+                .await?;
+        }
         Ok(after)
     }
 

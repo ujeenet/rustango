@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use super::links::MountedLink;
 use super::{Prefetch, SerializerBridge, ViewSet, WriteAction};
+use crate::core::joins::relation_path;
 use crate::core::{Join, WriteKind};
 
 pub(super) type Bridged = Arc<dyn SerializerBridge>;
@@ -269,7 +270,8 @@ impl ViewSet {
             .related_joins
             .iter()
             .filter(|j| {
-                let first = j.alias.split("__").next().unwrap_or(j.alias);
+                let path = relation_path(j.alias);
+                let first = path.split("__").next().unwrap_or(path);
                 reads.map_or(true, |fields| fields.contains(&first))
             })
             .cloned()
@@ -290,7 +292,7 @@ impl ViewSet {
             .collect();
         let loaded = joins
             .iter()
-            .map(|j| (j.alias, j.target.table))
+            .map(|j| (relation_path(j.alias), j.target.table))
             .chain(prefetch.iter().map(|(p, t)| (p.relation.as_str(), *t)))
             .chain(bridge.related_tables());
         for (field, target) in loaded {

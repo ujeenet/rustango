@@ -1339,6 +1339,10 @@ impl HistQuery {
         self.push(column, Op::Gt, v.into())
     }
     #[must_use]
+    pub fn filter_gte(self, column: &str, v: impl Into<SqlValue>) -> Self {
+        self.push(column, Op::Gte, v.into())
+    }
+    #[must_use]
     pub fn filter_lt(self, column: &str, v: impl Into<SqlValue>) -> Self {
         self.push(column, Op::Lt, v.into())
     }
