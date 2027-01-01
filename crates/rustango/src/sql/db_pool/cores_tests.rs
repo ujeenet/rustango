@@ -201,11 +201,21 @@ where
     let (pool, peak) = watched(like, o);
     drop(hold(pool.clone(), 9).await);
     let cores: Vec<_> = (0..2).map(|i| TestCore::start(i, 2)).collect();
+    // Until a core splits the pool, a discarded connection closes without a
+    // slot and may pass the max: count from when none of those is left.
+    drop(cores[0].run(hold(pool.clone(), 1)).await);
+    assert!(pool.shared.is_sliced());
+    let t = Instant::now();
+    while pool.size() as usize != pool.num_idle() {
+        assert!(t.elapsed() < SOON, "discarded connections never closed");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    peak.store(0, Ordering::Release);
     // Longer than two ticks of the reaper.
     traffic(&pool, &cores, Duration::from_millis(3500)).await;
     all_slots_free(&pool).await;
     let peak = peak.load(Ordering::Acquire);
-    assert!(peak <= 9, "{peak} connections open at once");
+    assert!((1..=9).contains(&peak), "{peak} connections open at once");
     pool.close().await;
 }
 
