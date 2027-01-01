@@ -6,6 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `testkit`: test tables have the model's CHECK rules on all three databases.
 - The admin offers "restore" for files and folders of the media library in the trash.
 
 ### Changed

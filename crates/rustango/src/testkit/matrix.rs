@@ -627,8 +627,8 @@ impl Drop for OwnDatabase {
 /// MySQL — where the emitter produces `VARCHAR(80)`, and a hand-written
 /// `TEXT` walks into the TEXT-in-index rejection.
 ///
-/// Indexes, `unique_together` included, come from the same emitter,
-/// so a composite-unique model is enforced here too.
+/// Indexes, `unique_together` included, and CHECK rules come from the same
+/// emitter, so a composite-unique model is enforced here too.
 ///
 /// # Panics
 ///
