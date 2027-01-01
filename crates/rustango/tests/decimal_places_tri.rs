@@ -497,6 +497,70 @@ mod written_back {
         pub next: Decimal,
     }
 
+    /// No declared scale: MySQL pads `price` to 28 places.
+    #[derive(Model, Debug, Clone)]
+    #[rustango(
+        table = "dec_places_loose",
+        app = "dec_places",
+        audit(track = "price, fee, note")
+    )]
+    pub struct Loose {
+        #[rustango(primary_key)]
+        pub id: i64,
+        pub price: Decimal,
+        #[rustango(max_digits = 10, decimal_places = 2)]
+        pub fee: Decimal,
+        #[rustango(max_length = 20)]
+        pub note: String,
+    }
+
+    async fn loose_changes(pool: &Pool) -> Vec<serde_json::Value> {
+        let rows = AuditLog::objects()
+            .filter("entity_table", Loose::SCHEMA.table)
+            .filter("operation", "update")
+            .order_by(&[("id", false)]);
+        let rows = rows.fetch(pool).await.expect("audit rows");
+        rows.into_iter().map(|r| r.changes).collect()
+    }
+
+    /// The old and new value are written the same way, with every real digit.
+    async fn an_unsized_decimal_is_logged_only_when_it_changed(pool: &Pool) {
+        fresh_table::<Loose>(pool).await;
+        let old = AuditLog::delete_where("entity_table", Loose::SCHEMA.table, pool);
+        old.await.expect("clear audit rows");
+        let mut row = Loose {
+            id: 1,
+            price: dec("1.5"),
+            fee: dec("20.00"),
+            note: "a".into(),
+        };
+        row.insert(pool).await.expect("insert");
+        // The same numbers typed another way.
+        (row.price, row.fee, row.note) = (dec("1.50"), dec("20"), "b".into());
+        row.save(pool).await.expect("save the note");
+        row.price = dec("2.25");
+        row.save(pool).await.expect("save the price");
+        let log = loose_changes(pool).await;
+        let want = serde_json::json!([
+            {"note": {"before": "a", "after": "b"}},
+            {"price": {"before": "1.5", "after": "2.25"}},
+        ]);
+        assert_eq!(serde_json::Value::from(log), want);
+
+        // SQLite keeps 15 digits of a number.
+        if pool.dialect().kind() != rustango::sql::DialectKind::Sqlite {
+            let long = "1.2345678901234567890123456789";
+            row.price = dec(long);
+            row.save(pool).await.expect("save a long price");
+            row.price = dec("3");
+            row.save(pool).await.expect("save a whole price");
+            let log = loose_changes(pool).await;
+            assert_eq!(log[2]["price"]["after"], long);
+            assert_eq!(log[3]["price"]["before"], long);
+            assert_eq!(log[3]["price"]["after"], "3");
+        }
+    }
+
     async fn setup(pool: &Pool) {
         fresh_table::<Audited>(pool).await;
         audit::ensure_table(pool).await.expect("audit table");
@@ -530,6 +594,9 @@ mod written_back {
 
     tri_dialect_test! {
         setup: setup,
-        scenarios: [an_audited_decimal_keeps_its_old_value],
+        scenarios: [
+            an_audited_decimal_keeps_its_old_value,
+            an_unsized_decimal_is_logged_only_when_it_changed,
+        ],
     }
 }

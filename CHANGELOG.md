@@ -4,6 +4,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- Audit log: a `Decimal` field without a declared scale is logged only when its value changed. On MySQL, each save logged it with an old value padded to 28 places.
+- Audit log: a decimal typed with more or fewer trailing zeros than the stored one is no change. Without a declared scale it is logged without trailing zeros.
+
 ## [0.99.5] — 2026-12-31
 
 ### Added

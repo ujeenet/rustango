@@ -153,6 +153,13 @@ untouched.
 
 ---
 
+## 0.99.6
+
+### Decimals in the audit log
+
+An update entry writes a `Decimal` at its declared scale, or without trailing
+zeros when it has none: `1.50` is logged as `1.5`, also on PostgreSQL.
+
 ## 0.99.5
 
 Most apps change nothing, but read the list. There is no migration.

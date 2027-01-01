@@ -28,12 +28,13 @@
 
 use crate::core::{
     is_secret_field, AdminConfig, BulkInsertQuery, ConflictClause, DeleteQuery, FieldSchema,
-    Filter, InsertQuery, LockMode, ModelEntry, ModelSchema, Op, SelectQuery, SqlValue, UpdateQuery,
-    WhereExpr,
+    FieldType, Filter, InsertQuery, LockMode, ModelEntry, ModelSchema, Op, SelectQuery, SqlValue,
+    UpdateQuery, WhereExpr,
 };
 use crate::migrate::SchemaSnapshot;
 use crate::sql;
 use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
 use std::future::Future;
@@ -313,6 +314,29 @@ impl PendingEntry {
         })
     }
 
+    /// [`Self::update_diff`] for a row of `model`, whose decimals may be
+    /// spelled two ways: the database pads them, a caller types any scale.
+    /// `key` is what the pairs name a field by.
+    pub(crate) fn update_diff_of(
+        model: &ModelSchema,
+        key: fn(&FieldSchema) -> &'static str,
+        entity_pk: String,
+        before: &[(&'static str, Value)],
+        after: &[(&'static str, Value)],
+    ) -> Option<Self> {
+        let logged = |pairs: &[(&'static str, Value)]| -> Vec<(&'static str, Value)> {
+            let field = |name| model.scalar_fields().find(|f| key(f) == name);
+            pairs
+                .iter()
+                .map(|(name, v)| {
+                    let text = field(*name).and_then(|f| logged_decimal(f, v));
+                    (*name, text.unwrap_or_else(|| v.clone()))
+                })
+                .collect()
+        };
+        Self::update_diff(model.table, entity_pk, &logged(before), &logged(after))
+    }
+
     /// `changes` as the log stores them: each column of the audited model that
     /// holds a secret, its own or the key of another table, masked, whichever
     /// path built the entry.
@@ -457,6 +481,20 @@ fn audit_insert_stmt(
     dialect
         .compile_bulk_insert_cow(Cow::Owned(query))
         .map_err(|e| sqlx::Error::Protocol(e.to_string()))
+}
+
+/// A decimal `field`'s value at its declared scale, or without trailing zeros
+/// when it has none. `None` for anything else, such as a masked secret.
+fn logged_decimal(field: &FieldSchema, value: &Value) -> Option<Value> {
+    if field.ty != FieldType::Decimal {
+        return None;
+    }
+    let d: Decimal = value.as_str()?.parse().ok()?;
+    let d = match field.decimal {
+        Some(spec) => spec.rescale(d),
+        None => d.normalize(),
+    };
+    Some(Value::String(d.to_string()))
 }
 
 /// Stands in for a set secret in the audit log.
@@ -2462,6 +2500,8 @@ where
     F2: FnOnce(&crate::sql::MyReturningRow) -> Vec<(&'static str, Value)>,
     F3: FnOnce(&crate::sql::SqliteReturningRow) -> Vec<(&'static str, Value)>,
 {
+    // The query names the table too.
+    let _ = entity_table;
     let _ = (&decode_before_pg, &decode_before_my, &decode_before_sqlite);
     update_query.validate()?;
     let stmt = pool.render(|d| d.compile_update(update_query))?;
@@ -2508,7 +2548,7 @@ where
         stmt,
         before_pairs,
         &after_pairs,
-        entity_table,
+        update_query.model,
         &entity_pk,
     )
     .await?;
@@ -2523,13 +2563,19 @@ async fn finish_update_with_audit_diff(
     stmt: CompiledStatement,
     before_pairs: Option<Vec<(&'static str, Value)>>,
     after_pairs: &[(&'static str, Value)],
-    entity_table: &'static str,
+    model: &ModelSchema,
     entity_pk: &str,
 ) -> Result<u64, ExecError> {
     // Return rows-affected: 0 means the PK no longer exists.
     let _affected = sql::raw_execute_stmt_tx(tx, stmt).await?;
     let entry = before_pairs.and_then(|before| {
-        PendingEntry::update_diff(entity_table, entity_pk.to_owned(), &before, after_pairs)
+        PendingEntry::update_diff_of(
+            model,
+            |f| f.column,
+            entity_pk.to_owned(),
+            &before,
+            after_pairs,
+        )
     });
     // A guarded save that matched no row changed nothing to audit.
     if let Some(entry) = entry.filter(|_| _affected > 0) {
