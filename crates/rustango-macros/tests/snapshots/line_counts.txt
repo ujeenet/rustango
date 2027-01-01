@@ -37,11 +37,11 @@ model_vector_geometry 1464
 model_view 1132
 q 6
 serializer_fields 366
-serializer_fields.openapi 671
+serializer_fields.openapi 429
 serializer_relations 370
-serializer_relations.openapi 414
+serializer_relations.openapi 415
 serializer_serde 345
-serializer_serde.openapi 493
+serializer_serde.openapi 399
 text_enum 64
 viewset_allow_anonymous 21
 viewset_full 34
