@@ -184,7 +184,8 @@ impl MediaStatus {
     app = "media",
     access = "open",
     index("disk, storage_key"),
-    permissions
+    permissions,
+    admin(actions = "delete_selected, restore_selected")
 )]
 pub struct Media {
     #[rustango(primary_key)]
@@ -239,7 +240,9 @@ pub struct Media {
     #[rustango(help_text = "JSON about the file, e.g. `{\"width\": 800}`. Default `{}`.")]
     #[rustango(verbose_name = "Metadata")]
     pub metadata: Value,
-    /// Soft delete.
+    /// Soft delete: `objects()` hides the row, and `purge_orphans` removes it
+    /// with its file.
+    #[rustango(soft_delete)]
     #[rustango(help_text = "Set when the file is soft-deleted; it is hidden until restored.")]
     #[rustango(verbose_name = "Deleted at")]
     pub deleted_at: Option<DateTime<Utc>>,
@@ -656,7 +659,6 @@ impl MediaManager {
         let changed = Media::objects()
             .where_(Media::id.eq(media_id))
             .where_(Media::status.eq(MediaStatus::Pending.as_str().to_owned()))
-            .where_(Media::deleted_at.is_null())
             .update()
             .set("status", new_status.as_str())
             .execute(&self.pool)
@@ -687,7 +689,6 @@ impl MediaManager {
         use crate::sql::FetcherPool as _;
         let rows = Media::objects()
             .where_(Media::id.eq(id))
-            .where_(Media::deleted_at.is_null())
             .fetch(&self.pool)
             .await
             .map_err(media_err_from_exec)?;
@@ -706,6 +707,7 @@ impl MediaManager {
     pub async fn get_including_deleted(&self, id: i64) -> Result<Option<Media>, MediaError> {
         use crate::sql::FetcherPool as _;
         let rows = Media::objects()
+            .with_trashed()
             .where_(Media::id.eq(id))
             .fetch(&self.pool)
             .await
@@ -783,9 +785,8 @@ impl MediaManager {
         };
         use crate::sql::UpdaterPool as _;
         Media::objects()
+            // Live rows only: a new time would put off the purge.
             .where_(Media::id.eq(id))
-            // A new time would put off the purge.
-            .where_(Media::deleted_at.is_null())
             .update()
             .set("deleted_at", Utc::now())
             .execute(&self.pool)
@@ -832,6 +833,7 @@ impl MediaManager {
             .compile_delete()
             .map_err(media_err_from_query)?;
         let row = Media::objects()
+            .with_trashed()
             .where_(Media::id.eq(id))
             .compile_delete()
             .map_err(media_err_from_query)?;
@@ -938,7 +940,7 @@ impl MediaManager {
     ) -> Result<Vec<Media>, MediaError> {
         use crate::sql::FetcherPool as _;
         let mut q = Media::objects()
-            .where_(Media::deleted_at.is_not_null())
+            .only_trashed()
             .where_(Media::deleted_at.lt(cutoff))
             .where_(
                 Media::status
@@ -982,6 +984,7 @@ impl MediaManager {
         let mut first_err: Option<MediaError> = None;
         loop {
             let mut q = Media::objects()
+                .with_trashed()
                 .where_(Media::status.is_in(unconfirmed()))
                 .where_(Media::uploaded_at.lt(cutoff));
             if let Some(id) = after {
@@ -1021,6 +1024,7 @@ impl MediaManager {
         // race-free: a link whose media row is present is never
         // touched, and one whose row is absent is garbage.
         let alive = Media::objects()
+            .with_trashed()
             .where_(Media::id.eq_expr(crate::core::subquery::outer_ref("media_id")))
             .compile()
             .map_err(media_err_from_query)?;
@@ -1047,6 +1051,7 @@ impl MediaManager {
         let storage = self.resolve_disk(&m.disk)?;
         let key = generated_key(&m.storage_key)?;
         let claimed = Media::objects()
+            .with_trashed()
             .where_(Media::id.eq(id))
             .where_(Media::status.eq(m.status.clone()))
             .update()
@@ -1061,6 +1066,7 @@ impl MediaManager {
         // row stays for the next sweep.
         storage.delete(key).await?;
         let row = Media::objects()
+            .with_trashed()
             .where_(Media::id.eq(id))
             .where_(Media::status.eq(m.status.clone()))
             .compile_delete()
@@ -1121,8 +1127,8 @@ impl MediaManager {
         let tombstones = {
             use crate::sql::FetcherTx as _;
             MediaCollection::objects()
+                .only_trashed()
                 .where_(MediaCollection::slug.eq(row.slug.clone()))
-                .where_(MediaCollection::deleted_at.is_not_null())
                 .fetch_tx(&mut tx)
                 .await
                 .map_err(media_err_from_exec)?
@@ -1130,8 +1136,8 @@ impl MediaManager {
         for t in tombstones {
             let Auto::Set(id) = t.id else { continue };
             let tombstone = MediaCollection::objects()
+                .only_trashed()
                 .where_(MediaCollection::id.eq(id))
-                .where_(MediaCollection::deleted_at.is_not_null())
                 .compile_delete()
                 .map_err(|e| media_err_from_exec(e.into()))?;
             sql::delete_tx(&tombstone, &mut tx)
@@ -1164,7 +1170,6 @@ impl MediaManager {
         use crate::sql::FetcherPool as _;
         let rows = MediaCollection::objects()
             .where_(MediaCollection::id.eq(id))
-            .where_(MediaCollection::deleted_at.is_null())
             .fetch(&self.pool)
             .await
             .map_err(media_err_from_exec)?;
@@ -1179,7 +1184,6 @@ impl MediaManager {
         use crate::sql::FetcherPool as _;
         let rows = MediaCollection::objects()
             .where_(MediaCollection::slug.eq(slug.to_owned()))
-            .where_(MediaCollection::deleted_at.is_null())
             .fetch(&self.pool)
             .await
             .map_err(media_err_from_exec)?;
@@ -1256,12 +1260,14 @@ impl MediaManager {
         for part in ids.chunks(chunk) {
             // Media survives, as documented — it is orphaned, not deleted.
             let orphan = Media::objects()
+                .with_trashed()
                 .where_(Media::collection_id.is_in(part.iter().copied()))
                 .update()
                 .set("collection_id", SqlValue::Null)
                 .compile()
                 .map_err(media_err_from_query)?;
             let soft_delete = MediaCollection::objects()
+                .with_trashed()
                 .where_(MediaCollection::id.is_in(part.iter().copied()))
                 .update()
                 .set("deleted_at", now)
@@ -1380,7 +1386,6 @@ impl MediaManager {
             // row twice and skip another entirely.
             let page = Media::objects()
                 .where_(Media::collection_id.is_in(part.iter().copied()))
-                .where_(Media::deleted_at.is_null())
                 .order_by(&[("uploaded_at", true), ("id", true)])
                 .limit(lim_each)
                 .offset(off_each)
@@ -1704,7 +1709,6 @@ impl MediaManager {
             .map_err(media_err_from_query)?;
         Media::objects()
             .where_in_subquery("id", media_ids)
-            .where_(Media::deleted_at.is_null())
             .order_by(&[("uploaded_at", true), ("id", true)])
             .limit(limit.clamp(1, MAX_LIST_LIMIT))
             .offset(offset.max(0))
@@ -1742,7 +1746,6 @@ impl MediaManager {
         // a tag with no live media stays listed with zero.
         let alive = Media::objects()
             .where_(Media::id.eq_expr(outer_ref("media_id")))
-            .where_(Media::deleted_at.is_null())
             .compile()
             .map_err(media_err_from_query)?;
         let uses = MediaTagLink::objects()
@@ -1878,7 +1881,6 @@ fn media_err_from_query(e: crate::core::QueryError) -> MediaError {
 fn live_collections() -> crate::query::QuerySet<MediaCollection> {
     use crate::core::NullsOrder;
     MediaCollection::objects()
-        .where_(MediaCollection::deleted_at.is_null())
         .order_by_with_nulls(&[("parent_id", false, NullsOrder::First)])
         .order_by(&[("name", false), ("id", false)])
 }
@@ -2001,7 +2003,6 @@ async fn lock_live_collection_tx(tx: &mut PoolTx<'_>, id: i64) -> Result<bool, M
     use crate::sql::FetcherTx as _;
     let live = MediaCollection::objects()
         .where_(MediaCollection::id.eq(id))
-        .where_(MediaCollection::deleted_at.is_null())
         .select_for_update()
         .fetch_tx(tx)
         .await
@@ -2030,6 +2031,7 @@ async fn lock_subtree_tx(
     use crate::sql::FetcherTx as _;
     // Even a deleted root: a re-delete still orphans its media.
     MediaCollection::objects()
+        .with_trashed()
         .where_(MediaCollection::id.eq(root))
         .select_for_update()
         .fetch_tx(tx)
@@ -2044,7 +2046,6 @@ async fn lock_subtree_tx(
         for part in level.chunks(chunk) {
             let children = MediaCollection::objects()
                 .where_(MediaCollection::parent_id.is_in(part.iter().copied()))
-                .where_(MediaCollection::deleted_at.is_null())
                 .select_for_update()
                 .fetch_tx(tx)
                 .await

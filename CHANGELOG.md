@@ -4,13 +4,19 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- The admin offers "restore" for files and folders of the media library in the trash.
+
 ### Changed
 
 - `m2m_changed` inside an `atomic` block is sent after the commit. A rolled-back change sends none.
+- `Media::objects()` and `MediaCollection::objects()` hide rows in the trash.
 
 ### Fixed
 
 - Engine v2: a library's migrations run on a project that made the library's tables on engine v1, also when they are of an older or newer release.
+- Deleting a file in the admin moves it to the trash, and `purge_orphans` removes the stored file. Before, the row was gone and the file stayed.
 
 ## [0.99.5] — 2026-12-31
 

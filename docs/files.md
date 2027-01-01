@@ -766,7 +766,11 @@ let Some(url) = manager.presigned_get(&media, Duration::from_secs(3600)).await e
 };
 ```
 
-It also handles soft-delete and orphan purging. The full flow is dogfooded in
+A deleted file goes to the trash first, from `manager.delete` and from the admin. `Media::objects()` hides it,
+and the admin can restore it. The stored file stays, and its public link works, until
+`manager.purge_orphans(older_than)` removes both; run that on a schedule.
+
+The full flow is dogfooded in
 `media_sqlite_live.rs`; the manager's presigned and direct-upload methods
 run on all three backends.
 

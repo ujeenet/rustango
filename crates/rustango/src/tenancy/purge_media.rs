@@ -290,12 +290,12 @@ async fn read<DB: TenantDb>(
         let rows: Vec<Media> = if conn.dialect().kind() == DialectKind::Postgres {
             // The wait ends with the transaction, also behind a pooler.
             let mut tx = server_admin::drop_lock_wait().begin(&mut conn).await?;
-            let rows = Media::objects().fetch_on(&mut tx).await?;
+            let rows = Media::objects().with_trashed().fetch_on(&mut tx).await?;
             tx.commit().await?;
             rows
         } else {
             server_admin::bound_lock_waits(&mut conn).await?;
-            Media::objects().fetch_on(&mut conn).await?
+            Media::objects().with_trashed().fetch_on(&mut conn).await?
         };
         let pending = rows
             .iter()

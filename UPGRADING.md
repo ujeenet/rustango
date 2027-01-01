@@ -160,6 +160,11 @@ There is no migration.
 - **`m2m_changed`** inside an `atomic` block now runs after the commit, and not
   at all after a rollback. A receiver no longer writes in the block's
   transaction. Outside a block nothing changes.
+- **`Media::objects()` and `MediaCollection::objects()`** hide rows in the trash.
+  Add `.with_trashed()` or `.only_trashed()` where your code reads them.
+- **Deleting a file or folder in the admin** or through a ViewSet moves it to the
+  trash; run `purge_orphans` to remove old files. The slug of a folder in the
+  trash is taken until `create_collection` uses it again.
 - **Library migrations on engine v2:** when a project made the library's tables on
   engine v1, `apply` records the files the tables already match. Tables that
   match no release are refused, with the difference.
