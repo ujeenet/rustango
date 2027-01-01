@@ -551,10 +551,14 @@ async fn a_relation_filter_over_a_set_operation(pool: &Pool) {
     assert_eq!(names(has(either()), pool).await, ["Ann"], "union");
     assert_eq!(names(has_not(either()), pool).await, ["Bob", "Cid"]);
     let nested = || titled("moon").union_all(titled("tide").union(titled("sun")));
-    // MySQL refuses a nested set operation inside `EXISTS` (1222).
-    if pool.dialect().kind() != DialectKind::Mysql {
-        assert_eq!(names(has(nested()), pool).await, ["Ann"], "nested");
-    }
+    assert_eq!(names(has(nested()), pool).await, ["Ann"], "nested");
+    let sliced = |t: &str| titled(t).order_by(&[("id", false)]).limit(1);
+    let first = || sliced("moon").union(titled("sun"));
+    assert_eq!(names(has(first()), pool).await, ["Ann"], "limited head");
+    let last = || titled("moon").union(sliced("sun"));
+    assert_eq!(names(has(last()), pool).await, ["Ann"], "limited branch");
+    let mixed = || either().intersection(titled("sun"));
+    assert_eq!(names(has(mixed()), pool).await, ["Ann"], "mixed");
     let rest = || titled("sea").difference(titled("sea").filter("author__name", "Bob"));
     assert_eq!(names(has(rest()), pool).await, ["Ann"], "difference");
     let both = || Work::objects().intersection(titled("sun"));
