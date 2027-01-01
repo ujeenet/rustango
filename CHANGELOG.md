@@ -315,6 +315,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Runtime tables: a table that a newer version of the app points at cannot be dropped or renamed by an older one.
 - Runtime tables: a formula that ends after `round(` or another function's `(` gets an error message. Before, the request panicked.
 - SQLite: an insert into a column that was dropped meanwhile reports a changed table.
+- SQLite: the first connection to a new database file no longer fails now and then with "database is locked".
 - Table and schedule pages: a busy or lost database answers `503` with `Retry-After`, not `500`. The REST API does so for the links of a runtime table too.
 - Table and schedule pages: Enter in a text field saves the form, or looks at the file again. Before, it pressed the first button of the form.
 - Table import: the upload time says it is UTC, and file sizes are rounded.

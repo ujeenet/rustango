@@ -692,8 +692,6 @@ impl<DB: Database> DbPool<DB> {
     pub async fn acquire(&self) -> Result<DbConn<DB>, Error> {
         let shared = &self.shared;
         shared.start_reaper();
-        #[cfg(feature = "sqlite")]
-        shared.start_checkpointer();
         let deadline = tokio::time::Instant::now() + shared.options.acquire_timeout;
         // From here `conn` holds the permit and gives it back on drop.
         let mut conn = match shared.here() {
@@ -729,6 +727,9 @@ impl<DB: Database> DbPool<DB> {
                     _counted: counted,
                 });
                 conn.state = State::Clean;
+                // Only now: the first connection must switch the file to WAL alone.
+                #[cfg(feature = "sqlite")]
+                shared.start_checkpointer();
                 return Ok(conn);
             };
             if shared.expired(&idle) {
@@ -754,6 +755,8 @@ impl<DB: Database> DbPool<DB> {
                 }
             }
             conn.state = State::Clean;
+            #[cfg(feature = "sqlite")]
+            shared.start_checkpointer();
             return Ok(conn);
         }
     }
@@ -2163,6 +2166,28 @@ mod tests {
             wal = wal_len(dir.path());
         }
         assert!(wal < 1 << 20, "WAL still {wal} bytes once the reader left");
+        pool.close().await;
+    }
+
+    /// The first connection switches the file to WAL alone: a checkpoint
+    /// connection beside it makes that fail with "database is locked".
+    #[tokio::test]
+    async fn the_checkpointer_waits_for_the_first_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("later");
+        let url = format!("sqlite://{}", sub.join("w.db").display());
+        let pool = SqlitePoolOptions::new()
+            .checkpoint_plan(plan(20, 0, u64::MAX, 1000))
+            .connect_lazy_with(crate::sql::pool::sqlite_connect_options(&url).unwrap());
+        let started = || {
+            let wal = pool.shared.wal.as_ref().unwrap();
+            wal.started.load(Ordering::Relaxed)
+        };
+        assert!(pool.acquire().await.is_err(), "connected without a folder");
+        assert!(!started(), "started before any connection was open");
+        fs::create_dir(&sub).unwrap();
+        drop(pool.acquire().await.unwrap());
+        assert!(started(), "never started");
         pool.close().await;
     }
 
