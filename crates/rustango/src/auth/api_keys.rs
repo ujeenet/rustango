@@ -34,8 +34,8 @@
 #![allow(clippy::disallowed_methods)]
 
 use crate::auth::passwords;
+use crate::crypto::random::os_fill;
 use crate::hex;
-use rand::{rngs::OsRng, RngCore};
 use std::fmt;
 
 use crate::auth::passwords::PasswordError;
@@ -118,13 +118,13 @@ pub async fn generate_key_async() -> Result<NewApiKey, ApiKeyError> {
     })
 }
 
-/// A fresh `(prefix, secret)` pair from `OsRng`: the secret is a
+/// A fresh `(prefix, secret)` pair from the OS random source: the secret is a
 /// bearer credential, so it needs a cryptographic source.
 fn new_token() -> (String, String) {
     let mut prefix_bytes: [u8; 4] = [0; 4];
-    OsRng.fill_bytes(&mut prefix_bytes);
+    os_fill(&mut prefix_bytes);
     let mut secret_bytes: [u8; 16] = [0; 16];
-    OsRng.fill_bytes(&mut secret_bytes);
+    os_fill(&mut secret_bytes);
     (
         hex::hex_encode(&prefix_bytes),
         hex::hex_encode(&secret_bytes),

@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- Dependencies: `redis` 1.8 and `rand` 0.10. Cache timeouts and retries stay as they were.
+
 ## [0.99.5] — 2026-12-31
 
 ### Added

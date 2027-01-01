@@ -17,6 +17,7 @@
 use super::types::{codes, JsonRpcError, JsonRpcResponse};
 use crate::auth::signed_cookie::SessionSecret;
 use crate::auth::{bearer, signed_cookie};
+use crate::crypto::random::os_fill;
 use crate::tenancy;
 use std::collections::HashMap;
 use std::future::Future;
@@ -859,7 +860,6 @@ fn agent_secret(raw: Option<&str>, tier: &str, disk: &Path) -> Vec<u8> {
         // Warns itself when `raw` is set but unusable.
         return SessionSecret::from_raw_or_disk(raw, disk).key().to_vec();
     }
-    use rand::RngCore;
     match unusable {
         Some(e) => tracing::warn!(
             target: "rustango::mcp::auth", reason = %e,
@@ -874,7 +874,7 @@ fn agent_secret(raw: Option<&str>, tier: &str, disk: &Path) -> Vec<u8> {
         ),
     }
     let mut key = vec![0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut key);
+    os_fill(&mut key);
     key
 }
 

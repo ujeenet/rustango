@@ -48,6 +48,7 @@
 //! ```
 
 use crate::cache::keyspace::KeySpace;
+use crate::crypto::random::os_fill;
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::fmt;
@@ -774,14 +775,11 @@ fn public_key(id: &str) -> String {
 }
 
 /// Make a 32-character base64url session ID with 192 bits of entropy,
-/// above the 128 bits usually recommended. It draws from the OS CSPRNG
-/// ([`rand::rngs::OsRng`]), not `thread_rng`, because a session ID is
-/// an authentication secret.
+/// above the 128 bits usually recommended, from the OS random source.
 fn generate_id() -> String {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    use rand::{rngs::OsRng, RngCore};
     let mut buf = [0u8; ID_BYTES];
-    OsRng.fill_bytes(&mut buf);
+    os_fill(&mut buf);
     URL_SAFE_NO_PAD.encode(buf)
 }
 

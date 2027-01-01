@@ -16,20 +16,20 @@ use rustango::middleware::tracing_layer::TracingLayer;
 use tower::ServiceExt as _;
 
 fn http_layers(c: &mut Criterion) {
-    // The nonce and request id draw from `thread_rng`.
-    c.bench_function("thread_rng_16", |b| {
-        use rand::RngCore as _;
+    // The nonce and request id draw from `rand::rng`.
+    c.bench_function("rand_rng_16", |b| {
+        use rand::Rng as _;
         b.iter(|| {
             let mut buf = [0u8; 16];
-            rand::thread_rng().fill_bytes(&mut buf);
+            rand::rng().fill_bytes(&mut buf);
             std::hint::black_box(buf)
         });
     });
     c.bench_function("os_rng_16_baseline", |b| {
-        use rand::RngCore as _;
+        use rand::TryRng as _;
         b.iter(|| {
             let mut buf = [0u8; 16];
-            rand::rngs::OsRng.fill_bytes(&mut buf);
+            rand::rngs::SysRng.try_fill_bytes(&mut buf).unwrap();
             std::hint::black_box(buf)
         });
     });

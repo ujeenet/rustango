@@ -27,7 +27,7 @@ use super::{Cache, CacheError};
 
 /// Retries after a failed connect attempt, each at most a ~1 s (jittered) wait.
 const CONNECT_RETRIES: usize = 2;
-const RETRY_MAX_DELAY_MS: u64 = 1_000;
+const RETRY_MAX_DELAY: Duration = Duration::from_secs(1);
 
 /// How long one connect attempt and one command may take. Never unbounded:
 /// a stalled Redis would hang every cache call for minutes of TCP retries.
@@ -55,14 +55,14 @@ impl Default for RedisTimeouts {
     }
 }
 
-/// redis 0.27 otherwise backs off up to 60 s between 6 retries, and a
-/// call waits on the reconnect: minutes of stall per outage.
+/// By default redis doubles the wait between 6 retries, and a call waits on
+/// the reconnect: a long stall per outage.
 fn manager_config(timeouts: RedisTimeouts) -> redis::aio::ConnectionManagerConfig {
     redis::aio::ConnectionManagerConfig::new()
-        .set_connection_timeout(timeouts.connect)
-        .set_response_timeout(timeouts.response)
+        .set_connection_timeout(Some(timeouts.connect))
+        .set_response_timeout(Some(timeouts.response))
         .set_number_of_retries(CONNECT_RETRIES)
-        .set_max_delay(RETRY_MAX_DELAY_MS)
+        .set_max_delay(RETRY_MAX_DELAY)
 }
 
 /// Async cache backed by Redis.
@@ -582,9 +582,11 @@ mod tests {
     #[test]
     fn manager_config_caps_retries_and_backoff() {
         let t = Duration::from_millis(100);
-        let config = format!("{:?}", manager_config(RedisTimeouts::new(t, t)));
-        assert!(config.contains("number_of_retries: 2"), "{config}");
-        assert!(config.contains("max_delay: Some(1000)"), "{config}");
+        let config = manager_config(RedisTimeouts::new(t, t));
+        assert_eq!(config.number_of_retries(), 2);
+        assert_eq!(config.max_delay(), Some(Duration::from_secs(1)));
+        assert_eq!(config.connection_timeout(), Some(t));
+        assert_eq!(config.response_timeout(), Some(t));
     }
 
     /// Reads RESP commands and answers them, recording each one.

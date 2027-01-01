@@ -6,7 +6,7 @@
 //! and email verification codes.
 //!
 //! Both generators here are cryptographically secure. Bulk fills use
-//! `OsRng`; per-character draws use `rand::thread_rng` (ChaCha12,
+//! the OS source; per-character draws use `rand::rng` (ChaCha12,
 //! seeded and reseeded from the OS) to avoid one syscall per
 //! character. Never swap either for a fast, non-crypto PRNG.
 //!
@@ -41,14 +41,25 @@
 //! `get_random_string_default(N)` uses the mixed-case alphanumeric
 //! alphabet, [`ALPHANUM_CHARS`](crate::crypto::random::ALPHANUM_CHARS).
 
-use rand::{Rng, RngCore};
+use rand::rngs::SysRng;
+use rand::{RngExt as _, TryRng as _};
+
+/// Fill `buf` from the OS random source: for keys, tokens and ids that must not be guessed.
+///
+/// # Panics
+/// If the OS gives no random bytes: no secret is safe then.
+pub(crate) fn os_fill(buf: &mut [u8]) {
+    SysRng
+        .try_fill_bytes(buf)
+        .expect("the OS random source answers");
+}
 
 /// Mixed-case ASCII letters and digits — the default
 /// `get_random_string` alphabet.
 pub const ALPHANUM_CHARS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 /// Return a uniformly random string of `length` characters chosen
-/// from `allowed_chars`. Backed by `rand::thread_rng`, a CSPRNG
+/// from `allowed_chars`. Backed by `rand::rng`, a CSPRNG
 /// seeded from the OS, so it is safe for security tokens.
 ///
 /// Pass any of [`ALPHANUM_CHARS`], [`URL_SAFE_CHARS`],
@@ -72,9 +83,9 @@ pub fn get_random_string(length: usize, allowed_chars: &str) -> String {
         "get_random_string requires a non-empty `allowed_chars` alphabet"
     );
     let chars: Vec<char> = allowed_chars.chars().collect();
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     (0..length)
-        .map(|_| chars[rng.gen_range(0..chars.len())])
+        .map(|_| chars[rng.random_range(0..chars.len())])
         .collect()
 }
 
@@ -111,7 +122,7 @@ pub const LETTERS_CHARS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTU
 
 /// URL-safe random token of `length` characters, 6 bits of entropy
 /// each. Same result as `get_random_string(length, URL_SAFE_CHARS)`,
-/// but faster: it masks raw `OsRng` bytes instead of indexing chars.
+/// but faster: it masks raw OS bytes instead of indexing chars.
 ///
 /// 32 chars gives 192 bits, well past the 128-bit target for session
 /// and reset URLs.
@@ -127,7 +138,7 @@ pub const LETTERS_CHARS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTU
 #[must_use]
 pub fn get_random_token_urlsafe(length: usize) -> String {
     let mut buf = vec![0u8; length];
-    rand::rngs::OsRng.fill_bytes(&mut buf);
+    os_fill(&mut buf);
     let alphabet: Vec<char> = URL_SAFE_CHARS.chars().collect();
     buf.into_iter()
         // 64-char alphabet → 6 bits → mask off the top 2 bits.
@@ -230,7 +241,7 @@ pub fn random_digits(length: usize) -> String {
 /// `bytes` random bytes as unpadded base64url, for per-request values
 /// such as CSP nonces and request ids.
 ///
-/// Draws from `rand::thread_rng` (`ChaCha12`, seeded and reseeded from
+/// Draws from `rand::rng` (`ChaCha12`, seeded and reseeded from
 /// the OS), so a busy server makes no syscall per value.
 #[cfg(any(feature = "_http_layers", feature = "csp-nonce"))]
 #[must_use]
@@ -244,7 +255,7 @@ pub(crate) fn token_b64url(bytes: usize) -> String {
         heap = vec![0u8; bytes];
         &mut heap[..]
     };
-    rand::thread_rng().fill_bytes(buf);
+    rand::Rng::fill_bytes(&mut rand::rng(), buf);
     URL_SAFE_NO_PAD.encode(buf)
 }
 

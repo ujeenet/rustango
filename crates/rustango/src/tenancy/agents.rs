@@ -16,6 +16,7 @@
 use super::error::TenancyError;
 use super::password;
 use crate::core::tenant::TenantSlug;
+use crate::crypto::random::os_fill;
 use crate::mcp::cluster::{changed, Kind};
 use crate::{hex, sql};
 use chrono::{DateTime, Utc};
@@ -179,14 +180,11 @@ crate::sql::retry_error!(AgentError, [Db, Tenancy], driver Driver);
 /// hashed with [`crate::tenancy::password::hash_async`]. No `api_keys` feature
 /// needed (the framework's own argon2id is always on with `tenancy`).
 async fn generate_credential() -> Result<(String, String, String), AgentError> {
-    use rand::rngs::OsRng;
-    use rand::RngCore;
-
     let mut prefix_bytes = [0u8; 4];
-    OsRng.fill_bytes(&mut prefix_bytes);
+    os_fill(&mut prefix_bytes);
     let prefix = hex::hex_encode(&prefix_bytes);
     let mut secret_bytes = [0u8; 16];
-    OsRng.fill_bytes(&mut secret_bytes);
+    os_fill(&mut secret_bytes);
     let secret = hex::hex_encode(&secret_bytes);
     let hash = password::hash_async(&secret)
         .await
@@ -1125,12 +1123,10 @@ async fn fetch_user(pool: &Pool, user_id: i64) -> Result<Option<User>, AgentErro
 /// Allocate a per-tenant-unique agent name for `user_id`'s new key.
 async fn unique_key_name(pool: &Pool, user_id: i64) -> Result<String, AgentError> {
     use crate::sql::FetcherPool as _;
-    use rand::rngs::OsRng;
-    use rand::RngCore;
 
     for _ in 0..6 {
         let mut b = [0u8; 5];
-        OsRng.fill_bytes(&mut b);
+        os_fill(&mut b);
         let name = format!("uk_{user_id}_{}", hex::hex_encode(&b));
         let taken: Vec<Agent> = Agent::objects()
             .filter("name", name.clone())

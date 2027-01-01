@@ -56,16 +56,11 @@ impl TryFrom<Vec<u8>> for TotpSecret {
 impl TotpSecret {
     /// Generate a 20-byte random secret, the RFC 4226 minimum.
     ///
-    /// It uses [`rand::rngs::OsRng`], the OS random source, not
-    /// `thread_rng`. `thread_rng` is a userspace PRNG and is not
-    /// guaranteed to be safe for key material on every platform. The
-    /// rest of the framework's crypto code uses `OsRng` too.
+    /// It comes from the OS random source, like every key and token here.
     #[must_use]
     pub fn generate() -> Self {
-        use rand::rngs::OsRng;
-        use rand::RngCore;
         let mut bytes = vec![0u8; 20];
-        OsRng.fill_bytes(&mut bytes);
+        os_fill(&mut bytes);
         Self(bytes)
     }
 
@@ -290,6 +285,7 @@ fn base32_decode(input: &str) -> Option<Vec<u8>> {
 // The otpauth label and issuer use the RFC 3986 unreserved set, so
 // route through the shared `crate::http::url_codec::url_encode`.
 use crate::core::clock;
+use crate::crypto::random::os_fill;
 use crate::http::url_codec::url_encode;
 use std::fmt;
 
