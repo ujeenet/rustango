@@ -4612,6 +4612,16 @@ fn write_window_expr(b: &mut Sql<'_>, w: &WindowExpr) -> Result<(), SqlError> {
     let start = b.sql.len();
     let p0 = b.params.len();
     write_window_call(b, w)?;
+    // The same value kind as the plain total.
+    let total = match w.kind {
+        WindowFn::Sum => Some(AggFunc::Sum),
+        WindowFn::Avg => Some(AggFunc::Avg),
+        _ => None,
+    };
+    if let Some(kind) = total.and_then(|f| aggregate_cast_kind(b, f, w.args.first())) {
+        let written = b.sql.split_off(start);
+        b.sql.push_str(&apply_agg_cast(b.d, kind, &written));
+    }
     if b.d.kind() == DialectKind::Mysql {
         write_mariadb_lag_default(b, w, start, p0)?;
     }

@@ -87,14 +87,6 @@ mod scenarios {
         match row.get(key) {
             Some(SqlValue::I64(n)) => *n,
             Some(SqlValue::I32(n)) => i64::from(*n),
-            // SUM over a BIGINT column widens per dialect: PG → NUMERIC,
-            // MySQL → DECIMAL, SQLite → INTEGER. Normalize for assertions.
-            Some(SqlValue::F64(f)) => *f as i64,
-            Some(SqlValue::Decimal(d)) => d
-                .to_string()
-                .parse::<f64>()
-                .unwrap_or_else(|_| panic!("unparseable decimal at `{key}`: {d}"))
-                as i64,
             other => panic!("expected integer at `{key}`, got {other:?}"),
         }
     }

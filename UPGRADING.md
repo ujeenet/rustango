@@ -155,6 +155,15 @@ untouched.
 
 ## 0.99.6
 
+### Windowed sums and averages change their value kind
+
+`sum_over` and `avg_over` now give what `sum` and `avg` give. On PostgreSQL
+and MySQL, a windowed sum of an integer column was a `SqlValue::Decimal` and
+is now `SqlValue::I64`; a windowed average was a `Decimal` and is now `F64`.
+On SQLite, a windowed sum of a decimal column was an `F64` and is now a
+`Decimal`. Change each `match` on these values. A windowed integer sum past
+`i64` is now an error, as a plain one is.
+
 ### Decimals in the audit log
 
 An update entry writes a `Decimal` at its declared scale, or without trailing

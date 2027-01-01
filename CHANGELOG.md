@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- `sum_over` and `avg_over` give the same value kind as `sum` and `avg` on every database: `I64`, `F64` or, for the sum of a decimal column, `Decimal`. See UPGRADING.
+
 ### Fixed
 
 - Audit log: a `Decimal` field without a declared scale is logged only when its value changed. On MySQL, each save logged it with an old value padded to 28 places.

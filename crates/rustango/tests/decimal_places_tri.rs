@@ -424,6 +424,43 @@ mod joined {
         }
     }
 
+    /// A windowed total has the value kind of the plain one, on every backend.
+    async fn windowed_totals_read_as_plain_ones(pool: &Pool) {
+        use rustango::core::window::{avg_over, sum_over};
+        let plain = Bill::objects()
+            .aggregate()
+            .annotate("s_total", sum("total").into())
+            .annotate("s_weight", sum("weight").into())
+            .annotate("s_qty", sum("qty").into())
+            .annotate("a_total", avg("total").into())
+            .annotate("a_qty", avg("qty").into());
+        let plain = plain.fetch(pool).await.expect("plain").remove(0);
+        let rows = Bill::objects()
+            .aggregate()
+            .group_by("id")
+            .group_by("total")
+            .group_by("weight")
+            .group_by("qty")
+            .annotate("s_total", sum_over("total").into())
+            .annotate("s_weight", sum_over("weight").into())
+            .annotate("s_qty", sum_over("qty").into())
+            .annotate("a_total", avg_over("total").into())
+            .annotate("a_qty", avg_over("qty").into());
+        let rows = rows.fetch(pool).await.expect("windowed");
+        assert_eq!(rows.len(), 3);
+        for r in &rows {
+            assert_eq!(text(&r["s_total"]), "13.15");
+            assert_eq!(r["s_qty"], SqlValue::I64(6));
+            for (k, v) in &plain {
+                let (a, b) = (std::mem::discriminant(&r[k]), std::mem::discriminant(v));
+                assert_eq!(a, b, "{k}: {:?} and {v:?}", r[k]);
+            }
+            close(&r["s_weight"], 2.75);
+            close(&r["a_total"], 13.15 / 3.0);
+            close(&r["a_qty"], 2.0);
+        }
+    }
+
     #[derive(Model, Debug, Clone)]
     #[rustango(table = "dec_places_wide", app = "dec_places")]
     pub struct Wide {
@@ -467,6 +504,7 @@ mod joined {
             joined_groups_and_having_keep_their_type,
             relation_totals_keep_their_type,
             a_wide_total_is_exact_or_an_error,
+            windowed_totals_read_as_plain_ones,
         ],
     }
 }

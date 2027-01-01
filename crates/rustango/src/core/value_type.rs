@@ -4,7 +4,7 @@
 use super::expr::{BinOp, Expr, ScalarFn};
 use super::funcs::DECIMAL_DIV_PLACES;
 use super::query::{AggFunc, AggregateExpr};
-use super::{DecimalSpec, FieldSchema, FieldType, SqlValue};
+use super::{DecimalSpec, FieldSchema, FieldType, SqlValue, WindowFn};
 
 /// A column's or expression's type, and the scale a sized decimal reads at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +191,10 @@ pub(crate) fn total_type(expr: &AggregateExpr, column: FindColumn<'_>) -> Option
         }
         AggregateExpr::Filtered { inner, .. } | AggregateExpr::Coalesced { inner, .. } => {
             total_type(inner, column)
+        }
+        AggregateExpr::Window(w) if w.kind == WindowFn::Sum => {
+            let t = value_type(w.args.first()?, column)?;
+            (t.ty == FieldType::Decimal).then_some(t)
         }
         _ => None,
     }
