@@ -115,14 +115,14 @@
     <p class="lead">Enter the code from your authenticator app.</p>
   </div>
   
+
   <form class="login-card" method="post" action="/admin/login">
     <input type="hidden" name="csrf_token" value="TOKEN">
     
     
     <div class="field">
       <label for="totp_code">Authenticator code</label>
-      <input id="totp_code" class="otp" type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
-             pattern="[0-9]*" maxlength="8" placeholder="123456" autofocus required>
+      <input id="totp_code" class="otp" type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" placeholder="123456" autofocus required>
     </div>
     
     

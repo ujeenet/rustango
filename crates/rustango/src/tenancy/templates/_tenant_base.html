@@ -1,0 +1,3 @@
+{# The sign-in layout under the tenant's own name. #}
+{% extends "_auth_base.html" %}
+{% block brand_name %}{{ brand_name | default(value=tenant_name) }}{% endblock brand_name %}

@@ -61,6 +61,23 @@
       }
       out.replaceChildren(el);
     }
+    // Posts one probe and shows its result in `out`; `button` waits for it.
+    async function runProbe(button, out, path, body) {
+      button.disabled = true;
+      out.textContent = "checking…";
+      try {
+        const res = await fetch(consoleUrl(path), {
+          method: "POST",
+          headers: { "X-CSRF-Token": csrfToken() },
+          body,
+        });
+        await showProbe(out, res);
+      } catch (err) {
+        out.textContent = "could not reach the console: " + err;
+      } finally {
+        button.disabled = false;
+      }
+    }
 // Delegated handlers: a strict CSP blocks inline on* attributes.
 document.addEventListener('submit',function(e){var m=e.target.getAttribute('data-confirm');if(m&&!confirm(m))e.preventDefault();});
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('button[data-confirm]');if(b&&!confirm(b.getAttribute('data-confirm')))e.preventDefault();});
@@ -217,6 +234,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
 
 <div class="alert alert-error">e</div>
 <div class="alert alert-notice">n</div>
+
 <div class="alert alert-error" id="resume-hint">A failed create left this tenant inactive.
   <a href="/op/orgs/provision/r1">Resume it from run #r1</a>.</div>
 <div class="page-actions">
@@ -383,21 +401,8 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
   // Shows the probe result in place, so an operator can check a
   // tenant without losing unsaved edits to a page reload. The URL is
   // resolved server-side and never sent here — it carries a password.
-  document.getElementById("test-connection").addEventListener("click", async (e) => {
-    const out = document.getElementById("probe-result");
-    e.target.disabled = true;
-    out.textContent = "checking…";
-    try {
-      const res = await fetch(consoleUrl("/orgs/acme/test-connection"), {
-        method: "POST",
-        headers: { "X-CSRF-Token": csrfToken() },
-      });
-      await showProbe(out, res);
-    } catch (err) {
-      out.textContent = "could not reach the console: " + err;
-    } finally {
-      e.target.disabled = false;
-    }
+  document.getElementById("test-connection").addEventListener("click", (e) => {
+    runProbe(e.target, document.getElementById("probe-result"), "/orgs/acme/test-connection");
   });
 
   // Sent by script, with the token as a header, so a refused upload shows

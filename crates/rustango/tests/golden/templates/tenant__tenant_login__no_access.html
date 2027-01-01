@@ -113,6 +113,7 @@
     <p class="lead sub">Sign in to <strong>Acme</strong></p>
   </div>
   <div class="error" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>Your account has no access to the admin. Ask your administrator for access.</span></div>
+
   
   <form class="card-form" method="post" action="/__login">
     
@@ -121,12 +122,13 @@
       <input type="text" id="username" name="username" autocomplete="username" autofocus required>
     </div>
     <div class="field">
-      <label for="password">Password</label>
-      <div class="pw-wrap">
-        <input type="password" id="password" name="password" autocomplete="current-password" required>
-        <button type="button" class="pw-toggle" data-rustango-pw-toggle aria-label="Show password" aria-pressed="false"><svg class="icon when-hidden" aria-hidden="true"><use href="#i-eye"/></svg><svg class="icon when-shown" aria-hidden="true"><use href="#i-eye-off"/></svg></button>
-      </div>
-    </div>
+  <label for="password">Password</label>
+  <div class="pw-wrap">
+    <input type="password" id="password" name="password" autocomplete="current-password" required>
+    <button type="button" class="pw-toggle" data-rustango-pw-toggle aria-label="Show password" aria-pressed="false"><svg class="icon when-hidden" aria-hidden="true"><use href="#i-eye"/></svg><svg class="icon when-shown" aria-hidden="true"><use href="#i-eye-off"/></svg></button>
+  </div>
+</div>
+
     <input type="hidden" name="next" value="/">
     
     <input type="hidden" name="_csrf" value="TOKEN">

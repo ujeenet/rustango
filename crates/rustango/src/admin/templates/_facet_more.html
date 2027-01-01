@@ -1,0 +1,3 @@
+{% if facet.more_count and facet.more_count > 0 %}
+<li class="facet-more">{% if facet.show_all_url %}<a href="{{ facet.show_all_url | safe }}">{% endif %}{% if facet.more_exact %}+{{ facet.more_count }} more{% else %}More{% endif %}&hellip;{% if facet.show_all_url %}</a>{% endif %}</li>
+{% endif %}

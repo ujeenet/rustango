@@ -155,12 +155,15 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
       
       <div class="topbar-title">
         
-<nav class="breadcrumb" aria-label="breadcrumb">
-  <ol>
-    <li><a href="/">Admin</a></li>
-  </ol>
-</nav>
+        <nav class="breadcrumb" aria-label="breadcrumb">
+          <ol>
+            <li><a href="/">Admin</a></li>
+            
 
+
+          </ol>
+        </nav>
+        
         
 <h1>Posts</h1>
 <p class="meta list-meta">
@@ -189,6 +192,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
   <a href="/admin/post/new" class="btn btn-primary btn-sm add-link"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add Post</a>
 
     
+
 
         <button type="button" class="theme-toggle" data-rustango-theme-toggle data-mode="auto" aria-label="Theme: auto. Switch theme" title="Theme: auto">
   <svg class="theme-icon theme-icon-auto" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
@@ -265,9 +269,8 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
     <label><span class="sr-only">Action</span>
       <select name="action">
         <option value="">Choose an action&hellip;</option>
-        
-        <option value="delete_selected">Delete selected</option>
-        
+<option value="delete_selected">Delete selected</option>
+
       </select>
     </label>
     <button type="submit" class="btn btn-secondary btn-sm">Apply</button>
@@ -313,9 +316,8 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
     <label><span class="sr-only">Action</span>
       <select name="action_bottom">
         <option value="">Choose an action&hellip;</option>
-        
-        <option value="delete_selected">Delete selected</option>
-        
+<option value="delete_selected">Delete selected</option>
+
       </select>
     </label>
     <button type="submit" name="_bar" value="bottom" class="btn btn-secondary btn-sm">Apply</button>
@@ -325,16 +327,24 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
 
 
 
+
+
 <div class="list-foot pager-foot">
+  
+  
   <span>Page 1</span>
+  
+  
   <nav class="pager" aria-label="Pagination">
   
     <span class="disabled">&larr; prev</span>
   
   
+  
     <span class="disabled">next &rarr;</span>
   
   </nav>
+  
 </div>
 
 </section>
@@ -353,9 +363,10 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
       <option data-href="?author=1">alice</option>
       
     </select>
-    
-    <ul><li class="facet-more"><a href="?author__all=1">More&hellip;</a></li></ul>
-    
+    <ul>
+<li class="facet-more"><a href="?author__all=1">More&hellip;</a></li>
+
+</ul>
     
   </section>
   
@@ -363,15 +374,17 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
     <h4>status</h4>
     
     <ul>
-    
-      <li>
-        <a href="?status=live">live</a>
-      </li>
-    
-    
-      <li class="facet-more">+2 more&hellip;</li>
-    
-    </ul>
+
+  <li>
+    <a href="?status=live">live</a>
+  </li>
+
+
+<li class="facet-more">+2 more&hellip;</li>
+
+
+</ul>
+
     
   </section>
   

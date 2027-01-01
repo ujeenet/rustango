@@ -5,12 +5,7 @@
 <p class="lead">Registry-scoped administrators. Every operator can
 reach every tenant, so this list is the console's access control.</p>
 
-{% if error %}
-<div class="alert alert-error">{{ error }}</div>
-{% endif %}
-{% if notice %}
-<div class="alert alert-notice">{{ notice }}</div>
-{% endif %}
+{% include "_op_messages.html" %}
 
 {#- Shown once, on the response to the POST that made it. It never
     travels through a redirect, so it stays out of the URL bar, the

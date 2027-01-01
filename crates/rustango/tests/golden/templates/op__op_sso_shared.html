@@ -61,6 +61,23 @@
       }
       out.replaceChildren(el);
     }
+    // Posts one probe and shows its result in `out`; `button` waits for it.
+    async function runProbe(button, out, path, body) {
+      button.disabled = true;
+      out.textContent = "checking…";
+      try {
+        const res = await fetch(consoleUrl(path), {
+          method: "POST",
+          headers: { "X-CSRF-Token": csrfToken() },
+          body,
+        });
+        await showProbe(out, res);
+      } catch (err) {
+        out.textContent = "could not reach the console: " + err;
+      } finally {
+        button.disabled = false;
+      }
+    }
 // Delegated handlers: a strict CSP blocks inline on* attributes.
 document.addEventListener('submit',function(e){var m=e.target.getAttribute('data-confirm');if(m&&!confirm(m))e.preventDefault();});
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('button[data-confirm]');if(b&&!confirm(b.getAttribute('data-confirm')))e.preventDefault();});
@@ -207,6 +224,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
 <h1>Shared SSO providers</h1>
 <div class="alert alert-error">e</div>
 <div class="alert alert-notice">n</div>
+
 
 <p>OpenID Connect and social login providers offered on <strong>every</strong>
 tenant's login page. A tenant can add its own providers from its admin; on a

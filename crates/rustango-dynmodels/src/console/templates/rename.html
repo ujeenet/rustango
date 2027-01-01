@@ -1,4 +1,4 @@
-{% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
+{% include "error.html" %}
 <form method="post" action="{{ here }}/rename" class="change-form">
 {{ csrf | safe }}<input type="hidden" name="version" value="{{ version }}">
 <div class="record-main">

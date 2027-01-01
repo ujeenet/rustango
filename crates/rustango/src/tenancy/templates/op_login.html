@@ -6,20 +6,14 @@
     <h1>Sign in</h1>
     <p class="lead sub">{% if brand_tagline %}{{ brand_tagline }}{% else %}Operator console{% endif %}</p>
   </div>
-  {% if error %}<div class="error" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>{{ error }}</span></div>{% endif %}
+  {% include "_login_error.html" %}
   <form class="card-form" method="post" action="{{ console_prefix }}/login">
     {{ csrf_input | default(value='') | safe }}
     <div class="field">
       <label for="username">Username</label>
       <input type="text" id="username" name="username" autocomplete="username"{% if username %} value="{{ username }}"{% else %} autofocus{% endif %} required>
     </div>
-    <div class="field">
-      <label for="password">Password</label>
-      <div class="pw-wrap">
-        <input type="password" id="password" name="password" autocomplete="current-password"{% if username %} autofocus{% endif %} required>
-        <button type="button" class="pw-toggle" data-rustango-pw-toggle aria-label="Show password" aria-pressed="false"><svg class="icon when-hidden" aria-hidden="true"><use href="#i-eye"/></svg><svg class="icon when-shown" aria-hidden="true"><use href="#i-eye-off"/></svg></button>
-      </div>
-    </div>
+    {% include "_password_field.html" %}
     <input type="hidden" name="next" value="{{ next }}">
     <button type="submit" class="btn btn-primary btn-block">Sign in</button>
   </form>

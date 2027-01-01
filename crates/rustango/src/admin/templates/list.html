@@ -1,12 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ model.label_plural | default(value=model.name) }} — rustango admin{% endblock title %}
-{% block breadcrumbs %}
-<nav class="breadcrumb" aria-label="breadcrumb">
-  <ol>
-    <li><a href="{{ admin_home }}">{{ admin_title }}</a></li>{% if lister is defined and lister %}<li><a href="{{ admin_prefix }}/{{ lister.table }}">{{ lister.label }}</a></li>{% endif %}
-  </ol>
-</nav>
-{% endblock breadcrumbs %}
+{% block crumbs %}{% include "_lister_crumb.html" %}{% endblock crumbs %}
 {% block page_title %}
 <h1>{{ model.label_plural | default(value=model.name) }}</h1>
 <p class="meta list-meta">
@@ -48,9 +42,7 @@
 {% if can_add %}
   <a href="{{ admin_prefix }}/{{ model.table }}/new" class="btn btn-primary btn-sm add-link"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add {{ model.label | default(value=model.name) }}</a>
 {% endif %}
-    {% for link in view_links | default(value=[]) %}
-    <a class="btn btn-ghost btn-sm view-link" href="{{ link.url }}">{{ link.label }}</a>
-    {% endfor %}
+    {% include "_view_links.html" %}
 {% endblock topbar_actions %}
 {% block body %}
 {% set selectable = actions and actions | length > 0 %}
@@ -128,10 +120,7 @@
     <span class="bulk-count" data-rustango-bulk-count aria-live="polite">Select rows to act on</span>
     <label><span class="sr-only">Action</span>
       <select name="action">
-        <option value="">Choose an action&hellip;</option>
-        {% for a in actions %}
-        <option value="{{ a.name }}">{{ a.label }}</option>
-        {% endfor %}
+        {% include "_action_options.html" %}
       </select>
     </label>
     <button type="submit" class="btn btn-secondary btn-sm">Apply</button>
@@ -168,10 +157,7 @@
   <div class="bulk-bar action-bar action-bar-bottom" role="region" aria-label="Bulk actions">
     <label><span class="sr-only">Action</span>
       <select name="action_bottom">
-        <option value="">Choose an action&hellip;</option>
-        {% for a in actions %}
-        <option value="{{ a.name }}">{{ a.label }}</option>
-        {% endfor %}
+        {% include "_action_options.html" %}
       </select>
     </label>
     <button type="submit" name="_bar" value="bottom" class="btn btn-secondary btn-sm">Apply</button>
@@ -180,34 +166,26 @@
 </form>
 {% endif %}
 
-{% if count_skipped or count_capped %}
+{# Without a total there are only the two steps. #}
+{% set no_total = count_skipped or count_capped %}
+{% if no_total or rows | length > 0 %}
 <div class="list-foot pager-foot">
+  {% if no_total %}
+  {% set more = has_next %}
   <span>Page {{ page }}</span>
-  <nav class="pager" aria-label="Pagination">
-  {% if page > 1 %}
-    <a rel="prev" href="{{ admin_prefix }}/{{ model.table }}?page={{ page - 1 }}{{ pager_suffix | safe }}">&larr; prev</a>
   {% else %}
-    <span class="disabled">&larr; prev</span>
-  {% endif %}
-  {% if has_next %}
-    <a rel="next" href="{{ admin_prefix }}/{{ model.table }}?page={{ page + 1 }}{{ pager_suffix | safe }}">next &rarr;</a>
-  {% else %}
-    <span class="disabled">next &rarr;</span>
-  {% endif %}
-  </nav>
-</div>
-{% elif rows | length > 0 %}
-<div class="list-foot pager-foot">
+  {% set more = page < last_page %}
   <span>Showing <b>{{ first_row }}&ndash;{{ last_row }}</b> of <b>{{ total }}</b>{% if last_page > 1 %} &middot; Page {{ page }} of {{ last_page }}{% endif %}</span>
-  {% if last_page > 1 %}
+  {% endif %}
+  {% if no_total or last_page > 1 %}
   <nav class="pager" aria-label="Pagination">
   {% if page > 1 %}
     <a rel="prev" href="{{ admin_prefix }}/{{ model.table }}?page={{ page - 1 }}{{ pager_suffix | safe }}">&larr; prev</a>
   {% else %}
     <span class="disabled">&larr; prev</span>
   {% endif %}
-  {% for p in pages %}{% if p.gap %}<span class="gap">&hellip;</span>{% elif p.current %}<span aria-current="page">{{ p.n }}</span>{% else %}<a href="{{ p.url }}">{{ p.n }}</a>{% endif %}{% endfor %}
-  {% if page < last_page %}
+  {% if not no_total %}{% for p in pages %}{% if p.gap %}<span class="gap">&hellip;</span>{% elif p.current %}<span aria-current="page">{{ p.n }}</span>{% else %}<a href="{{ p.url }}">{{ p.n }}</a>{% endif %}{% endfor %}{% endif %}
+  {% if more %}
     <a rel="next" href="{{ admin_prefix }}/{{ model.table }}?page={{ page + 1 }}{{ pager_suffix | safe }}">next &rarr;</a>
   {% else %}
     <span class="disabled">next &rarr;</span>
@@ -244,20 +222,9 @@
       <option data-href="{{ v.toggle_url | safe }}"{% if v.active %} selected{% endif %}>{{ v.display | safe }}{% if facet.counted %} ({{ v.count }}){% endif %}</option>
       {% endfor %}
     </select>
-    {% if facet.more_count and facet.more_count > 0 %}
-    <ul><li class="facet-more">{% if facet.show_all_url %}<a href="{{ facet.show_all_url | safe }}">{% if facet.more_exact %}+{{ facet.more_count }} more{% else %}More{% endif %}&hellip;</a>{% else %}{% if facet.more_exact %}+{{ facet.more_count }} more{% else %}More{% endif %}&hellip;{% endif %}</li></ul>
-    {% endif %}
+    {% if facet.more_count and facet.more_count > 0 %}<ul>{% include "_facet_more.html" %}</ul>{% endif %}
     {% else %}
-    <ul>
-    {% for v in facet.values %}
-      <li>
-        <a href="{{ v.toggle_url | safe }}"{% if v.active %} class="active" aria-current="true"{% endif %}>{{ v.display | safe }}{% if facet.counted %}<span class="count">{{ v.count }}</span>{% endif %}</a>
-      </li>
-    {% endfor %}
-    {% if facet.more_count and facet.more_count > 0 %}
-      <li class="facet-more">{% if facet.show_all_url %}<a href="{{ facet.show_all_url | safe }}">{% if facet.more_exact %}+{{ facet.more_count }} more{% else %}More{% endif %}&hellip;</a>{% else %}{% if facet.more_exact %}+{{ facet.more_count }} more{% else %}More{% endif %}&hellip;{% endif %}</li>
-    {% endif %}
-    </ul>
+    {% include "_facet_values.html" %}
     {% endif %}
   </section>
   {% endfor %}

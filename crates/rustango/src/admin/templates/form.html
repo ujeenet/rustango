@@ -1,14 +1,9 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} — rustango admin{% endblock title %}
-{% block breadcrumbs %}
-<nav class="breadcrumb" aria-label="breadcrumb">
-  <ol>
-    <li><a href="{{ admin_home }}">{{ admin_title }}</a></li>{% if lister is defined and lister %}<li><a href="{{ admin_prefix }}/{{ lister.table }}">{{ lister.label }}</a></li>{% endif %}
-    <li><a href="{{ admin_prefix }}/{{ model.table }}">{{ model.label_plural | default(value=model.name) }}</a></li>
-    {% if edit_pk %}<li><a href="{{ admin_prefix }}/{{ model.table }}/{{ edit_pk_path }}">#{{ edit_pk }}</a></li>{% endif %}
-  </ol>
-</nav>
-{% endblock breadcrumbs %}
+{% block crumbs %}
+{% include "_model_crumb.html" %}
+{% if edit_pk %}<li><a href="{{ admin_prefix }}/{{ model.table }}/{{ edit_pk_path }}">#{{ edit_pk }}</a></li>{% endif %}
+{% endblock crumbs %}
 {% block page_title %}
 <h1>{{ title }}</h1>
 <p class="meta">{% if edit_pk %}<span class="mono">#{{ edit_pk }}</span><span class="sep" aria-hidden="true">&middot;</span>{% endif %}<code>{{ model.table }}</code></p>

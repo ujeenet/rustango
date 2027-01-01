@@ -115,6 +115,7 @@
     <p class="lead sub">Ops</p>
   </div>
   <div class="error" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>Bad</span></div>
+
   <form class="card-form" method="post" action="/op/login">
     <input type="hidden" name="csrf_token" value="TOKEN">
     <div class="field">
@@ -122,12 +123,13 @@
       <input type="text" id="username" name="username" autocomplete="username" autofocus required>
     </div>
     <div class="field">
-      <label for="password">Password</label>
-      <div class="pw-wrap">
-        <input type="password" id="password" name="password" autocomplete="current-password" required>
-        <button type="button" class="pw-toggle" data-rustango-pw-toggle aria-label="Show password" aria-pressed="false"><svg class="icon when-hidden" aria-hidden="true"><use href="#i-eye"/></svg><svg class="icon when-shown" aria-hidden="true"><use href="#i-eye-off"/></svg></button>
-      </div>
-    </div>
+  <label for="password">Password</label>
+  <div class="pw-wrap">
+    <input type="password" id="password" name="password" autocomplete="current-password" required>
+    <button type="button" class="pw-toggle" data-rustango-pw-toggle aria-label="Show password" aria-pressed="false"><svg class="icon when-hidden" aria-hidden="true"><use href="#i-eye"/></svg><svg class="icon when-shown" aria-hidden="true"><use href="#i-eye-off"/></svg></button>
+  </div>
+</div>
+
     <input type="hidden" name="next" value="/op/">
     <button type="submit" class="btn btn-primary btn-block">Sign in</button>
   </form>

@@ -2,8 +2,7 @@
 {% block title %}Shared SSO providers — {{ brand_name | default(value='Rustango Operator Console') }}{% endblock %}
 {% block content %}
 <h1>Shared SSO providers</h1>
-{% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
-{% if notice %}<div class="alert alert-notice">{{ notice }}</div>{% endif %}
+{% include "_op_messages.html" %}
 
 <p>OpenID Connect and social login providers offered on <strong>every</strong>
 tenant's login page. A tenant can add its own providers from its admin; on a

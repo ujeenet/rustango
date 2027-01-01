@@ -1,4 +1,4 @@
-{% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
+{% include "error.html" %}
 {% if used_by | length > 0 %}
 <div class="alert alert-warning" role="alert"><div><p><strong>This column is still used, so it cannot be dropped.</strong> First drop these, on the page of the table:</p>
 <ul>{% for u in used_by %}<li>{{ u }}</li>{% endfor %}</ul></div></div>

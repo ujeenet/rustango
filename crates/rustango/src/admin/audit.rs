@@ -407,6 +407,7 @@ pub(crate) async fn audit_log_view(
             "title": title,
             "counted": facets_counted,
             "values": values,
+            "more_exact": true,
             "more_count": more_count,
             "show_all_url": show_all_url,
         }));

@@ -1,21 +1,18 @@
-{% extends "_auth_base.html" %}
+{% extends "_tenant_base.html" %}
 {% block title %}Two-factor sign-in — {{ brand_name | default(value=tenant_name) }}{% endblock title %}
-{% block brand_name %}{{ brand_name | default(value=tenant_name) }}{% endblock brand_name %}
 {% block main %}
   <div>
     <h1>Two-factor sign-in</h1>
     <p class="lead sub">For <strong>{{ username }}</strong> at <strong>{{ tenant_name | default(value=tenant_slug) }}</strong></p>
   </div>
-  {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
-  {% if success %}<div class="flash success" role="status">{{ success }}</div>{% endif %}
+  {% include "_tenant_messages.html" %}
   {% if enabled %}
   <p class="sub">Signing in asks for a code from your authenticator app after the password or SSO.</p>
   <form class="card" method="post" action="{{ disable_url }}">
     {% if csrf_token %}<input type="hidden" name="_csrf" value="{{ csrf_token }}">{% endif %}
     <div class="field">
       <label for="totp_code">Current code</label>
-      <input type="text" id="totp_code" name="totp_code" inputmode="numeric"
-             autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" required>
+      <input id="totp_code" {% include "_totp_attrs.html" %} required>
     </div>
     <button type="submit" class="btn btn-secondary btn-block">Turn off</button>
   </form>
@@ -34,8 +31,7 @@
     {% if csrf_token %}<input type="hidden" name="_csrf" value="{{ csrf_token }}">{% endif %}
     <div class="field">
       <label for="totp_code">Code</label>
-      <input type="text" id="totp_code" name="totp_code" inputmode="numeric"
-             autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" autofocus required>
+      <input id="totp_code" {% include "_totp_attrs.html" %} autofocus required>
     </div>
     <button type="submit" class="btn btn-primary btn-block">Turn on</button>
   </form>

@@ -188,6 +188,30 @@ pub(crate) const TENANT_TEMPLATES: &[(&str, &str)] = &[
         include_str!("../admin/templates/_theme_toggle.html"),
     ),
     (
+        "_password_field.html",
+        include_str!("../admin/templates/_password_field.html"),
+    ),
+    (
+        "_sso_buttons.html",
+        include_str!("../admin/templates/_sso_buttons.html"),
+    ),
+    (
+        "_login_error.html",
+        include_str!("../admin/templates/_login_error.html"),
+    ),
+    (
+        "_totp_attrs.html",
+        include_str!("../admin/templates/_totp_attrs.html"),
+    ),
+    (
+        "_tenant_base.html",
+        include_str!("templates/_tenant_base.html"),
+    ),
+    (
+        "_tenant_messages.html",
+        include_str!("templates/_tenant_messages.html"),
+    ),
+    (
         "tenant_login.html",
         include_str!("templates/tenant_login.html"),
     ),

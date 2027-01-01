@@ -113,7 +113,8 @@
     <h1>Sign in</h1>
     <p class="lead">Sign in to Admin.</p>
   </div>
-  <p class="error" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>Bad credentials</span></p>
+  <div class="error" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>Bad credentials</span></div>
+
   <form class="login-card" method="post" action="/admin/login">
     <input type="hidden" name="csrf_token" value="TOKEN">
     <input type="hidden" name="next" value="/admin/">
@@ -123,18 +124,18 @@
       <input id="username" type="text" name="username" autocomplete="username" value="ann" required>
     </div>
     <div class="field">
-      <label for="password">Password</label>
-      <div class="pw-wrap">
-        <input id="password" type="password" name="password" autocomplete="current-password" autofocus required>
-        <button type="button" class="pw-toggle" data-rustango-pw-toggle aria-label="Show password" aria-pressed="false"><svg class="icon when-hidden" aria-hidden="true"><use href="#i-eye"/></svg><svg class="icon when-shown" aria-hidden="true"><use href="#i-eye-off"/></svg></button>
-      </div>
-    </div>
+  <label for="password">Password</label>
+  <div class="pw-wrap">
+    <input type="password" id="password" name="password" autocomplete="current-password" autofocus required>
+    <button type="button" class="pw-toggle" data-rustango-pw-toggle aria-label="Show password" aria-pressed="false"><svg class="icon when-hidden" aria-hidden="true"><use href="#i-eye"/></svg><svg class="icon when-shown" aria-hidden="true"><use href="#i-eye-off"/></svg></button>
+  </div>
+</div>
+
     
     
     <div class="field">
       <label for="totp_code">Authenticator code <span class="hint">(if two-factor is enabled)</span></label>
-      <input id="totp_code" class="otp" type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
-             pattern="[0-9]*" maxlength="8" placeholder="123456">
+      <input id="totp_code" class="otp" type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" placeholder="123456">
     </div>
     
     <button type="submit" class="btn btn-primary btn-block">Sign in</button>
@@ -142,10 +143,11 @@
   
   <div class="sso-divider divider"><span>or</span></div>
   <div class="sso-list">
-  
-  <a class="sso-button btn btn-secondary" href="/sso/x"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-key"/></svg>Corp SSO</a>
-  
-  </div>
+
+<a class="sso-button btn btn-secondary" href="/sso/x"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-key"/></svg>Corp SSO</a>
+
+</div>
+
   
 
     </div>

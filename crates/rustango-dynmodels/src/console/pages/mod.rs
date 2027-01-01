@@ -561,7 +561,11 @@ fn fill(name: &str, values: &Value) -> Result<String, tera::Error> {
             "import_columns.html",
             "import_problems.html",
             "import_status.html",
+            "error.html",
+            "line_rules.html",
+            "list_actions.html",
             "sharing.html",
+            "sharing_box.html",
             "style.html"
         ])
         .map(|()| tera)

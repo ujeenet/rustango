@@ -61,6 +61,23 @@
       }
       out.replaceChildren(el);
     }
+    // Posts one probe and shows its result in `out`; `button` waits for it.
+    async function runProbe(button, out, path, body) {
+      button.disabled = true;
+      out.textContent = "checking…";
+      try {
+        const res = await fetch(consoleUrl(path), {
+          method: "POST",
+          headers: { "X-CSRF-Token": csrfToken() },
+          body,
+        });
+        await showProbe(out, res);
+      } catch (err) {
+        out.textContent = "could not reach the console: " + err;
+      } finally {
+        button.disabled = false;
+      }
+    }
 // Delegated handlers: a strict CSP blocks inline on* attributes.
 document.addEventListener('submit',function(e){var m=e.target.getAttribute('data-confirm');if(m&&!confirm(m))e.preventDefault();});
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('button[data-confirm]');if(b&&!confirm(b.getAttribute('data-confirm')))e.preventDefault();});
@@ -517,37 +534,21 @@ connection check passes.</p>
   // Posts just the URL to the probe endpoint and shows the result in
   // place, so an operator can check a URL without losing
   // the rest of the form to a page reload.
-  document.getElementById("test-connection").addEventListener("click", async (e) => {
-    const out = document.getElementById("probe-result");
-    e.target.disabled = true;
-    out.textContent = "checking…";
-    try {
-      // Send whatever the operator actually supplied. When it is a
-      // database *name*, the server derives the URL the same way the
-      // submit will — so the probe tests the real target, not a
-      // different one.
-      const res = await fetch(consoleUrl("/orgs/test-connection"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          "X-CSRF-Token": csrfToken(),
-        },
-        body: new URLSearchParams({
-          storage_mode: mode.value,
-          database_source: source(),
-          server: serverPick ? serverPick.value : "",
-          database_url: document.getElementById("database_url").value,
-          database_name: document.getElementById("database_name").value,
-          slug: document.getElementById("slug").value,
-          display_name: document.getElementById("display_name").value,
-        }),
-      });
-      await showProbe(out, res);
-    } catch (err) {
-      out.textContent = "could not reach the console: " + err;
-    } finally {
-      e.target.disabled = false;
-    }
+  document.getElementById("test-connection").addEventListener("click", (e) => {
+    // Send whatever the operator actually supplied. When it is a
+    // database *name*, the server derives the URL the same way the
+    // submit will — so the probe tests the real target, not a
+    // different one.
+    const body = new URLSearchParams({
+      storage_mode: mode.value,
+      database_source: source(),
+      server: serverPick ? serverPick.value : "",
+      database_url: document.getElementById("database_url").value,
+      database_name: document.getElementById("database_name").value,
+      slug: document.getElementById("slug").value,
+      display_name: document.getElementById("display_name").value,
+    });
+    runProbe(e.target, document.getElementById("probe-result"), "/orgs/test-connection", body);
   });
 </script>
 

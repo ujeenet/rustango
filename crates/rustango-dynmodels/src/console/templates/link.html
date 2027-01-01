@@ -12,12 +12,7 @@
     <div class="field f-3"><div class="field-head"><label for="right">Second table</label></div><select id="right" name="right"><option value="">Choose a table</option>{% for t in targets %}<option value="{{ t.name }}"{% if right == t.name %} selected{% endif %}>{{ t.label }}</option>{% endfor %}</select></div>
   </div>
 </fieldset>
-{% if sharing %}
-<fieldset class="form-fieldset">
-  <legend>Who may see and edit this</legend>
-  {% include "sharing.html" %}
-</fieldset>
-{% endif %}
+{% include "sharing_box.html" %}
 </div>
 <div class="action-row form-submit-row savebar">
   <a class="btn btn-ghost" href="{{ base }}">Cancel</a>

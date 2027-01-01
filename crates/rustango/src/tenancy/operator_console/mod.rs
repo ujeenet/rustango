@@ -655,6 +655,26 @@ pub(crate) const OPERATOR_TEMPLATES: &[(&str, &str)] = &[
         include_str!("../../admin/templates/_theme_toggle.html"),
     ),
     (
+        "_password_field.html",
+        include_str!("../../admin/templates/_password_field.html"),
+    ),
+    (
+        "_login_error.html",
+        include_str!("../../admin/templates/_login_error.html"),
+    ),
+    (
+        "_totp_attrs.html",
+        include_str!("../../admin/templates/_totp_attrs.html"),
+    ),
+    (
+        "_op_messages.html",
+        include_str!("../templates/_op_messages.html"),
+    ),
+    (
+        "_op_db_server_rows.html",
+        include_str!("../templates/_op_db_server_rows.html"),
+    ),
+    (
         "op_layout.html",
         include_str!("../templates/op_layout.html"),
     ),
