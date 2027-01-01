@@ -185,6 +185,9 @@ pub mod signed_cookie;
 #[cfg(feature = "sessions")]
 pub mod session_store;
 
+#[cfg(feature = "admin")]
+pub(crate) mod outer_session;
+
 /// SSO (OpenID Connect / social OAuth) login core, independent of the
 /// admin. Holds the shared handshake pieces (`ResolvedSso`,
 /// `build_provider`, `verified_email`, …) and the DB-backed

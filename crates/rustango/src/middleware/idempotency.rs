@@ -32,7 +32,10 @@
 //! with [`IdempotencyLayer::cache_status_codes`].
 //!
 //! A response that sets a cookie is never stored: it carries per-client
-//! state, and a replay must be the original response or nothing.
+//! state, and a replay must be the original response or nothing. That counts
+//! the cookie a `SessionLayer` outside this one adds later: a login, a logout
+//! or any write to the session. A retry of such a request runs the handler
+//! again, so keep session writes out of a handler that must not run twice.
 //!
 //! ## What gets checked
 //!
@@ -69,7 +72,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::header::{CONTENT_LENGTH, SET_COOKIE, TRANSFER_ENCODING};
+use axum::http::header::{CONTENT_LENGTH, TRANSFER_ENCODING};
 use axum::http::request::Parts;
 use axum::http::{HeaderName, HeaderValue, Method, Response, StatusCode};
 use axum::middleware::Next;
@@ -78,6 +81,7 @@ use axum::Router;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::auth::outer_session::OuterSession;
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::{BoxedCache, OnStoreError};
 use crate::http::api_errors::{read_or_refuse, too_large, ApiError, ErrorCode};
@@ -300,6 +304,7 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
         return replay(stored, &request_sha256);
     }
 
+    let session = OuterSession::of(&parts.extensions);
     let response = next
         .run(Request::from_parts(parts, Body::from(req_bytes)))
         .await;
@@ -324,7 +329,7 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
     };
 
     let cacheable = (cfg.cache_status)(status);
-    let sets_cookie = parts.headers.contains_key(SET_COOKIE);
+    let sets_cookie = session.sets_cookie(&parts.headers);
     if cacheable && sets_cookie {
         tracing::warn!(
             target: "rustango::idempotency", cache_key,
@@ -648,6 +653,7 @@ mod tests {
     use crate::tenancy::{ChainResolver, OrgResolver, TenancyError, TenantPools};
     use axum::body;
     use axum::body::Body;
+    use axum::http::header::SET_COOKIE;
     use axum::http::request::Builder;
     use axum::http::Request;
     #[cfg(feature = "tenancy")]
@@ -1204,6 +1210,44 @@ mod tests {
             assert!(r.headers().get("idempotent-replayed").is_none());
         }
         assert_eq!(counter.load(Ordering::SeqCst), 2);
+    }
+
+    /// The session layer adds its cookie outside this one. A retried login
+    /// must get a cookie too; a response without one is still replayed.
+    #[cfg(feature = "sessions")]
+    #[tokio::test]
+    async fn a_login_under_an_outer_session_layer_is_never_replayed() {
+        use crate::auth::session_store::{CurrentSession, SessionLayer, SessionStore};
+        let counter = StdArc::new(AtomicUsize::new(0));
+        let (a, b) = (counter.clone(), counter.clone());
+        let app = Router::new()
+            .route(
+                "/login",
+                post(move |s: CurrentSession| async move {
+                    a.fetch_add(1, Ordering::SeqCst);
+                    s.login("u1").await.map(|()| "in").unwrap()
+                }),
+            )
+            .route(
+                "/plain",
+                post(move |_: CurrentSession| async move {
+                    b.fetch_add(1, Ordering::SeqCst);
+                    "ok"
+                }),
+            )
+            .idempotency(IdempotencyLayer::new(cache()))
+            .layer(SessionLayer::new(SessionStore::new(cache())).allow_global());
+        let send = |uri: &str| app.clone().oneshot(keyed(uri).body(Body::empty()).unwrap());
+        for _ in 0..2 {
+            let r = send("/login").await.unwrap();
+            assert!(r.headers().contains_key(SET_COOKIE), "no session cookie");
+            assert!(r.headers().get("idempotent-replayed").is_none());
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+        for _ in 0..2 {
+            send("/plain").await.unwrap();
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 3, "the plain one replays");
     }
 
     #[tokio::test]
