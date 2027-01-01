@@ -429,10 +429,18 @@ impl CurrentSession {
     }
 
     /// The layer will answer this request with a session `Set-Cookie`.
-    #[cfg(feature = "admin")]
+    #[cfg(feature = "cache-page")]
     pub(crate) fn will_set_cookie(&self) -> bool {
         let st = self.lock();
         st.ended || st.rotate || st.issued || st.session.is_dirty()
+    }
+
+    /// The client's session id changes: it starts, rotates or ends. A write to
+    /// a stored session does not count, as it only sends the same id again.
+    #[cfg(feature = "admin")]
+    pub(crate) fn id_changes(&self) -> bool {
+        let st = self.lock();
+        st.ended || st.rotate || st.issued || (st.id.is_none() && st.session.is_dirty())
     }
 
     /// Save what changed; the `Set-Cookie` value to send, if any.

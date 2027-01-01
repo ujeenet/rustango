@@ -168,9 +168,10 @@ Most apps change nothing. There is no migration.
   `403`, superusers too. `require_auth` sets both. If your own layer inserts the
   user, insert the tenant as well.
 - **`MediaPerms` answers `503`** when the permissions cannot be read, not `403`.
-- **`IdempotencyLayer` under a `SessionLayer`:** a response whose handler wrote to
-  the session is not stored, so a retry runs the handler again. Keep session
-  writes, such as a flash message, out of a handler that must not run twice.
+- **`IdempotencyLayer` under a `SessionLayer`:** a response that starts, rotates or
+  ends the session is not stored, so a retry runs the handler again. A handler
+  that must not run twice should not do that in the same request. Writing to a
+  session the client already has, such as a flash message, is still replayed.
 - **JWKS:** while the identity provider is down, its last good keys work for up
   to 24 hours after they were fetched.
 

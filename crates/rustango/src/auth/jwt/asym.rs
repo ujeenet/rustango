@@ -249,9 +249,9 @@ mod remote {
     ///
     /// The set is cached for its `max-age` (5 minutes to 12 hours, an hour
     /// without one) and refetched at most once a minute when a token names
-    /// a `kid` it lacks. While the provider is down the last good set stays in
-    /// use, up to 24 hours after it was fetched. Private hosts are refused unless listed in
-    /// `RUSTANGO_OUTBOUND_ALLOW`.
+    /// a `kid` it lacks. While the provider is down the last good set stays
+    /// in use, up to 24 hours after it was fetched. Private hosts are refused
+    /// unless listed in `RUSTANGO_OUTBOUND_ALLOW`.
     ///
     /// The [`Validation`] must name an audience: the provider signs tokens
     /// for all its apps. Set the issuer too. On a tenant route, also check

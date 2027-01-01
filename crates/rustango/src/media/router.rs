@@ -698,8 +698,8 @@ impl MediaAuthorizer for MediaPerms {
             );
             return MediaDecision::Forbidden;
         };
-        // An empty list would be met by anyone. A mapping that requires nothing is a mistake, not a
-        // grant.
+        // An empty list would be met by anyone. A mapping that requires
+        // nothing is a mistake, not a grant.
         if codenames.is_empty() {
             tracing::warn!(
                 target: "rustango::media::auth",

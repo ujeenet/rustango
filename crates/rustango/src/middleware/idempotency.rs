@@ -32,10 +32,13 @@
 //! with [`IdempotencyLayer::cache_status_codes`].
 //!
 //! A response that sets a cookie is never stored: it carries per-client
-//! state, and a replay must be the original response or nothing. That counts
-//! the cookie a `SessionLayer` outside this one adds later: a login, a logout
-//! or any write to the session. A retry of such a request runs the handler
-//! again, so keep session writes out of a handler that must not run twice.
+//! state, and a replay must be the original response or nothing. The same
+//! holds when a `SessionLayer` outside this one starts, rotates or ends the
+//! session, as a login or logout does: a retry runs the handler again. So a
+//! handler that must not run twice should not start, rotate or end a session
+//! in the same request. Writing to a session the client already has, such as a
+//! flash message, is fine: that response is stored and replayed. Mount the
+//! `SessionLayer` outside; inside, each write puts a `Set-Cookie` in the response.
 //!
 //! ## What gets checked
 //!
@@ -329,7 +332,7 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
     };
 
     let cacheable = (cfg.cache_status)(status);
-    let sets_cookie = session.sets_cookie(&parts.headers);
+    let sets_cookie = session.changes_cookie(&parts.headers);
     if cacheable && sets_cookie {
         tracing::warn!(
             target: "rustango::idempotency", cache_key,
@@ -1212,42 +1215,88 @@ mod tests {
         assert_eq!(counter.load(Ordering::SeqCst), 2);
     }
 
-    /// The session layer adds its cookie outside this one. A retried login
-    /// must get a cookie too; a response without one is still replayed.
+    /// Session routes that count their runs, under an outer `SessionLayer`.
+    #[cfg(feature = "sessions")]
+    fn session_app(counter: &StdArc<AtomicUsize>) -> Router {
+        use crate::auth::session_store::{CurrentSession, SessionLayer, SessionStore};
+        let c = counter.clone();
+        let run = move |s: CurrentSession, uri: axum::http::Uri| async move {
+            c.fetch_add(1, Ordering::SeqCst);
+            match uri.path() {
+                "/login" => s.login("u1").await.unwrap(),
+                "/logout" => s.logout().await.unwrap(),
+                "/rotate" => s.cycle_id(),
+                "/flash" => s.set("flash", "paid"),
+                _ => {}
+            }
+            "done"
+        };
+        Router::new()
+            .fallback(run)
+            .idempotency(IdempotencyLayer::new(cache()))
+            .layer(SessionLayer::new(SessionStore::new(cache())).allow_global())
+    }
+
+    /// POST `uri` with one key: the response's cookie pair, and whether it was replayed.
+    #[cfg(feature = "sessions")]
+    async fn post_keyed(app: &Router, uri: &str, cookie: Option<&str>) -> (Option<String>, bool) {
+        let mut req = keyed(uri);
+        if let Some(c) = cookie {
+            req = req.header("cookie", c);
+        }
+        let req = req.body(Body::empty()).unwrap();
+        let r = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{uri}");
+        let set = r.headers().get(SET_COOKIE).map(|v| v.to_str().unwrap());
+        let pair = set.map(|v| v.split(';').next().unwrap().to_owned());
+        (pair, r.headers().contains_key("idempotent-replayed"))
+    }
+
+    /// The session layer adds its cookie outside this one. A retry of a
+    /// request that starts, rotates or ends the session must get a cookie too.
     #[cfg(feature = "sessions")]
     #[tokio::test]
-    async fn a_login_under_an_outer_session_layer_is_never_replayed() {
-        use crate::auth::session_store::{CurrentSession, SessionLayer, SessionStore};
+    async fn a_changed_session_id_under_an_outer_layer_is_never_replayed() {
+        // `/flash` without a cookie starts a session.
+        for (uri, signed_in) in [
+            ("/login", false),
+            ("/flash", false),
+            ("/rotate", true),
+            ("/logout", true),
+        ] {
+            let counter = StdArc::new(AtomicUsize::new(0));
+            let app = session_app(&counter);
+            let cookie = match signed_in {
+                true => post_keyed(&app, "/login", None).await.0,
+                false => None,
+            };
+            let before = counter.load(Ordering::SeqCst);
+            for _ in 0..2 {
+                let (set, replayed) = post_keyed(&app, uri, cookie.as_deref()).await;
+                assert!(set.is_some(), "{uri}: no session cookie");
+                assert!(!replayed, "{uri}");
+            }
+            assert_eq!(counter.load(Ordering::SeqCst) - before, 2, "{uri}");
+        }
+    }
+
+    /// A payment that leaves a flash message in the client's session runs once:
+    /// the client keeps the id it has, so the replay loses nothing.
+    #[cfg(feature = "sessions")]
+    #[tokio::test]
+    async fn a_write_to_an_existing_session_is_replayed() {
         let counter = StdArc::new(AtomicUsize::new(0));
-        let (a, b) = (counter.clone(), counter.clone());
-        let app = Router::new()
-            .route(
-                "/login",
-                post(move |s: CurrentSession| async move {
-                    a.fetch_add(1, Ordering::SeqCst);
-                    s.login("u1").await.map(|()| "in").unwrap()
-                }),
-            )
-            .route(
-                "/plain",
-                post(move |_: CurrentSession| async move {
-                    b.fetch_add(1, Ordering::SeqCst);
-                    "ok"
-                }),
-            )
-            .idempotency(IdempotencyLayer::new(cache()))
-            .layer(SessionLayer::new(SessionStore::new(cache())).allow_global());
-        let send = |uri: &str| app.clone().oneshot(keyed(uri).body(Body::empty()).unwrap());
-        for _ in 0..2 {
-            let r = send("/login").await.unwrap();
-            assert!(r.headers().contains_key(SET_COOKIE), "no session cookie");
-            assert!(r.headers().get("idempotent-replayed").is_none());
+        let app = session_app(&counter);
+        let cookie = post_keyed(&app, "/login", None).await.0.unwrap();
+        for uri in ["/flash", "/plain"] {
+            let before = counter.load(Ordering::SeqCst);
+            let (set, replayed) = post_keyed(&app, uri, Some(&cookie)).await;
+            assert!(!replayed, "{uri}");
+            assert!(set.is_none_or(|c| c == cookie), "{uri}: the id changed");
+            let (_, replayed) = post_keyed(&app, uri, Some(&cookie)).await;
+            assert!(replayed, "{uri}");
+            assert_eq!(counter.load(Ordering::SeqCst) - before, 1, "{uri}");
         }
-        assert_eq!(counter.load(Ordering::SeqCst), 2);
-        for _ in 0..2 {
-            send("/plain").await.unwrap();
-        }
-        assert_eq!(counter.load(Ordering::SeqCst), 3, "the plain one replays");
     }
 
     #[tokio::test]

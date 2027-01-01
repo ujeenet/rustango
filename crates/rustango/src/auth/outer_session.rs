@@ -26,18 +26,22 @@ impl OuterSession {
 
     /// Whether the client gets a cookie with this response: one already in
     /// `headers`, or the session's, still to come.
+    #[cfg(feature = "cache-page")]
     pub(crate) fn sets_cookie(&self, headers: &HeaderMap) -> bool {
-        headers.contains_key(header::SET_COOKIE) || self.session_cookie_due()
+        #[cfg(feature = "sessions")]
+        if (self.session.as_ref()).is_some_and(CurrentSession::will_set_cookie) {
+            return true;
+        }
+        headers.contains_key(header::SET_COOKIE)
     }
 
-    fn session_cookie_due(&self) -> bool {
+    /// Like `sets_cookie`, but a session cookie still to come counts only when
+    /// the client would miss it: its id is new, or it ends.
+    pub(crate) fn changes_cookie(&self, headers: &HeaderMap) -> bool {
         #[cfg(feature = "sessions")]
-        let due = self
-            .session
-            .as_ref()
-            .is_some_and(CurrentSession::will_set_cookie);
-        #[cfg(not(feature = "sessions"))]
-        let due = false;
-        due
+        if (self.session.as_ref()).is_some_and(CurrentSession::id_changes) {
+            return true;
+        }
+        headers.contains_key(header::SET_COOKIE)
     }
 }

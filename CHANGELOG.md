@@ -20,7 +20,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - `Jwks` and SSO: when the key set cannot be refreshed, the last good one stays in use, up to 24 hours after it was fetched. Before, every token was refused.
 - `MediaPerms` answers `503`, not `403`, when the permissions cannot be read.
-- `IdempotencyLayer` does not store a response that gets its session cookie from an outer `SessionLayer`. Before, a retried login got `200` without a cookie.
+- `IdempotencyLayer` does not store a response when an outer `SessionLayer` starts, rotates or ends the session. Before, a retried login got `200` without a cookie.
 
 ## [0.99.5] — 2026-12-31
 
