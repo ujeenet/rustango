@@ -26,6 +26,7 @@
 //! }
 //! ```
 
+use crate::auth::access::Outcome;
 use crate::auth::bearer::Sent;
 #[cfg(feature = "sso")]
 use crate::tenancy::impersonation_handoff::JtiBlacklist;
@@ -142,12 +143,34 @@ async fn tenant_pool(parts: &Parts, ext: &Extensions) -> Result<(Arc<Org>, Pool)
     resolved.await.map_err(IntoResponse::into_response)
 }
 
-/// [`tenant_pool`] when a tenant context is mounted; `None` when none is,
-/// for a route whose pool was fixed at mount.
+/// The routed org for a permission gate; `None` when no tenant context is
+/// mounted, for a route whose pool was fixed at mount.
 #[cfg_attr(not(feature = "media"), allow(dead_code))]
-pub(crate) async fn mounted_tenant_pool(parts: &Parts) -> Option<Result<Pool, Response>> {
-    MountedTenantContext::of(&parts.extensions)?;
-    Some(tenant_pool(parts, &parts.extensions).await.map(|(_, p)| p))
+pub(crate) async fn gate_org(parts: &Parts) -> Option<Result<Arc<Org>, Outcome>> {
+    let found = request_org(parts, &parts.extensions).await?;
+    Some(
+        found
+            .map_err(gate_failed)
+            .and_then(|org| org.ok_or(Outcome::Forbidden)),
+    )
+}
+
+/// `org`'s pool for a permission gate.
+#[cfg_attr(not(feature = "media"), allow(dead_code))]
+pub(crate) async fn gate_pool(parts: &Parts, org: &Org) -> Result<Pool, Outcome> {
+    request_pool(&parts.extensions, org)
+        .await
+        .unwrap_or_else(|| Err(TenancyError::Resolution("no tenant context".into())))
+        .map_err(gate_failed)
+}
+
+/// No such tenant is a refusal; anything else is an outage.
+fn gate_failed(e: TenancyError) -> Outcome {
+    let cause = e.to_string();
+    match TenantRejection::from(e) {
+        TenantRejection::NotFound => Outcome::Forbidden,
+        _ => Outcome::Unavailable(cause),
+    }
 }
 
 /// `403` when an outer layer already bound another tenant than `tenant`:

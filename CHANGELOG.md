@@ -4,15 +4,20 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `MediaDecision::Unavailable`: a media policy that cannot decide answers `503`.
 
 ### Changed
 
 - URL checks (the `url` validator, `validate_url`, url form fields) refuse any space, line break or control character. Before, spaces around the URL and in the host were accepted.
+- `MediaPerms` refuses a credential of another tenant, or of none, on a tenant's route, as the other permission checks do.
 - A JWKS key set is cached for 12 hours at most, not 24.
 
 ### Fixed
 
 - `Jwks` and SSO: when the key set cannot be refreshed, the last good one stays in use, up to 24 hours after it was fetched. Before, every token was refused.
+- `MediaPerms` answers `503`, not `403`, when the permissions cannot be read.
 
 ## [0.99.5] — 2026-12-31
 

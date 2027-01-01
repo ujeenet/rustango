@@ -47,6 +47,7 @@ impl OrgResolver for HostResolver {
         let id = match host.split('.').next() {
             Some("alpha") => 1,
             Some("beta") => 2,
+            Some("down") => return Err(TenancyError::Driver(sqlx::Error::PoolTimedOut)),
             _ => return Ok(None),
         };
         let slug = host.split('.').next().unwrap_or_default().to_owned();
@@ -250,6 +251,47 @@ async fn an_acting_subject_counts_only_on_its_principals_tenant() {
 
     let (s, v) = invoices(&app, "beta.localhost", user()).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "untenanted principal: {v}");
+}
+
+/// A credential counts only on its own tenant's host, its superuser bit
+/// included, and a registry outage is a 503.
+#[cfg(feature = "media")]
+#[tokio::test]
+async fn media_perms_refuse_another_tenants_credential() {
+    use rustango::auth::AuthenticatedUser;
+    use rustango::media::router::{media_router_with, MediaPerms};
+    use rustango::media::MediaManager;
+    use rustango::storage::StorageRegistry;
+
+    let (ctx, alpha_db, beta_db) = tenants("media_bound").await;
+    grant(&beta_db, 1, "rustango_media.view").await;
+    let manager = MediaManager::new(alpha_db.clone(), StorageRegistry::new());
+    let app = media_router_with(manager, MediaPerms::new(alpha_db.clone())).layer(Extension(ctx));
+    let get = |host: &'static str, tenant: Option<TenantSlug>, superuser: bool| {
+        let mut req = Request::builder()
+            .uri("/media/1")
+            .header(HOST, host)
+            .body(Body::empty())
+            .expect("request");
+        let user = AuthenticatedUser::new(UserId::new(1), "ann").superuser(superuser);
+        req.extensions_mut().insert(user);
+        if let Some(t) = tenant {
+            req.extensions_mut().insert(t);
+        }
+        let app = app.clone();
+        async move { app.oneshot(req).await.expect("response").status() }
+    };
+    for superuser in [false, true] {
+        // No such row: the policy let it through.
+        let own = get("beta.localhost", Some(beta()), superuser).await;
+        assert_eq!(own, StatusCode::NOT_FOUND);
+        let foreign = get("beta.localhost", Some(alpha()), superuser).await;
+        assert_eq!(foreign, StatusCode::FORBIDDEN, "superuser: {superuser}");
+        let unbound = get("beta.localhost", None, superuser).await;
+        assert_eq!(unbound, StatusCode::FORBIDDEN, "superuser: {superuser}");
+    }
+    let down = get("down.localhost", Some(beta()), false).await;
+    assert_eq!(down, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 /// `MediaPerms` mounted on alpha's pool reads beta's grants on beta's host.

@@ -160,6 +160,11 @@ Most apps change nothing. There is no migration.
 - **URLs with spaces are refused.** `validate_url`, the `url` validator and url
   form fields no longer trim. Trim the input yourself if people paste spaces.
   A stored URL with a space fails when its row is saved again.
+- **`MediaPerms` checks the tenant of the credential.** On a tenant's route an
+  `AuthenticatedUser` without a `TenantSlug`, or with another tenant's, gets
+  `403`, superusers too. `require_auth` sets both. If your own layer inserts the
+  user, insert the tenant as well.
+- **`MediaPerms` answers `503`** when the permissions cannot be read, not `403`.
 - **JWKS:** while the identity provider is down, its last good keys work for up
   to 24 hours after they were fetched.
 

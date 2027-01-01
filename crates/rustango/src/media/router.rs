@@ -99,12 +99,16 @@
 //! the admin already uses. It is table-level, not row-level — see its
 //! docs for what that does and does not cover.
 
+#[cfg(feature = "tenancy")]
+use crate::auth::access::{check_codenames, Caller, Need, Outcome, RequestPerms};
 use crate::auth::bearer;
 #[cfg(feature = "tenancy")]
 use crate::auth::AuthenticatedUser;
 use crate::http::url_codec;
 #[cfg(feature = "tenancy")]
 use crate::sql::Pool;
+#[cfg(feature = "tenancy")]
+use crate::tenancy::middleware as tenant_gate;
 use axum::middleware::Next;
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
@@ -273,8 +277,8 @@ pub enum MediaAction {
 
 /// What a [`MediaAuthorizer`] decided, and so what the client is told.
 ///
-/// Three-valued rather than `bool`: "nobody is signed in" and "signed
-/// in, but may not do this" are different answers. A token client
+/// Not a `bool`: "nobody is signed in", "signed in, but may not do this"
+/// and "could not find out" are different answers. A token client
 /// treats `401` as its cue to refresh, so answering `403` to an
 /// anonymous request silently logs the member out.
 ///
@@ -297,6 +301,29 @@ pub enum MediaDecision {
     /// There is a principal (or the policy does not care), and the
     /// answer is no. `403`.
     Forbidden,
+    /// The policy could not decide, such as a failed permission read.
+    /// `503` with `Retry-After`; log the cause yourself.
+    Unavailable,
+}
+
+#[cfg(feature = "tenancy")]
+impl MediaDecision {
+    /// What a shared permission check decided; the cause of an outage is logged.
+    fn of(outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::Allow => Self::Allow,
+            Outcome::Unauthenticated => Self::Unauthenticated,
+            Outcome::Forbidden => Self::Forbidden,
+            Outcome::Unavailable(cause) => {
+                tracing::error!(
+                    target: "rustango::media::auth",
+                    error = %cause,
+                    "MediaPerms: the permission check failed; answering 503"
+                );
+                Self::Unavailable
+            }
+        }
+    }
 }
 
 impl From<bool> for MediaDecision {
@@ -393,7 +420,8 @@ impl From<bool> for MediaDecision {
 pub trait MediaAuthorizer: Send + Sync + 'static {
     /// [`MediaDecision::Allow`] to run the handler;
     /// [`MediaDecision::Unauthenticated`] for `401`;
-    /// [`MediaDecision::Forbidden`] for `403`.
+    /// [`MediaDecision::Forbidden`] for `403`;
+    /// [`MediaDecision::Unavailable`] for `503`.
     ///
     /// A policy that already computes a boolean can return
     /// `allowed.into()`; `false` is `Forbidden`.
@@ -525,6 +553,10 @@ pub fn required_codenames(action: &MediaAction) -> Option<&'static [&'static str
 /// whatever pool was given at mount. With no tenant context, the pool
 /// given to [`Self::new`].
 ///
+/// A credential of another tenant, or of none, gets `403` on a tenant's
+/// route, superusers too: its user id means someone else there. When the
+/// grants cannot be read the answer is `503`.
+///
 /// # Cost
 ///
 /// One indexed permission lookup per required codename, per request.
@@ -605,11 +637,24 @@ impl MediaPerms {
 #[async_trait::async_trait]
 impl MediaAuthorizer for MediaPerms {
     async fn authorize(&self, parts: &Parts, action: MediaAction) -> MediaDecision {
-        let Some(auth) = parts.extensions.get::<AuthenticatedUser>() else {
+        let org = match tenant_gate::gate_org(parts).await {
+            Some(Ok(org)) => Some(org),
+            Some(Err(refused)) => return MediaDecision::of(refused),
+            None => None,
+        };
+        // Ahead of everything a superuser skips: the bit counts only on the
+        // tenant the credential is bound to.
+        let caller = match &org {
+            Some(org) => Caller::on_tenant(parts, org),
+            None => Caller::on_fixed(parts),
+        };
+        let caller = match caller {
+            Ok(Some(caller)) => caller,
             // No principal at all — 401, so a token client refreshes
             // instead of treating the refusal as final. It also names
             // the mistake of mounting outside `require_auth`.
-            return MediaDecision::Unauthenticated;
+            Ok(None) => return MediaDecision::Unauthenticated,
+            Err(refused) => return MediaDecision::of(refused),
         };
         // The disk allow-list runs **ahead of the superuser
         // short-circuit**, and it is the only check that does.
@@ -623,14 +668,14 @@ impl MediaAuthorizer for MediaPerms {
                 tracing::debug!(
                     target: "rustango::media::auth",
                     disk = %disk,
-                    user_id = auth.id().get(),
-                    superuser = auth.is_superuser(),
+                    user_id = caller.id.get(),
+                    superuser = caller.is_superuser,
                     "MediaPerms: upload ticket refused — disk not in the allow-list"
                 );
                 return MediaDecision::Forbidden;
             }
         }
-        if auth.is_superuser() {
+        if caller.is_superuser {
             return MediaDecision::Allow;
         }
         // Only a superuser may attribute an upload to someone else.
@@ -639,7 +684,7 @@ impl MediaAuthorizer for MediaPerms {
             ..
         }) = &action
         {
-            if *by != auth.id().get() {
+            if *by != caller.id.get() {
                 return MediaDecision::Forbidden;
             }
         }
@@ -653,8 +698,7 @@ impl MediaAuthorizer for MediaPerms {
             );
             return MediaDecision::Forbidden;
         };
-        // An empty slice would fall straight through the loop to
-        // `Allow`. A mapping that requires nothing is a mistake, not a
+        // An empty list would be met by anyone. A mapping that requires nothing is a mistake, not a
         // grant.
         if codenames.is_empty() {
             tracing::warn!(
@@ -666,34 +710,20 @@ impl MediaAuthorizer for MediaPerms {
         }
         // The routed tenant's grants: the user id is that tenant's, not the
         // mount pool's. The mount pool only without a tenant context.
-        let pool = match crate::tenancy::middleware::mounted_tenant_pool(parts).await {
-            Some(Ok(pool)) => pool,
-            Some(Err(_)) => return MediaDecision::Forbidden,
+        let pool = match &org {
+            Some(org) => match tenant_gate::gate_pool(parts, org).await {
+                Ok(pool) => pool,
+                Err(refused) => return MediaDecision::of(refused),
+            },
             None => self.pool.clone(),
         };
-        let perms = crate::auth::grants::RequestPerms::of(&parts.extensions);
-        for cn in codenames {
-            match perms
-                .get(crate::auth::grants::Holder::TenantUser(auth.id()), &pool)
-                .await
-                .map(|held| held.has(cn))
-            {
-                Ok(true) => {}
-                Ok(false) => return MediaDecision::Forbidden,
-                Err(e) => {
-                    // Fail closed. A driver error is not a grant.
-                    tracing::warn!(
-                        target: "rustango::media::auth",
-                        codename = %cn,
-                        user_id = auth.id().get(),
-                        error = %e,
-                        "permission lookup failed — refusing"
-                    );
-                    return MediaDecision::Forbidden;
-                }
-            }
-        }
-        MediaDecision::Allow
+        let all: Vec<String> = codenames.iter().map(|c| (*c).to_owned()).collect();
+        let need = Need {
+            all: &all,
+            any: &[],
+        };
+        let perms = RequestPerms::of(&parts.extensions);
+        MediaDecision::of(check_codenames(need, Some(&caller), &pool, &perms).await)
     }
 }
 
@@ -900,6 +930,11 @@ fn classify(
     }
 }
 
+/// The answer to [`MediaDecision::Unavailable`].
+fn unavailable() -> ApiError {
+    ApiError::unavailable("temporarily unavailable, try again", 1)
+}
+
 /// Build the media router with an authorization policy.
 ///
 /// Every route is gated: the authorizer runs before the handler, so a
@@ -984,6 +1019,7 @@ pub fn media_router_with<A: MediaAuthorizer>(manager: MediaManager, authorizer: 
                         MediaDecision::Unauthenticated => {
                             ApiError::unauthorized("authentication required")
                         }
+                        MediaDecision::Unavailable => unavailable(),
                         _ => ApiError::forbidden("not authorized for this media operation"),
                     };
                     let sent = bearer::Sent::of(&parts.headers);
@@ -993,7 +1029,11 @@ pub fn media_router_with<A: MediaAuthorizer>(manager: MediaManager, authorizer: 
                 // caller may, for the handler to check new slugs.
                 if is_set_tags(&parts.method, parts.uri.path()) {
                     let add = MediaAction::Add(MediaTarget::NewTag {});
-                    let allowed = auth.authorize(&parts, add).await == MediaDecision::Allow;
+                    let decision = auth.authorize(&parts, add).await;
+                    if decision == MediaDecision::Unavailable {
+                        return unavailable().into_response();
+                    }
+                    let allowed = decision == MediaDecision::Allow;
                     parts.extensions.insert(TagCreatePermit(allowed));
                 }
                 next.run(Request::from_parts(parts, body)).await
