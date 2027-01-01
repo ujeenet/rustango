@@ -779,6 +779,8 @@ pub(crate) use atomic::lock_on;
 #[cfg(any(feature = "tenancy", feature = "cache"))]
 pub(crate) use atomic::refuse_in_block;
 pub(crate) use atomic::rolled_back;
+#[cfg(feature = "signals")]
+pub(crate) use atomic::run_when_committed;
 #[cfg(any(feature = "tenancy", feature = "jobs-postgres"))]
 pub(crate) use atomic::Cancel;
 pub use atomic::{

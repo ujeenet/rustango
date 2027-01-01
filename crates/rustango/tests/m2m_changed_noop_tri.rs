@@ -492,6 +492,58 @@ async fn generic_signal_carries_content_type_and_diff(pool: &Pool) {
     );
 }
 
+/// Inside `atomic` the signal waits for the commit, and a rolled-back block
+/// or savepoint sends none.
+async fn a_signal_waits_for_the_commit(pool: &Pool) {
+    fn refused() -> ExecError {
+        ExecError::Sql(rustango::sql::SqlError::EmptyInList)
+    }
+    let (_signals, fired) = record().await;
+    let inside = pool.clone();
+    let gone: Result<(), ExecError> = rustango::atomic!(pool, |_tx| {
+        post(20).add(5_i64, &inside).await?;
+        tags(GENERIC_INT).add(21_i64, &inside).await?;
+        Err(refused())
+    })
+    .await;
+    assert!(gone.is_err());
+    assert_eq!(
+        fired.lock().unwrap().len(),
+        0,
+        "announced a rolled-back add"
+    );
+    assert!(post(20).all::<i64>(pool).await.expect("all").is_empty());
+
+    let (inside, seen) = (pool.clone(), fired.clone());
+    rustango::atomic!(pool, |_tx| {
+        post(20).add(5_i64, &inside).await?;
+        let nested = inside.clone();
+        let inner: Result<(), ExecError> = rustango::atomic!(&inside, |_tx| {
+            post(20).add(6_i64, &nested).await?;
+            Err(refused())
+        })
+        .await;
+        assert!(inner.is_err());
+        let nested = inside.clone();
+        rustango::atomic!(&inside, |_tx| {
+            tags(GENERIC_INT).add(21_i64, &nested).await?;
+            Ok::<_, ExecError>(())
+        })
+        .await?;
+        assert_eq!(seen.lock().unwrap().len(), 0, "announced before the commit");
+        Ok::<_, ExecError>(())
+    })
+    .await
+    .expect("commit");
+    let sent: Vec<_> = fired.lock().unwrap().drain(..).collect();
+    let key = |k| (M2mAction::Add, vec![SqlValue::I64(k)]);
+    assert_eq!(sent, [key(5), key(21)]);
+    assert_eq!(post(20).all::<i64>(pool).await.expect("all"), [5]);
+
+    post(20).remove(5_i64, pool).await.expect("remove");
+    assert_eq!(actions(&fired), [M2mAction::Remove], "outside a block: now");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -507,5 +559,6 @@ tri_dialect_test! {
         generic_set_with_uuid_keys,
         set_reports_added_and_removed,
         generic_signal_carries_content_type_and_diff,
+        a_signal_waits_for_the_commit,
     ],
 }

@@ -157,6 +157,9 @@ untouched.
 
 There is no migration.
 
+- **`m2m_changed`** inside an `atomic` block now runs after the commit, and not
+  at all after a rollback. A receiver no longer writes in the block's
+  transaction. Outside a block nothing changes.
 - **Library migrations on engine v2:** when a project made the library's tables on
   engine v1, `apply` records the files the tables already match. Tables that
   match no release are refused, with the difference.

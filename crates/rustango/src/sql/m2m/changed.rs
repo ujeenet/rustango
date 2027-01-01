@@ -3,6 +3,7 @@
 //! when the first receiver connects, so the ORM never names the signals layer.
 
 use crate::core::SqlValue;
+use crate::sql::{executor, Pool};
 use std::sync::OnceLock;
 
 use futures_util::future::BoxFuture;
@@ -98,18 +99,16 @@ pub(crate) fn install(hook: ChangedHook) {
     let _ = HOOK.set(hook);
 }
 
-/// Whether a sender is installed.
-#[cfg(any(feature = "admin", feature = "tenancy"))]
-pub(super) fn listening() -> bool {
-    HOOK.get().is_some()
+/// The send of the context `make` builds, for after the commit; `None` when
+/// no receiver ever connected: `make` does not run.
+pub(super) fn send(make: impl FnOnce() -> M2mChangedContext) -> Option<BoxFuture<'static, ()>> {
+    HOOK.get().and_then(|hook| hook(make()))
 }
 
-/// Send the context `make` builds, if a sender is installed. No receiver
-/// ever connected costs one atomic load: `make` does not run.
-pub(super) async fn emit(make: impl FnOnce() -> M2mChangedContext) {
-    if let Some(hook) = HOOK.get() {
-        if let Some(send) = hook(make()) {
-            send.await;
-        }
+/// Send the context `make` builds once the write on `pool` is committed: at
+/// the commit of the [`atomic`](crate::sql::atomic) block around it, or now.
+pub(super) async fn emit(pool: &Pool, make: impl FnOnce() -> M2mChangedContext) {
+    if let Some(send) = send(make) {
+        executor::run_when_committed(pool, send).await;
     }
 }
