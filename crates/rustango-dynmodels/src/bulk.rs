@@ -686,7 +686,7 @@ pub(crate) fn sql_value(field: &FieldSchema, value: &Value) -> Result<SqlValue, 
 
 /// The rows found stay as they are until the transaction ends. SQLite has one
 /// writer, so there it needs no lock.
-pub(crate) fn locked() -> LockMode {
+fn locked() -> LockMode {
     let mut lock = LockMode::default();
     lock.silent_on_sqlite = true;
     lock

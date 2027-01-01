@@ -153,6 +153,8 @@ async fn a_view_and_a_summary_table_show_an_answer() {
             );
             refused!(m.insert_many(&[], pool).await, ReadOnly, at);
             refused!(m.objects().delete(pool).await, ReadOnly, at);
+            refused!(m.restore(1_i64, pool).await, ReadOnly, at);
+            refused!(m.force_delete(1_i64, pool).await, ReadOnly, at);
             refused!(
                 m.objects().update(&row(json!({"name": "x"})), pool).await,
                 ReadOnly,

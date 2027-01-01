@@ -305,6 +305,13 @@ impl DynAggregateBuilder {
     }
 
     fn plan(self) -> Result<(AggregateQuery, Vec<Cell>), DynModelError> {
+        let refuse = |table: &str, why| DynModelError::Totals {
+            table: table.to_owned(),
+            why,
+        };
+        if self.rows.distinct {
+            return Err(refuse(self.rows.model.table(), TotalsError::Distinct));
+        }
         let secrets = self.rows.secrets;
         let rows = self.rows.clone();
         // The totals name their own columns.
@@ -325,10 +332,7 @@ impl DynAggregateBuilder {
         }
         slice.compile()?;
 
-        let refuse = |why| DynModelError::Totals {
-            table: model.table().to_owned(),
-            why,
-        };
+        let refuse = |why| refuse(model.table(), why);
         if self.group.as_ref().is_some_and(Vec::is_empty) {
             return Err(refuse(TotalsError::NoGroupColumn));
         }

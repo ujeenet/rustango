@@ -90,6 +90,8 @@ async fn golden_chains_compile_alike() {
             let mut a = rustango::query::QuerySet::<Golden>::new()$($chain)*.compile().unwrap();
             let b = dm.objects()$($chain)*.compile().unwrap();
             a.projection = b.projection.clone();
+            // It also says whether SQLite warns, which is not in the SQL.
+            assert_eq!(a.lock_mode, b.lock_mode, "{}", stringify!($($chain)*));
             for d in dialects {
                 let (sa, sb) = (d.compile_select(&a).unwrap(), d.compile_select(&b).unwrap());
                 assert_eq!(sa.sql, sb.sql, "{}", stringify!($($chain)*));
@@ -126,6 +128,15 @@ async fn golden_chains_compile_alike() {
     same!(.limit(10).offset(20));
     same!(.filter("views__gt", 1_i32).order_by_desc("created").limit(5));
     same!(.where_raw(WhereExpr::And(vec![])));
+    same!(.with_trashed().filter("views__gt", 1_i32));
+    same!(.only_trashed().order_by_asc("id"));
+    same!(.with_trashed().only_trashed());
+    same!(.only_trashed().with_trashed());
+    same!(.distinct().order_by_asc("title"));
+    same!(.select_for_update());
+    same!(.skip_locked().limit(1));
+    same!(.nowait());
+    same!(.select_for_update().nowait().skip_locked());
 }
 
 #[cfg(feature = "sqlite")]
@@ -406,7 +417,7 @@ async fn a_model_runs_only_on_its_own_pool() {
 }
 
 /// A server-numbered key column for `pool`.
-fn auto_pk(d: &dyn Dialect) -> String {
+pub(super) fn auto_pk(d: &dyn Dialect) -> String {
     let id = d.quote_ident("id");
     match d.kind() {
         DialectKind::Postgres => format!("{id} BIGSERIAL PRIMARY KEY"),
@@ -415,7 +426,7 @@ fn auto_pk(d: &dyn Dialect) -> String {
     }
 }
 
-fn obj(v: Value) -> serde_json::Map<String, Value> {
+pub(super) fn obj(v: Value) -> serde_json::Map<String, Value> {
     v.as_object().unwrap().clone()
 }
 
