@@ -838,6 +838,30 @@ fn default_locks(_schema: &'static ModelSchema, _update: bool) -> Vec<&'static s
     Vec::new()
 }
 
+/// Take the `locked` fields out of `pairs`; on a new row a locked NOT NULL
+/// flag stores `false`.
+fn lock_pairs(
+    schema: &'static ModelSchema,
+    locked: &[&'static str],
+    update: bool,
+    pairs: &mut Vec<(&'static str, SqlValue)>,
+) {
+    if locked.is_empty() {
+        return;
+    }
+    pairs.retain(|(column, _)| {
+        !schema
+            .scalar_fields()
+            .any(|f| f.column == *column && locked.contains(&f.name))
+    });
+    #[cfg(feature = "admin")]
+    if !update {
+        crate::auth::object_permissions::default_locked_flags(schema, locked, pairs);
+    }
+    #[cfg(not(feature = "admin"))]
+    let _ = update;
+}
+
 impl ModelForm {
     /// Create a form for **inserting** a new row.
     pub fn new(schema: &'static ModelSchema, data: HashMap<String, String>) -> Self {
@@ -1043,28 +1067,19 @@ impl ModelForm {
             )))
         })?;
 
-        let mut columns: Vec<&'static str> = Vec::new();
-        let mut values: Vec<SqlValue> = Vec::new();
+        let mut pairs: Vec<(&'static str, SqlValue)> = Vec::new();
         for field in self.schema.scalar_fields() {
             if !self.should_include(field) {
                 continue;
             }
             let raw = self.data.get(field.name).map(String::as_str);
             if let Ok(v) = parse_form_value(field, raw) {
-                columns.push(field.column);
-                values.push(v);
+                pairs.push((field.column, v));
             }
         }
-        #[cfg(feature = "admin")]
-        if self.pk_value.is_none() && !self.locked.is_empty() {
-            let mut pairs: Vec<_> = columns.into_iter().zip(values).collect();
-            crate::auth::object_permissions::default_locked_flags(
-                self.schema,
-                &self.locked,
-                &mut pairs,
-            );
-            (columns, values) = pairs.into_iter().unzip();
-        }
+        let update = self.pk_value.is_some();
+        lock_pairs(self.schema, &self.locked, update, &mut pairs);
+        let (columns, values) = pairs.into_iter().unzip();
 
         Ok(PreparedSave {
             schema: self.schema,
@@ -1811,6 +1826,8 @@ pub struct ModelFormFor<T: Model> {
     columns: Vec<&'static str>,
     /// Parsed `SqlValue`s, parallel to `columns`.
     values: Vec<SqlValue>,
+    /// Opens the superuser-only fields.
+    superuser: bool,
     _marker: PhantomData<T>,
 }
 
@@ -2001,6 +2018,7 @@ impl<T: Model> ModelFormFor<T> {
             Ok(Self {
                 columns,
                 values,
+                superuser: false,
                 _marker: PhantomData,
             })
         } else {
@@ -2008,9 +2026,30 @@ impl<T: Model> ModelFormFor<T> {
         }
     }
 
+    /// The admin's superuser-only fields (`register_admin_superuser_fields!`)
+    /// are locked by default, as in [`ModelForm::acting_superuser`]: the
+    /// query leaves them out. `acting_superuser(true)` unlocks them.
+    #[cfg(feature = "admin")]
+    #[must_use]
+    pub fn acting_superuser(mut self, is_superuser: bool) -> Self {
+        self.superuser = is_superuser;
+        self
+    }
+
+    /// The parsed pairs this form's user may write.
+    fn into_pairs(self, update: bool) -> Vec<(&'static str, SqlValue)> {
+        let mut pairs: Vec<_> = self.columns.into_iter().zip(self.values).collect();
+        if !self.superuser {
+            let locked = default_locks(T::SCHEMA, update);
+            lock_pairs(T::SCHEMA, &locked, update, &mut pairs);
+        }
+        pairs
+    }
+
     /// Borrow the parsed `(column, value)` pairs without consuming.
     /// Useful for tests + custom dispatch paths that don't want to
-    /// build a full `InsertQuery`.
+    /// build a full `InsertQuery`. Superuser-only fields are still among
+    /// them: only the query builders leave those out.
     #[must_use]
     pub fn columns(&self) -> &[&'static str] {
         &self.columns
@@ -2071,7 +2110,8 @@ impl<T: Model> ModelFormFor<T> {
     /// from `columns()` + `values()`.
     #[must_use]
     pub fn into_insert_query(self) -> InsertQuery {
-        let (mut columns, mut values) = (self.columns, self.values);
+        let (mut columns, mut values): (Vec<_>, Vec<_>) =
+            self.into_pairs(false).into_iter().unzip();
         stamp_auto_timestamps(T::SCHEMA, &mut columns, &mut values);
         InsertQuery {
             model: T::SCHEMA,
@@ -2095,9 +2135,8 @@ impl<T: Model> ModelFormFor<T> {
         let pk = T::SCHEMA.primary_key()?;
         // The key names the row; an update does not change it.
         let mut set: Vec<(&'static str, SqlValue)> = self
-            .columns
+            .into_pairs(true)
             .into_iter()
-            .zip(self.values)
             .filter(|(column, _)| *column != pk.column)
             .collect();
         stamp_auto_now(T::SCHEMA, &mut set);
@@ -2679,6 +2718,34 @@ mod model_form_tests {
         assert_eq!(unstated.included_field_names(), vec!["name", "owner"]);
         let change = ModelForm::for_update(schema, data, SqlValue::I64(1)).acting_superuser(false);
         assert_eq!(change.included_field_names(), vec!["name", "is_staff"]);
+    }
+
+    /// The typed form locks the same fields, by what its query does.
+    #[cfg(feature = "admin")]
+    #[test]
+    fn modelform_for_locks_superuser_fields_like_modelform() {
+        let form = || {
+            let sent = serde_json::json!({ "name": "a", "is_staff": true, "owner": "o" });
+            ModelFormFor::<Account>::from_json(&sent).expect("valid")
+        };
+        let staff = |q: &InsertQuery| {
+            let at = q.columns.iter().position(|c| *c == "is_staff").unwrap();
+            q.values[at].clone()
+        };
+        assert_eq!(staff(&form().into_insert_query()), SqlValue::Bool(false));
+        let su = form().acting_superuser(true).into_insert_query();
+        assert_eq!(staff(&su), SqlValue::Bool(true));
+
+        let set = |f: ModelFormFor<Account>| -> Vec<&'static str> {
+            let q = f.into_update_query(SqlValue::I64(1)).unwrap();
+            q.set.iter().map(|a| a.column).collect()
+        };
+        assert_eq!(set(form()), ["name", "is_staff"]);
+        assert_eq!(set(form().acting_superuser(false)), ["name", "is_staff"]);
+        assert_eq!(
+            set(form().acting_superuser(true)),
+            ["name", "is_staff", "owner"]
+        );
     }
 
     #[test]

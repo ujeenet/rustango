@@ -141,6 +141,7 @@ async fn seed_pending(mgr: &MediaManager, pool: &Pool) -> i64 {
 
 async fn row_count(pool: &Pool, id: i64) -> usize {
     Media::objects()
+        .with_trashed()
         .where_(Media::id.eq(id))
         .fetch(pool)
         .await
@@ -271,6 +272,7 @@ async fn a_deleted_pending_row_outlives_its_upload_url(pool: &Pool) {
     let id = seed_pending(&mgr, pool).await;
     let uploaded = |at: chrono::DateTime<Utc>| async move {
         Media::objects()
+            .with_trashed()
             .where_(Media::id.eq(id))
             .update()
             .set("uploaded_at", at)
@@ -353,7 +355,8 @@ async fn failed_orphans_do_not_starve_the_rest(pool: &Pool) {
     );
     assert!(mgr.purge_orphans(Duration::ZERO).await.is_err());
     use rustango::sql::CounterPool as _;
-    let left = Media::objects().count(pool).await.expect("count");
+    let left = Media::objects().with_trashed().count(pool);
+    let left = left.await.expect("count");
     assert_eq!(left, 10_000, "rows past the failed page were not purged");
 }
 
@@ -442,6 +445,112 @@ async fn purge_deletes_only_a_generated_key(pool: &Pool) {
     assert_eq!(row_count(pool, id).await, 1);
 }
 
+/// A file and a folder deleted in the admin go to the trash, can come back,
+/// and the sweep removes the row with its object.
+#[cfg_attr(not(feature = "admin"), allow(unused_variables))]
+async fn an_admin_delete_goes_to_the_trash(pool: &Pool) {
+    #[cfg(feature = "admin")]
+    admin_trash(pool).await;
+}
+
+#[cfg(feature = "admin")]
+async fn admin_post(pool: &Pool, uri: String, form: String) {
+    let app = rustango::admin::Builder::new(pool.clone())
+        .admin_prefix("")
+        .build();
+    let req = axum::http::Request::builder()
+        .method(axum::http::Method::POST)
+        .uri(&uri)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(form))
+        .unwrap();
+    let status = tower::ServiceExt::oneshot(app, req).await.unwrap().status();
+    assert!(
+        status.is_success() || status.is_redirection(),
+        "{uri}: {status}"
+    );
+}
+
+#[cfg(feature = "admin")]
+async fn admin_trash(pool: &Pool) {
+    use rustango::core::Model as _;
+    rustango::orm::audit::ensure_table(pool)
+        .await
+        .expect("audit table");
+    let storage = Arc::new(GatedStorage::default());
+    let registry = StorageRegistry::new()
+        .set("default", storage.clone())
+        .with_default("default");
+    let mgr = MediaManager::new(pool.clone(), registry);
+    let folder = mgr.create_collection("F", "f", None, "").await.unwrap();
+    let Auto::Set(folder) = folder.id else {
+        panic!("no id")
+    };
+    let opts =
+        SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt").with_key_prefix("t/".into());
+    let m = mgr.save_bytes(opts).await.unwrap();
+    let Auto::Set(id) = m.id else { panic!("no id") };
+    let (media, folders) = (Media::SCHEMA.table, MediaCollection::SCHEMA.table);
+
+    admin_post(pool, format!("/{media}/{id}/delete"), String::new()).await;
+    let trashed = mgr.get_including_deleted(id).await.unwrap();
+    assert!(trashed.expect("the row is gone").deleted_at.is_some());
+    assert!(mgr.get(id).await.unwrap().is_none());
+    let seen = Media::objects().where_(Media::id.eq(id)).fetch(pool).await;
+    assert!(seen.unwrap().is_empty(), "`objects()` shows a trashed file");
+    admin_post(
+        pool,
+        format!("/{media}/__action"),
+        format!("action=restore_selected&_selected={id}&trashed=1"),
+    )
+    .await;
+    assert!(mgr.get(id).await.unwrap().is_some(), "not restored");
+
+    admin_post(pool, format!("/{media}/{id}/delete"), String::new()).await;
+    assert!(storage.inner.exists(&m.storage_key).await.unwrap());
+    let old = Utc::now() - chrono::Duration::days(2);
+    Media::objects()
+        .only_trashed()
+        .where_(Media::id.eq(id))
+        .update()
+        .set("deleted_at", old)
+        .execute(pool)
+        .await
+        .unwrap();
+    let day = Duration::from_secs(86_400);
+    assert_eq!(mgr.purge_orphans(day).await.unwrap(), 1);
+    assert_eq!(row_count(pool, id).await, 0);
+    assert!(
+        !storage.inner.exists(&m.storage_key).await.unwrap(),
+        "the file outlived its row"
+    );
+
+    admin_post(pool, format!("/{folders}/{folder}/delete"), String::new()).await;
+    assert!(mgr.get_collection(folder).await.unwrap().is_none());
+    let kept = MediaCollection::objects().only_trashed().fetch(pool).await;
+    assert_eq!(kept.unwrap().len(), 1, "the folder is not in the trash");
+    // Its slug is free for the manager.
+    mgr.create_collection("F", "f", None, "").await.unwrap();
+}
+
+/// The soft-delete mark is no schema change: a project needs no migration.
+#[test]
+fn the_trash_needs_no_migration() {
+    use rustango::core::{Model as _, ModelSchema};
+    use rustango::migrate::{detect_changes, SchemaSnapshot};
+    for now in [Media::SCHEMA, MediaCollection::SCHEMA] {
+        assert_eq!(now.soft_delete_column, Some("deleted_at"));
+        let mut plain: ModelSchema = *now;
+        plain.soft_delete_column = None;
+        let was = SchemaSnapshot::from_models_forced(&[&plain]);
+        let now = SchemaSnapshot::from_models_forced(&[now]);
+        assert!(detect_changes(&was, &now).is_empty());
+    }
+}
+
 tri_dialect_test!(
     setup: setup,
     sqlite: file,
@@ -455,5 +564,6 @@ tri_dialect_test!(
         failed_orphans_do_not_starve_the_rest,
         generic_writes_cannot_repoint_a_row,
         purge_deletes_only_a_generated_key,
+        an_admin_delete_goes_to_the_trash,
     ]
 );

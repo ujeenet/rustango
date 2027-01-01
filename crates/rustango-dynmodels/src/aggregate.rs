@@ -13,7 +13,7 @@ use super::{DynResult, DynType};
 use rustango::__dynmodels as seam;
 use rustango::core::{
     AggFunc, AggregateExpr, AggregateQuery, Expr, FieldType, GroupExpr, NullsOrder, Op, OrderItem,
-    SqlValue, WhereExpr,
+    QueryError, SqlValue, WhereExpr,
 };
 use rustango::sql::sqlx::Error as SqlxError;
 use rustango::sql::{ExecError, Pool, SqlExecutor};
@@ -246,7 +246,9 @@ impl DynAggregateBuilder {
     }
 
     /// Order by `(alias or group column, descending)` keys. NULL counts as
-    /// the smallest value on every backend.
+    /// the smallest value on every backend. Without this, an order of the
+    /// queryset sorts the result; one the result has no column for is an
+    /// error, unless a limit or offset there used it.
     #[must_use]
     pub fn order_by(mut self, keys: &[(&str, bool)]) -> Self {
         let keys = keys.iter().map(|&(key, desc)| (key.to_owned(), desc));
@@ -304,6 +306,7 @@ impl DynAggregateBuilder {
 
     fn plan(self) -> Result<(AggregateQuery, Vec<Cell>), DynModelError> {
         let secrets = self.rows.secrets;
+        let rows = self.rows.clone();
         // The totals name their own columns.
         let c = self.rows.columns_of_totals().compile_parts()?;
         let (select, model, joins) = (c.select, c.model, c.joins);
@@ -420,14 +423,18 @@ impl DynAggregateBuilder {
             let Some(cell) = cells.iter().find(|c| c.name == key) else {
                 return Err(refuse(TotalsError::UnknownOrderKey { key }));
             };
-            // The backends put NULL in different places, so name one.
-            let nulls = if desc {
-                NullsOrder::Last
-            } else {
-                NullsOrder::First
-            };
-            let item = OrderItem::expr_with_nulls(cell.expr.clone(), desc, nulls);
+            let item = OrderItem::expr_with_nulls(cell.expr.clone(), desc, nulls_of(desc));
             query.order_by.push(item);
+        }
+        if query.order_by.is_empty() {
+            let carried = rows.order_over(&query).map_err(|e| match e {
+                QueryError::OrderNotInResult { column, .. } => {
+                    let key = name_of(&model, &joins, column);
+                    refuse(TotalsError::UnknownOrderKey { key })
+                }
+                e => Refused::Query(e).into(),
+            })?;
+            query.order_by = carried.into_iter().map(nulls_smallest).collect();
         }
         for (alias, op, value) in self.having {
             let total = |c: &&Cell| c.name == alias && matches!(c.expr, Expr::Aggregate(_));
@@ -449,6 +456,35 @@ impl DynAggregateBuilder {
         }
         Ok((query, cells))
     }
+}
+
+/// The backends put NULL in different places, so name one.
+fn nulls_of(desc: bool) -> NullsOrder {
+    if desc {
+        NullsOrder::Last
+    } else {
+        NullsOrder::First
+    }
+}
+
+fn nulls_smallest(mut item: OrderItem) -> OrderItem {
+    if let OrderItem::Column { desc, nulls, .. } | OrderItem::Expr { desc, nulls, .. } = &mut item {
+        *nulls = nulls_of(*desc);
+    }
+    item
+}
+
+/// `column`, or `alias.column` of a join, as the caller names it.
+fn name_of(model: &DynModel, joins: &[Joined], column: String) -> String {
+    let named = |m: &DynModel, c: &str| m.schema().field_by_column(c).map(|f| f.name);
+    let found = match column.split_once('.') {
+        None => named(model, &column).map(str::to_owned),
+        Some((alias, c)) => joins
+            .iter()
+            .find(|j| j.alias == alias)
+            .and_then(|j| Some(format!("{}.{}", j.name, named(&j.model, c)?))),
+    };
+    found.unwrap_or(column)
 }
 
 /// One column of the result.

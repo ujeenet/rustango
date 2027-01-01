@@ -132,26 +132,59 @@ pub async fn create_tables_in_schema(
         let sql = bare.replacen(&quoted, &qualified_target, 1);
         ensure::run_statements(pool, &[sql]).await?;
     }
-    emit_indexes(pool, models, Some(schema)).await
+    emit_changes(pool, models, Some(schema), |c| {
+        matches!(
+            c,
+            SchemaChange::CreateIndex { .. } | SchemaChange::AddCheckConstraint { .. }
+        )
+    })
+    .await
 }
 
-/// The models' indexes, `unique_together` among them, as the migrate
+/// The CHECK rules of the new tables of `models`, as migrations write them.
+async fn emit_checks(pool: &Pool, models: &[&'static ModelSchema]) -> Result<(), MigrateError> {
+    if models.is_empty() {
+        return Ok(());
+    }
+    let is_check = |c: &SchemaChange| matches!(c, SchemaChange::AddCheckConstraint { .. });
+    let dialect = pool.dialect();
+    if !dialect.alters_by_rebuild() {
+        return emit_changes(pool, models, None, is_check).await;
+    }
+    // SQLite takes them only in `CREATE TABLE`: one rebuild writes them all.
+    for model in models.iter().filter(|m| !m.check_constraints.is_empty()) {
+        let snapshot = SchemaSnapshot::from_models_forced(&[*model]);
+        let first = migrate::detect_changes(&SchemaSnapshot::default(), &snapshot)
+            .into_iter()
+            .find(is_check);
+        let batch =
+            migrate::render_changes_split_with_dialect(first.as_slice(), &snapshot, dialect)
+                .map_err(MigrateError::Validation)?;
+        if let Some(rebuild) = batch.rebuild {
+            ensure::run_statements(pool, &rebuild.statements(dialect)).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The changes of the models' migration that `wanted` picks, as the migrate
 /// renderer emits them. `None` is the current schema.
-async fn emit_indexes(
+async fn emit_changes(
     pool: &Pool,
     models: &[&'static ModelSchema],
     schema: Option<&str>,
+    wanted: impl Fn(&SchemaChange) -> bool,
 ) -> Result<(), MigrateError> {
     let snapshot = SchemaSnapshot::from_models_forced(models);
-    let indexes: Vec<SchemaChange> = migrate::detect_changes(&SchemaSnapshot::default(), &snapshot)
+    let changes: Vec<SchemaChange> = migrate::detect_changes(&SchemaSnapshot::default(), &snapshot)
         .into_iter()
-        .filter(|c| matches!(c, SchemaChange::CreateIndex { .. }))
+        .filter(wanted)
         .collect();
     match schema {
         Some(s) => {
-            ensure::apply_changes_idempotent_in(pool, &snapshot, &indexes, Some(s)).await?;
+            ensure::apply_changes_idempotent_in(pool, &snapshot, &changes, Some(s)).await?;
         }
-        None => ensure::apply_changes_idempotent(pool, &snapshot, &indexes).await?,
+        None => ensure::apply_changes_idempotent(pool, &snapshot, &changes).await?,
     }
     Ok(())
 }
@@ -167,11 +200,19 @@ async fn emit_tables(pool: &Pool, models: &[&'static ModelSchema]) -> Result<(),
     if let Some(sql) = ddl::ci_text_extension_sql(dialect, models) {
         ensure::run_statements(pool, &[sql.to_owned()]).await?;
     }
+    // A table that is there keeps its rules: adding them again would fail.
+    let mut new = Vec::new();
+    for model in models.iter().filter(|m| !m.check_constraints.is_empty()) {
+        if !migrate::try_table_exists_here(pool, model.table).await? {
+            new.push(*model);
+        }
+    }
     let tables: Vec<String> = models
         .iter()
         .map(|model| ddl::create_table_if_not_exists_sql_with_dialect(dialect, model))
         .collect();
     ensure::run_statements(pool, &tables).await?;
+    emit_checks(pool, &new).await?;
     for model in models {
         // A re-run finds the FK already there, quietly on PG.
         let constraints = ddl::create_constraints_sql_with_dialect(dialect, model);
@@ -187,7 +228,10 @@ async fn emit_tables(pool: &Pool, models: &[&'static ModelSchema]) -> Result<(),
             sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
         }
     }
-    emit_indexes(pool, models, None).await
+    emit_changes(pool, models, None, |c| {
+        matches!(c, SchemaChange::CreateIndex { .. })
+    })
+    .await
 }
 
 /// Apply every framework (`rustango_*`) table, registry + tenant scope,

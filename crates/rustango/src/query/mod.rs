@@ -4831,6 +4831,21 @@ impl RowsOrder {
     }
 }
 
+/// The order `rows` had, over the result of `query`, which groups them.
+#[cfg(feature = "_dynmodels")]
+pub(crate) fn carried_order<T: Model>(
+    mut rows: QuerySet<T>,
+    query: &AggregateQuery,
+) -> Result<Vec<OrderItem>, QueryError> {
+    RowsOrder::of(&mut rows).carry(&ResultRow {
+        model: query.model,
+        group_by: &query.group_by,
+        group_by_exprs: &query.group_by_exprs,
+        aggregates: &query.aggregates,
+        aliases: &query.aliases,
+    })
+}
+
 /// What each result row of an aggregate holds.
 struct ResultRow<'a> {
     model: &'static ModelSchema,

@@ -8,6 +8,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - `[storage.disks.<name>] identity = "workload"` or `"managed"`, with an optional `client_id`: an Azure disk needs no account key.
 - `MediaDecision::Unavailable`: a media policy that cannot decide answers `503`.
+- `testkit`: test tables have the model's CHECK rules on all three databases.
+- The admin offers "restore" for files and folders of the media library in the trash.
 
 ### Changed
 
@@ -18,6 +20,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A filled `[mail]` section stops the start of an app built without the `email` feature. Before, it was ignored.
 - `MediaPerms` refuses a credential of another tenant, or of none, on a tenant's route, as the other permission checks do.
 - A JWKS key set is cached for 12 hours at most, not 24.
+- `m2m_changed` inside an `atomic` block is sent after the commit. A rolled-back change sends none.
+- `Media::objects()` and `MediaCollection::objects()` hide rows in the trash.
+- `ModelFormFor` leaves out superuser-only fields (`register_admin_superuser_fields!`) until `acting_superuser(true)`, as `ModelForm` does.
 
 ### Fixed
 
@@ -28,6 +33,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `Jwks` and SSO: when the key set cannot be refreshed, the last good one stays in use, up to 24 hours after it was fetched. Before, every token was refused.
 - `MediaPerms` answers `503`, not `403`, when the permissions cannot be read.
 - `IdempotencyLayer` does not store a response when an outer `SessionLayer` starts, rotates or ends the session. Before, a retried login got `200` without a cookie.
+- Engine v2: a library's migrations run on a project that made the library's tables on engine v1, also when they are of an older or newer release.
+- Deleting a file in the admin moves it to the trash, and `purge_orphans` removes the stored file. Before, the row was gone and the file stayed.
 
 ## [0.99.5] — 2026-12-31
 
