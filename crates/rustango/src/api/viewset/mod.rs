@@ -134,8 +134,8 @@ use crate::auth::object_permissions::cascade::Cascaded;
 use crate::auth::Principal;
 use crate::auth::{access, object_permissions};
 use crate::cache::CacheError;
-#[cfg(feature = "tenancy")]
 use crate::core::joins::relation_path;
+#[cfg(feature = "tenancy")]
 use crate::core::tenant::{Org, TenantSlug};
 use crate::middleware::rate_limit;
 use crate::orm::audit;

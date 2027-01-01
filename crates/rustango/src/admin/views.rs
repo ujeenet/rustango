@@ -16,8 +16,8 @@ use crate::auth::grants::{Acting, AdminGrantWrite, By, GrantCheckError};
 #[cfg(feature = "tenancy")]
 use crate::auth::permissions;
 use crate::auth::{grants, object_permissions};
-#[cfg(all(any(feature = "tenancy", feature = "admin-staff"), feature = "tenancy"))]
 use crate::core::joins::relation_path;
+#[cfg(all(any(feature = "tenancy", feature = "admin-staff"), feature = "tenancy"))]
 use crate::core::tenant::RequestTenant;
 use crate::forms::input_value;
 use crate::http::Form;
