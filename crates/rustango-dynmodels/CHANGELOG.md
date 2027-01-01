@@ -9,6 +9,15 @@ All notable changes to `rustango-dynmodels`. The format follows
 
 It needs rustango 0.99.6.
 
+### Added
+
+- `objects().with_trashed()` and `.only_trashed()` read soft-deleted rows.
+- `restore` takes a row out of the trash, `force_delete` deletes it for good. Both have an `_on` form and write the audit log.
+- `distinct()` gives each different row once, by the columns you read.
+- `last()` and `last_on()`, and `paginate(page, per_page, &pool)`, which gives the rows and the total.
+- Row locks: `select_for_update()`, `skip_locked()` and `nowait()`. SQLite has none and logs a warning.
+- The errors `DynModelError::NoSoftDelete` and `TotalsError::Distinct`.
+
 ### Changed
 
 - Totals keep an `order_by` set on the query before. A column that is not in the result is refused; before, the order was dropped.
