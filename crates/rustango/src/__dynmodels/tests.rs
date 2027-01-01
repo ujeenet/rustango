@@ -26,6 +26,7 @@ const NAMES: &[&str] = &[
     "fn apply_change",
     "fn broken_rule",
     "fn broken_rule_answer",
+    "fn carried_order",
     "fn check_cursor_field",
     "fn check_json_path",
     "fn column_slot",

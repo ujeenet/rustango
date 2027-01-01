@@ -171,6 +171,8 @@ There is no migration.
 - **Library migrations on engine v2:** when a project made the library's tables on
   engine v1, `apply` records the files the tables already match. Tables that
   match no release are refused, with the difference.
+- **Totals in `rustango-dynmodels`:** an `order_by` before the totals counts. Its
+  column must be in the result, else the query is refused.
 
 ## 0.99.5
 

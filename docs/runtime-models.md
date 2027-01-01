@@ -409,7 +409,9 @@ Good to know:
 - **Order.** `order_by` takes your names and the group columns. NULL counts as the
   smallest value on every database: first when ascending, last when descending.
   Two groups with the same total come in any order, so add a second key:
-  `.order_by(&[("items", true), ("status", false)])`.
+  `.order_by(&[("items", true), ("status", false)])`. An order set before `values`
+  counts when there is none after it; its column must be in the result, or the
+  query is refused.
 - **`having`** filters the groups by a total, `filter` filters the rows. It takes
   `Eq`, `Ne`, `Lt`, `Lte`, `Gt`, `Gte`, `In`, `NotIn`, `Between`, `NotBetween` and
   `IsNull`, and for a text `min` or `max` also `Like`, `NotLike`, `ILike` and `NotILike`.

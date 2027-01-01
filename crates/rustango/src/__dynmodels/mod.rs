@@ -16,7 +16,8 @@ use serde_json::Value;
 use crate::core::{
     intern, is_framework_table, is_temp_table_name, AggregateQuery, BulkInsertQuery,
     BulkUpdateQuery, CountQuery, DecimalSpec, DeleteQuery, FieldSchema, FieldType, GenericM2MEntry,
-    InsertQuery, Model, ModelEntry, ModelSchema, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
+    InsertQuery, Model, ModelEntry, ModelSchema, OrderItem, QueryError, SelectQuery, SqlValue,
+    UpdateQuery, WhereExpr,
 };
 use crate::forms::body::{read_member, BodyMap, BodyValue};
 use crate::forms::{absent_takes_default, collect_insert_values_with, Encoding, FormError};
@@ -856,6 +857,18 @@ pub fn queryset<T: Model>(schema: &'static ModelSchema) -> QuerySet<T> {
 #[must_use]
 pub fn ordered_or_by_pk<T: Model>(qs: QuerySet<T>) -> QuerySet<T> {
     qs.ordered_or_by_pk()
+}
+
+/// The order `rows` had before `query` grouped them, by the rule of a derived
+/// model's aggregate.
+///
+/// # Errors
+/// [`QueryError::OrderNotInResult`] for an order the result has no column for.
+pub fn carried_order<T: Model>(
+    rows: QuerySet<T>,
+    query: &AggregateQuery,
+) -> Result<Vec<OrderItem>, QueryError> {
+    crate::query::carried_order(rows, query)
 }
 
 /// The check of texts that a model's `validators` calls `name`, and why it

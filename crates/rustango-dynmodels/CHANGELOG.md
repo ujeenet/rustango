@@ -5,6 +5,14 @@ All notable changes to `rustango-dynmodels`. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Totals keep an `order_by` set on the query before. A column that is not in the result is refused; before, the order was dropped.
+
+### Fixed
+
+- `manage dbmigrate apply` works on a project that made the crate's tables on engine v1. Before, it stopped because the tables exist.
+
 ## [0.1.2] — 2026-12-31
 
 It needs rustango 0.99.5.

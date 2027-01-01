@@ -194,6 +194,15 @@ async fn a_query_follows_relations() {
         assert_eq!(by_name[0]["sold"], money("7.50"), "{at}");
         assert_eq!(by_name[0]["most"], money("7.50"), "{at}");
         assert_eq!(by_name[0]["orders"], 2_i64.into(), "{at}");
+        let by_join = |key: &str| {
+            let q = inner.clone().order_by_desc(key).values(&["customer.name"]);
+            q.annotate("n", aggregates::count_all()).fetch(pool)
+        };
+        by_join("customer.name")
+            .await
+            .unwrap_or_else(|x| panic!("{at}: {x}"));
+        let lost = by_join("customer.spent").await.unwrap_err().to_string();
+        assert!(lost.contains("`customer.spent`"), "{at}: {lost}");
         let cut = inner.clone().limit(1).values(&["customer.name"]);
         let cut = cut.annotate("n", aggregates::count_all()).fetch(pool).await;
         refused!(cut, Join, at);

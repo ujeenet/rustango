@@ -7,8 +7,8 @@ use super::model::Refused;
 use super::{DynCondition, DynModel, DynModelError, DynPatch, DynRow};
 use rustango::__dynmodels as seam;
 use rustango::core::{
-    CountQuery, DeleteQuery, FieldSchema, FieldType, JoinKind, Model, ModelSchema, Op,
-    SearchClause, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
+    AggregateQuery, CountQuery, DeleteQuery, FieldSchema, FieldType, JoinKind, Model, ModelSchema,
+    Op, OrderItem, QueryError, SearchClause, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
 };
 use rustango::query::QuerySet;
 use rustango::sql::{DialectKind, Pool, SqlExecutor};
@@ -357,6 +357,11 @@ impl DynQuerySet {
             return Err(Refused::Credential { table, field }.into());
         }
         Ok(())
+    }
+
+    /// The order set here, over the result rows of `query`.
+    pub(super) fn order_over(self, query: &AggregateQuery) -> Result<Vec<OrderItem>, QueryError> {
+        seam::carried_order(self.qs, query)
     }
 
     /// For totals, which choose columns of their own.

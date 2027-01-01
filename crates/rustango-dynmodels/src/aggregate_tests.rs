@@ -191,6 +191,24 @@ async fn totals_per_group_on_every_backend() {
                 "{b:?} {key}"
             );
         }
+        // An order set before the totals sorts them too, unless they have their own.
+        for (qs, mut want) in [
+            (
+                m.objects().order_by_asc("status"),
+                [&null, &done, &draft, &open],
+            ),
+            (
+                m.objects().order_by_desc("status"),
+                [&open, &draft, &done, &null],
+            ),
+        ] {
+            let sorted = per_status(qs.clone()).fetch(&pool).await.unwrap();
+            assert_eq!(picks(&sorted, &names), want.map(Clone::clone), "{b:?}");
+            want = [&null, &draft, &open, &done];
+            let own = per_status(qs).order_by(&[("revenue", false)]);
+            let own = own.fetch(&pool).await.unwrap();
+            assert_eq!(picks(&own, &names), want.map(Clone::clone), "{b:?}");
+        }
         let second = per_status(m.objects())
             .order_by(&[("orders", true), ("status", true)])
             .offset(1)
@@ -627,6 +645,12 @@ async fn bad_totals_are_refused_before_any_sql() {
     for key in ["qty", "nope", hidden] {
         let want = TotalsError::UnknownOrderKey { key: key.into() };
         assert_eq!(why(by("status").order_by(&[(key, false)])), want);
+    }
+    // So is an order of the queryset the result cannot follow.
+    let before = m.objects().order_by_desc("qty");
+    let want = TotalsError::UnknownOrderKey { key: "qty".into() };
+    for q in [before.clone().values(&["status"]), before.aggregate()] {
+        assert_eq!(why(q.annotate("n", count_all())), want);
     }
     for alias in ["status", "nope", hidden] {
         let want = TotalsError::UnknownAlias {
