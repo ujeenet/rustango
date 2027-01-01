@@ -7,6 +7,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- URL checks (the `url` validator, `validate_url`, url form fields) refuse any space, line break or control character. Before, spaces around the URL and in the host were accepted.
 - A JWKS key set is cached for 12 hours at most, not 24.
 
 ### Fixed

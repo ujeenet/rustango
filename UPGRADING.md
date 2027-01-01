@@ -157,6 +157,9 @@ untouched.
 
 Most apps change nothing. There is no migration.
 
+- **URLs with spaces are refused.** `validate_url`, the `url` validator and url
+  form fields no longer trim. Trim the input yourself if people paste spaces.
+  A stored URL with a space fails when its row is saved again.
 - **JWKS:** while the identity provider is down, its last good keys work for up
   to 24 hours after they were fetched.
 
