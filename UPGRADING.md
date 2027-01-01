@@ -153,6 +153,14 @@ untouched.
 
 ---
 
+## 0.99.6
+
+There is no migration.
+
+- **Library migrations on engine v2:** when a project made the library's tables on
+  engine v1, `apply` records the files the tables already match. Tables that
+  match no release are refused, with the difference.
+
 ## 0.99.5
 
 Most apps change nothing, but read the list. There is no migration.

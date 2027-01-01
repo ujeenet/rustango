@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- Engine v2: a library's migrations run on a project that made the library's tables on engine v1, also when they are of an older or newer release.
+
 ## [0.99.5] — 2026-12-31
 
 ### Added
